@@ -1,0 +1,6 @@
+venue = "okx"
+provenance = "deterministic synthetic assurance fixtures; not captured venue or production private data"
+capture_source = "hand-authored from the public OKX V5 schema for repeatable decoder tests"
+contains_production_facts = false
+markets = ["spot", "usdt-linear-swap"]
+families = ["catalog", "private", "authenticated-rest"]

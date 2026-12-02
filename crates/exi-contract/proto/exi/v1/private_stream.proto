@@ -1,0 +1,228 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/trading.proto";
+import "exi/v1/account_history.proto";
+
+message PrivateStreamScope {
+  WalletKind wallet = 1;
+  MarketType market_type = 2;
+}
+
+message SubscribePrivateStreamRequest {
+  ReadContext context = 1;
+  AccountIdentity account = 2;
+  repeated PrivateStreamScope scopes = 3;
+  // Empty preserves the existing payload vocabulary; each requested kind is admitted/refused.
+  repeated AdditionalPrivateEventKind additional_event_kinds = 100;
+  // Field 4 (cursor) is retired without reuse: there is no delivery obligation,
+  // so there is no acknowledgement, no consumption watermark and no cursor.
+  reserved 4;
+  reserved "cursor";
+}
+
+message PrivateEventIdentity {
+  ProducerIdentity producer = 1;
+  uint64 stream_epoch = 2;
+  uint64 private_sequence = 3;
+  optional uint64 source_sequence = 4;
+  optional string venue_event_id = 5;
+}
+
+message PrivateBalanceUpdate {
+  WalletKind wallet = 1;
+  string asset = 2;
+  reserved 3, 4, 5;
+  reserved "balance_delta", "clear_time", "is_snapshot";
+  // Required native fields supplied in this update; omitted fields are unchanged.
+  PrivateBalancePatch patch = 6;
+}
+
+// Removed in contract 21.0.0 with Binance cross-margin, never reused:
+// `PrivateMarginAssetUpdate` (`asset = 1`,
+// `free = 2`, `locked = 3`, `borrowed = 4`, `interest = 5`, `net_asset = 6`,
+// `clear_time = 7`) and `PrivateLiabilityUpdate` (`asset = 1`, `borrowed = 2`,
+// `interest = 3`, `net_asset = 4`, `clear_time = 5`). No venue streams them.
+
+message PrivatePositionUpdate {
+  PositionRecord position = 1;
+}
+
+message PrivateAccountUpdate {
+  AccountSnapshot snapshot = 1;
+}
+
+message PrivateTransferUpdate {
+  TransferRecord transfer = 1;
+}
+
+// A private event carries the durable fact types directly. A fill is a
+// FillRecord and an order update is an OrderRecord; there is no wrapper record
+// and no field that mixes per-execution values with a cumulative claim.
+message PrivateEventPayload {
+  // Field 1 and its name are retired without reuse: a private execution is a
+  // FillRecord fact and an order update is an OrderRecord fact.
+  reserved 1;
+  reserved "execution_report";
+  // Fields 3 and 4 are retired without reuse with the cross-margin stream.
+  reserved 3, 4;
+  reserved "margin_asset_update", "liability_update";
+
+  oneof payload {
+    PrivateBalanceUpdate balance_update = 2;
+    PrivatePositionUpdate position_update = 5;
+    PrivateAccountUpdate account_update = 6;
+    PrivateTransferUpdate transfer_update = 7;
+    FillRecord fill = 8;
+    OrderRecord order = 9;
+    OrderAbsent order_absent = 10;
+    PrivatePositionPatch position_patch = 11;
+    NativeExecutionEntry native_execution_entry = 12;
+    ConditionalOrderRecord conditional_order = 100;
+    AccountLedgerRecord ledger_entry = 101;
+    PositionHistoryRecord position_history = 102;
+  }
+}
+
+message PrivateEventEnvelope {
+  reserved 1;
+  reserved "account";
+
+  MarketType market_type = 2;
+  PrivateEventIdentity identity = 3;
+  optional Timestamp source_timestamp = 4;
+  Timestamp receive_timestamp = 5;
+  PrivateEventPayload payload = 6;
+  // Full account and wallet scope of the event.
+  ExecutionAccountScope scope = 7;
+  // Order, execution and movement ownership; account-wide values omit this filter.
+  optional string namespace = 8;
+  optional AccountFreshness freshness = 9;
+}
+
+// What the private stream is doing. It is an observation printed for operators
+// and consumers, never a gate: whether an unavailable private view may carry a
+// new entry is the owning consumer's trading-policy decision.
+enum PrivateStreamState {
+  PRIVATE_STREAM_STATE_UNSPECIFIED = 0;
+  PRIVATE_STREAM_STATE_CONNECTING = 1;
+  PRIVATE_STREAM_STATE_REPAIRING = 2;
+  PRIVATE_STREAM_STATE_CURRENT = 3;
+  PRIVATE_STREAM_STATE_DEGRADED = 4;
+  PRIVATE_STREAM_STATE_CLOSED = 5;
+}
+
+// Why one bounded repair round is running. Repair is triggered by startup, a
+// reconnect or a source-sequence gap; nothing else runs it.
+enum PrivateStreamRepairReason {
+  PRIVATE_STREAM_REPAIR_REASON_UNSPECIFIED = 0;
+  PRIVATE_STREAM_REPAIR_REASON_INITIAL_CONNECT = 1;
+  PRIVATE_STREAM_REPAIR_REASON_RECONNECT = 2;
+  PRIVATE_STREAM_REPAIR_REASON_SOURCE_SEQUENCE_GAP = 3;
+  PRIVATE_STREAM_REPAIR_REASON_PRIVATE_SEQUENCE_GAP = 4;
+  PRIVATE_STREAM_REPAIR_REASON_DECODER_REJECTION = 5;
+  PRIVATE_STREAM_REPAIR_REASON_EXI_RESTART = 6;
+  PRIVATE_STREAM_REPAIR_REASON_OPERATOR_REQUEST = 7;
+}
+
+// The state of one venue private source: the wallet and market scopes it
+// carries. A source's gap, repair or failure is its own; it never changes
+// another source's state, epoch or events. A
+// subscriber receives the status of every source covering a scope it asked for.
+message PrivateStreamStatus {
+  AccountIdentity account = 1;
+  // This source's epoch; events it carries name the same epoch.
+  uint64 stream_epoch = 2;
+  PrivateStreamState state = 3;
+  optional uint64 last_private_sequence = 4;
+  Timestamp observed_at = 5;
+  optional Problem problem = 6;
+  optional PrivateStreamRepairReason repair_reason = 7;
+  optional AccountFreshness freshness = 8;
+  repeated PrivateStreamScope scopes = 9;
+}
+
+message PrivateStreamItem {
+  // Fields 2 and 3 are retired without reuse: a resync bundle was a withheld
+  // payload and a command verdict was a ledger concept, and neither exists.
+  reserved 2, 3;
+  reserved "resync_required", "resync_bundle", "command_verdict";
+
+  oneof item {
+    PrivateEventEnvelope event = 1;
+    PrivateStreamStatus status = 4;
+    AccountCorrection correction = 5;
+    AdditionalPrivateEventAdmission additional_event_admission = 100;
+  }
+}
+
+// Tracking evidence, separate from the venue facts published after a correction.
+message AccountCorrection {
+  ExecutionAccountScope account_scope = 1;
+  optional string namespace = 2;
+  string field = 3;
+  optional string previous_value = 4;
+  optional string current_value = 5;
+  optional Timestamp previous_time = 6;
+  Timestamp corrected_time = 7;
+  Timestamp observed_at = 8;
+}
+
+// Only the fields present in the venue event; unreported values stay unchanged.
+message PrivatePositionPatch {
+  InstrumentIdentity instrument = 1;
+  PositionSide position_side = 2;
+  optional ExactDecimal quantity = 3;
+  optional ExactDecimal entry_price = 4;
+  optional ExactDecimal unrealized_pnl = 5;
+  optional MarginMode margin_mode = 6;
+  optional ExactDecimal mark_price = 7;
+  optional ExactDecimal notional = 8;
+  optional uint32 leverage = 9;
+  Timestamp update_time = 10;
+  // Set exactly when `notional` is present.
+  optional ValueOrigin notional_origin = 11;
+  optional ExactDecimal liquidation_price = 12;
+  optional ExactDecimal leverage_value = 13;
+}
+
+// Partial native asset state. Missing values do not mean zero.
+message PrivateBalancePatch {
+  optional ExactDecimal free = 1;
+  optional ExactDecimal locked = 2;
+  optional ExactDecimal total_balance = 3;
+  optional ExactDecimal wallet_balance = 4;
+  optional ExactDecimal available_balance = 5;
+  optional ExactDecimal equity = 6;
+  optional ExactDecimal margin_balance = 7;
+  optional ExactDecimal unrealized_profit = 8;
+  optional ExactDecimal borrowed = 9;
+  optional ExactDecimal interest = 10;
+  optional ExactDecimal net_asset = 11;
+  optional ExactDecimal frozen_balance = 12;
+  bool values_are_deltas = 13;
+  Timestamp source_time = 14;
+  // UnifiedBalance.spot_borrow as the venue's balance event states it.
+  optional ExactDecimal spot_borrow = 15;
+}
+
+// Additional financial facts are delivered only after explicit subscription opt-in.
+enum AdditionalPrivateEventKind {
+  ADDITIONAL_PRIVATE_EVENT_KIND_UNSPECIFIED = 0;
+  ADDITIONAL_PRIVATE_EVENT_KIND_CONDITIONAL_ORDER = 1;
+  ADDITIONAL_PRIVATE_EVENT_KIND_LEDGER_ENTRY = 2;
+  ADDITIONAL_PRIVATE_EVENT_KIND_POSITION_HISTORY = 3;
+}
+
+message AdditionalPrivateEventAccepted {}
+
+// Sent once per requested kind before its events, only to opted-in consumers.
+message AdditionalPrivateEventAdmission {
+  AdditionalPrivateEventKind kind = 1;
+  oneof outcome {
+    AdditionalPrivateEventAccepted accepted = 2;
+    Problem problem = 3;
+  }
+}

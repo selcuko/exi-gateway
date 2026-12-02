@@ -1,0 +1,274 @@
+syntax = "proto3";
+
+package exi.v1;
+
+// A venue-published price grid from this inclusive threshold onward. Steps
+// are ordered by increasing threshold; below the first, the base tick applies.
+message PriceTickStep {
+  ExactDecimal minimum_price = 1;
+  ExactDecimal tick_size = 2;
+}
+
+enum ExiVenue {
+  EXI_VENUE_UNSPECIFIED = 0;
+  EXI_VENUE_BINANCE = 1;
+  EXI_VENUE_BYBIT = 2;
+  EXI_VENUE_MEXC = 3;
+  EXI_VENUE_OKX = 4;
+  EXI_VENUE_KRAKEN = 5;
+  EXI_VENUE_KUCOIN = 6;
+  EXI_VENUE_COINBASE = 7;
+  EXI_VENUE_GATEIO = 8;
+}
+
+enum MarketType {
+  MARKET_TYPE_UNSPECIFIED = 0;
+  MARKET_TYPE_SPOT = 1;
+  MARKET_TYPE_FUTURES = 2;
+}
+
+message InstrumentIdentity {
+  string instrument_id = 1;
+  ExiVenue venue = 2;
+  MarketType market_type = 3;
+  string venue_symbol = 4;
+}
+
+// One EXI may serve several accounts at a venue. A request names the account
+// by `venue` and `account_uid`. An empty `account_uid` names the venue's one account and is
+// refused while the venue serves several; a non-empty `account_uid` that EXI
+// does not serve for that venue is refused. Every answer carries the served
+// account's `account_uid`.
+message AccountIdentity {
+  // Field 3 is retired without reuse: there is no sub-account dimension.
+  reserved 3;
+  reserved "subaccount_id";
+
+  ExiVenue venue = 1;
+  string account_uid = 2;
+}
+
+// The class a consumer declares for its demand. EXI serves trading work first
+// and never infers a class from a name or client identifier.
+enum DemandClass {
+  DEMAND_CLASS_UNSPECIFIED = 0;
+  DEMAND_CLASS_TRADING = 1;
+  DEMAND_CLASS_ORDINARY = 2;
+}
+
+// Removed with readiness in contract 21.0.0, never reused: enum `Capability`
+// with every number it declared or reserved, 0 to 14. There is no capability
+// vocabulary beside the contract version; a call EXI does not serve for a
+// scope is refused with that reason.
+
+enum CanonicalDigestDomain {
+  // Values 1 to 4 (registry projection) are retired without reuse: the protocol
+  // that carried them is deleted, and a deleted wire identity never changes
+  // meaning. Values 5 to 12 and 14 and 16 to 18 are retired the same way: the
+  // command ledger, its frames and checkpoints, the resync binding, the
+  // execution-evidence groups, frontiers, batches, settlements and settlement
+  // batches are all deleted surfaces. Value 15 (FEE_ROUNDING_AUTHORITY) is
+  // retired in contract 21.0.0 with the fee rounding authority. Only the
+  // surviving constraint surface keeps a domain.
+  reserved 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18;
+  reserved "CANONICAL_DIGEST_DOMAIN_FEE_ROUNDING_AUTHORITY";
+
+  CANONICAL_DIGEST_DOMAIN_UNSPECIFIED = 0;
+  CANONICAL_DIGEST_DOMAIN_EXECUTION_CONSTRAINTS = 13;
+}
+
+// Named descriptor constants derived from the frozen Section 1 venue corpus.
+// These enum values are schema constants and are never carried as payload data.
+enum ExactDecimalWireBound {
+  EXACT_DECIMAL_WIRE_BOUND_UNSPECIFIED = 0;
+  EXACT_DECIMAL_WIRE_BOUND_MIN_SOURCE_SCALE = -1;
+  EXACT_DECIMAL_WIRE_BOUND_MAX_UNSCALED_BYTES = 16;
+  EXACT_DECIMAL_WIRE_BOUND_MAX_SOURCE_SCALE = 28;
+}
+
+// Financial decimals carry at most 16 fractional digits. Ingress rounds half to even
+// after unit conversion; source token bounds do not select financial precision.
+message ExactDecimal {
+  // Minimal big-endian two's-complement signed integer. Zero is one 0x00 byte.
+  bytes unscaled = 1;
+  sint32 scale = 2;
+}
+
+enum TimeUnit {
+  TIME_UNIT_UNSPECIFIED = 0;
+  TIME_UNIT_NANOSECONDS = 1;
+  TIME_UNIT_MICROSECONDS = 2;
+  TIME_UNIT_MILLISECONDS = 3;
+  TIME_UNIT_SECONDS = 4;
+}
+
+enum TimestampKind {
+  TIMESTAMP_KIND_UNSPECIFIED = 0;
+  TIMESTAMP_KIND_SOURCE_EVENT = 1;
+  TIMESTAMP_KIND_SOURCE_TRANSACTION = 2;
+  TIMESTAMP_KIND_RECEIVE = 3;
+  TIMESTAMP_KIND_DECODE = 4;
+  TIMESTAMP_KIND_PRODUCER = 5;
+  // EXI computed this time exactly from venue values; the venue did not state it.
+  TIMESTAMP_KIND_DERIVED = 6;
+}
+
+// Where a value came from. Financial values follow the shared decimal setting; a derived value is
+// EXI's exact arithmetic over venue values or the market's fixed structure.
+enum ValueOrigin {
+  VALUE_ORIGIN_UNSPECIFIED = 0;
+  VALUE_ORIGIN_VENUE = 1;
+  VALUE_ORIGIN_DERIVED = 2;
+  // Read from EXI's record written before origins were recorded.
+  VALUE_ORIGIN_UNRECORDED = 3;
+}
+
+message Timestamp {
+  int64 epoch_value = 1;
+  TimeUnit unit = 2;
+  TimestampKind kind = 3;
+}
+
+message Duration {
+  uint64 duration_value = 1;
+  TimeUnit unit = 2;
+}
+
+message ProducerIdentity {
+  string instance_id = 1;
+}
+
+// The enclosing event envelope supplies the fully parameterized FeedKey. The
+// complete identity is (producer, FeedKey, feed_sequence).
+message EventIdentity {
+  ProducerIdentity producer = 1;
+  uint64 feed_sequence = 2;
+}
+
+enum ProblemCategory {
+  PROBLEM_CATEGORY_UNSPECIFIED = 0;
+  PROBLEM_CATEGORY_INVALID_ARGUMENT = 1;
+  PROBLEM_CATEGORY_CONTRACT = 2;
+  PROBLEM_CATEGORY_CAPABILITY = 3;
+  PROBLEM_CATEGORY_UPSTREAM = 4;
+  PROBLEM_CATEGORY_RATE_LIMIT = 5;
+  PROBLEM_CATEGORY_DEPENDENCY = 6;
+  PROBLEM_CATEGORY_INTERNAL = 7;
+}
+
+enum RetryDisposition {
+  RETRY_DISPOSITION_UNSPECIFIED = 0;
+  RETRY_DISPOSITION_TERMINAL = 1;
+  RETRY_DISPOSITION_RETRYABLE = 2;
+  // Value 3 is retired without reuse: an indeterminate outcome is the
+  // fabricated ambiguity this contract removes. An unreachable venue is a
+  // transport refusal on the request; no order state is manufactured.
+  reserved 3;
+}
+
+enum FieldViolationCode {
+  FIELD_VIOLATION_CODE_UNSPECIFIED = 0;
+  FIELD_VIOLATION_CODE_REQUIRED = 1;
+  FIELD_VIOLATION_CODE_INVALID_ENUM = 2;
+  FIELD_VIOLATION_CODE_INVALID_FORMAT = 3;
+  FIELD_VIOLATION_CODE_OUT_OF_RANGE = 4;
+  FIELD_VIOLATION_CODE_NON_CANONICAL = 5;
+  FIELD_VIOLATION_CODE_RESOURCE_LIMIT = 6;
+}
+
+message FieldViolation {
+  string field_path = 1;
+  FieldViolationCode code = 2;
+}
+
+message AuthenticatedTransportIncidentRef {
+  string origin = 1;
+  string incident_id = 2;
+  Timestamp next_probe_at = 3;
+}
+
+enum HistoricalRefusalReason {
+  HISTORICAL_REFUSAL_REASON_UNSPECIFIED = 0;
+  HISTORICAL_REFUSAL_REASON_OUTSIDE_VENUE_RETENTION = 1;
+}
+
+message HistoricalRefusal {
+  HistoricalRefusalReason reason = 1;
+  // The first instant the venue still serves. Absent when the venue does not
+  // publish enough information for EXI to know the boundary.
+  optional Timestamp oldest_retained_time = 2;
+}
+
+message Problem {
+  uint32 error_id = 1;
+  ProblemCategory category = 2;
+  string title = 3;
+  string detail = 4;
+  RetryDisposition retry_disposition = 5;
+  optional Duration retry_after = 6;
+  repeated FieldViolation field_violations = 7;
+  optional AuthenticatedTransportIncidentRef authenticated_transport_incident = 8;
+  // Present only for a terminal refusal of a historical read.
+  optional HistoricalRefusal historical_refusal = 9;
+}
+
+// A venue row EXI could not express; the batch's other rows are answered.
+message RowRefusal {
+  // The venue's row as EXI received it.
+  string row = 1;
+  Problem problem = 2;
+}
+
+// One venue-stated futures risk tier. EXI keeps the venue's values and does not
+// adjust a bound, infer its inclusivity or choose a tier for a consumer.
+message RiskTier {
+  // The venue's tier number: Binance `bracket`, Bybit `id`.
+  uint32 tier = 1;
+  // Absent for contract-quantity bounds or an open-ended last tier.
+  optional ExactDecimal notional_cap = 2;
+  // Absent when the venue states no lower bound for the tier.
+  optional ExactDecimal notional_floor = 3;
+  ExactDecimal maintenance_margin_rate = 4;
+  // The maintenance amount the venue subtracts at this tier: Binance `cum`,
+  // Bybit `mmDeduction`. Absent when the venue states none.
+  optional ExactDecimal maintenance_deduction = 5;
+  // Absent when the venue states no maximum leverage.
+  ExactDecimal maximum_leverage = 6;
+  // Absent when the venue states no initial margin rate for the tier.
+  optional ExactDecimal initial_margin_rate = 7;
+  // Contract counts, not base-asset quantities. These replace the notional
+  // bounds only when the venue publishes its schedule in contracts.
+  optional ExactDecimal contract_quantity_cap = 8;
+  optional ExactDecimal contract_quantity_floor = 9;
+  // Only the last tier may be open-ended. Both cap fields are then absent;
+  // contract_quantity_floor identifies a contract-count schedule, otherwise
+  // the bounds are notional. EXI does not invent a finite cap.
+  bool open_ended = 10;
+}
+
+// One instrument's risk tiers as the venue stated them when EXI read them. They
+// are current policy, not the tiers at any earlier time.
+message RiskTierTable {
+  InstrumentIdentity instrument = 1;
+  repeated RiskTier tiers = 2;
+  Timestamp observed_at = 3;
+  // The venue URL EXI read, without query or credentials.
+  string source_endpoint = 4;
+  // Absent when the venue's answer omits a fee it otherwise states.
+  optional LiquidationClearanceFee clearance_fee = 5;
+}
+
+// The venue states no separate liquidation clearance fee.
+message ClearanceFeeNotDeclared {}
+
+// The fee a venue charges when it liquidates a position in the instrument, read
+// in the same call as the tiers. It is not a trading commission.
+message LiquidationClearanceFee {
+  oneof fee {
+    // A fraction of the position's notional value (Binance `liquidationFee`).
+    ExactDecimal rate = 1;
+    ClearanceFeeNotDeclared not_declared = 2;
+  }
+  // Where the venue states it: the URL EXI read, or the venue's published rule.
+  string source = 3;
+}

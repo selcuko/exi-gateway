@@ -1,0 +1,90 @@
+# The SDK tier's scenario and its claims on EXI's units. The generated Python
+# client is the consumer of the unmodified binary. docs/operations/test-suite.md
+# states what the tier judges.
+
+[[scenario]]
+name = "all"
+
+[[scenario.claim]]
+unit = "exi_gateway::grpc::ExiGrpcHandlers::consumer_stream"
+grade = "partial"
+judges = "The generated Python SDK opens the market stream, reads the catalog and instrument identity for a retained Bybit futures capture, and decodes every item it receives."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "The SDK's own generated client is the consumer; no stored EXI output is compared",
+    "Private and execution services are outside this case",
+]
+
+[[scenario.claim]]
+unit = "exi_gateway::acquisition::VenueAcquisitionLane::apply_event"
+grade = "partial"
+judges = "The raw relay delivers a depth snapshot, a later delta and an earlier delta in the venue's order, and the SDK reads each frame's own native update id without a frame being withheld or reordered."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Only the Bybit futures retained depth chain is used",
+    "The relay passes venue order; sequence-break reporting and its recovery are not exercised",
+]
+
+[[scenario.claim]]
+unit = "exi_gateway::market_hub::MarketStreamHub::deliver_event"
+grade = "partial"
+judges = "The SDK's market stream delivers a depth snapshot, its deltas and a reordered delta as decoded stream items, each carrying its own native update id."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Only the Bybit futures retained depth stream is used",
+    "The SDK reads stream items, not a book view; book state and book fields are outside this case",
+]
+
+[[scenario.claim]]
+unit = "exi_contract::public_matrix::supported_families"
+grade = "partial"
+judges = "A family the venue does not declare is scoped out of the subscription instead of being published, as the matrix states."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Only the Bybit futures matrix rows the case reads are exercised",
+    "REST supplements are outside this case",
+]
+
+[[scenario.claim]]
+unit = "exi_gateway::demand::DemandManager::admit_scope"
+grade = "partial"
+judges = "An unknown instrument is refused at admission and the SDK receives the refusal, not an event."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Only the retained catalog's scope is exercised",
+    "Other refusal classes are decode-tier rules",
+]
+
+[[scenario.claim]]
+unit = "exi_gateway::transport_fact_stream::transport_fact_stream"
+grade = "partial"
+judges = "The SDK reads the transport-fact snapshot and its lifecycle changes for the running binary."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Only the facts the running binary emits are read",
+    "Venue transport failures are outside this case",
+]
+
+[[scenario.claim]]
+unit = "exi_gateway::rollout_handshake::FeedHandover::is_ready"
+grade = "partial"
+judges = "The SDK reads the rollout readiness report that names the handover's blocker, if any."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "The predecessor's own state is not fabricated; the case reads the running processes",
+    "A failed handover is not forced",
+]

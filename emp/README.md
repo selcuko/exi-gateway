@@ -1,0 +1,19 @@
+# EMP archive
+
+EXI modification proposals (EMPs) that are accepted and done. The process and
+the authority rule live in
+[governance](../docs/governance.md#emps-and-the-freeze); this page is the index
+of the preserved records.
+
+EMP numbers up to 0039 were assigned before this repository existed. Their
+records are not kept here, and the rules they decided are stated in the pages
+that own their subjects. A new EMP is a GitHub issue labelled `emp`, and it
+takes the next number above 0039 and above every number in the tracker.
+
+A preserved EMP is a historical decision record, not authority. The rule it
+decided lives in the page that owns its subject; the file states what was
+decided, why, and links the implementation. A superseded EMP keeps its file and
+records its successor.
+
+| EMP | Title | Status | Issue | Record |
+| --- | --- | --- | --- | --- |

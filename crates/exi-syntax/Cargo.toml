@@ -1,0 +1,15 @@
+[package]
+name = "exi-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Lossless syntax of venue text: exact decimal tokens and JSON documents."
+readme = "README.md"
+keywords = ["decimal", "json", "lossless", "parser", "exchange"]
+categories = ["parser-implementations", "encoding", "finance"]
+documentation = "https://docs.rs/exi-syntax"
+
+[lib]
+path = "src/lib.rs"

@@ -1,0 +1,122 @@
+# G01: Contract identity. The coverage checker checks this inventory against EXI's source; docs/operations/test-suite.md states what each tier judges.
+title = "Contract identity"
+
+[[unit]]
+id = "G01.contract.root"
+name = "Contract root: version and observation family"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_contract::contract_version", "exi_contract::independent_observation_family"]
+
+[[unit]]
+id = "G01.canonical"
+name = "Contract canonical message identity"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_contract::canonical::*"]
+
+[[unit]]
+id = "G01.codec"
+name = "Contract codec"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_contract::codec::*"]
+
+[[unit]]
+id = "G01.compatibility"
+name = "Non-Protobuf compatibility seams that survive discovery negotiation"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_contract::compatibility::*"]
+
+[[unit]]
+id = "G01.credentials"
+name = "Contract credential material"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_contract::credentials::*"]
+
+[[unit]]
+id = "G01.decimal"
+name = "EXI wire encoding of a decimal token"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_contract::decimal::*"]
+
+[[unit]]
+id = "G01.exact_decimal"
+name = "Exact arithmetic over wire decimals: venue tokens, fixed text, sums, products, quotients and comparisons"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_contract::exact_decimal::*"]
+
+[[unit]]
+id = "G01.execution_constraints"
+name = "Validation for the surviving execution-constraints surface"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_contract::execution_constraints::*"]
+
+[[unit]]
+id = "G01.feed_id"
+name = "Canonical FeedId identity for policy and API surfaces"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_contract::feed_id::*"]
+
+[[unit]]
+id = "G01.margin_terms"
+name = "Contract margin terms"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_contract::margin_terms::*"]
+
+[[unit]]
+id = "G01.public_matrix"
+name = "Canonical EXI public-family transport inventory"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_contract::public_matrix::*"]
+
+[[unit]]
+id = "G01.service_status"
+name = "Contract service status"
+category = "pure-decision"
+hot = false
+risk = "low"
+members = ["exi_contract::service_status::*"]
+
+[[unit]]
+id = "G01.services"
+name = "Contract service descriptors"
+category = "pure-decision"
+hot = false
+risk = "low"
+members = ["exi_contract::services::*"]
+
+[[unit]]
+id = "G01.transport_facts"
+name = "Contract transport facts"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_contract::transport_facts::*"]
+
+[[unit]]
+id = "G01.validation"
+name = "Contract validation"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_contract::validation::*"]

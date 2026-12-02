@@ -1,0 +1,559 @@
+# G04: Public venue decode. The coverage checker checks this inventory against EXI's source; docs/operations/test-suite.md states what each tier judges.
+title = "Public venue decode"
+
+[[unit]]
+id = "G04.venue.adapter"
+name = "Factories for one declared venue's configured interfaces"
+category = "io-orchestration"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue::adapter::*"]
+
+[[unit]]
+id = "G04.venue.catalog"
+name = "Shared venue catalog"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue::catalog::*"]
+
+[[unit]]
+id = "G04.venue.connection"
+name = "Shared venue connection"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue::connection::*"]
+
+[[unit]]
+id = "G04.venue.decoder"
+name = "Shared venue decoder"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue::decoder::*"]
+
+[[unit]]
+id = "G04.venue.derived"
+name = "Values EXI computes exactly from venue values, published with a DERIVED"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue::derived::*"]
+
+[[unit]]
+id = "G04.venue.event"
+name = "Shared venue event language"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue::event::*"]
+
+[[unit]]
+id = "G04.venue.json"
+name = "Shared venue JSON syntax"
+category = "mapping-encoding"
+hot = true
+risk = "medium"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue::json::*"]
+
+[[unit]]
+id = "G04.venue.language"
+name = "The common language between EXI's core and its venues"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_venues::venue::language::*"]
+
+[[unit]]
+id = "G04.venue.public_seam"
+name = "Venue-owned public topics, sessions and frame decoders"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_venues::venue::public_seam::*"]
+
+[[unit]]
+id = "G04.venue.public_session"
+name = "Every venue's public WebSocket session: what it reports, in one"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue::public_session::*"]
+
+[[unit]]
+id = "G04.venue.schema"
+name = "Shared venue schema"
+category = "mapping-encoding"
+hot = true
+risk = "medium"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue::schema::*"]
+
+[[unit]]
+id = "G04.venue.supplement_seam"
+name = "Request planning and decoding for a venue's public REST supplements"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_venues::venue::supplement_seam::*"]
+
+[[unit]]
+id = "G04.venue.support"
+name = "Venue support, read from the declarations"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue::support::*"]
+
+[[unit]]
+id = "G04.binance"
+name = "Binance venue adapter"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::binance::*"]
+
+[[unit]]
+id = "G04.binance.catalog"
+name = "Binance catalog decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::binance::catalog::*"]
+
+[[unit]]
+id = "G04.binance.public_adapter"
+name = "Binance public adapter"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::binance::public_adapter::*"]
+
+[[unit]]
+id = "G04.binance.public_supplement"
+name = "Binance public REST supplement"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::binance::public_supplement::*"]
+
+[[unit]]
+id = "G04.binance.session"
+name = "Binance public session"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::binance::session::*"]
+
+[[unit]]
+id = "G04.binance.ws"
+name = "Binance WebSocket routes"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::binance::ws::*"]
+
+[[unit]]
+id = "G04.bybit"
+name = "Bybit venue adapter"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::*"]
+
+[[unit]]
+id = "G04.bybit.catalog"
+name = "Bybit catalog decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::catalog::*"]
+
+[[unit]]
+id = "G04.bybit.public_adapter"
+name = "Bybit public adapter"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::public_adapter::*"]
+
+[[unit]]
+id = "G04.bybit.public_supplement"
+name = "Bybit's REST-polled public statistics: the all-holder account ratio and"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::bybit::public_supplement::*"]
+
+[[unit]]
+id = "G04.bybit.session"
+name = "Bybit public session"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::session::*"]
+
+[[unit]]
+id = "G04.bybit.ws"
+name = "Bybit WebSocket routes"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::ws::*"]
+
+[[unit]]
+id = "G04.coinbase.adapter"
+name = "Coinbase venue adapter"
+category = "io-orchestration"
+hot = true
+risk = "medium"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_venues::venue_registry::coinbase::adapter::*"]
+
+[[unit]]
+id = "G04.coinbase.catalog"
+name = "Coinbase catalog decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::catalog::*"]
+
+[[unit]]
+id = "G04.coinbase.protocol"
+name = "Coinbase WebSocket protocol"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::protocol::*"]
+
+[[unit]]
+id = "G04.coinbase.public"
+name = "Coinbase public WebSocket decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::public::*"]
+
+[[unit]]
+id = "G04.coinbase.session"
+name = "Coinbase public session"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::session::*"]
+
+[[unit]]
+id = "G04.gateio.catalog"
+name = "Gate catalog decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::catalog::*"]
+
+[[unit]]
+id = "G04.gateio.protocol"
+name = "Gate WebSocket protocol"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::protocol::*"]
+
+[[unit]]
+id = "G04.gateio.public"
+name = "Gate public WebSocket decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::public::*"]
+
+[[unit]]
+id = "G04.gateio.public_adapter"
+name = "Gate public adapter"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::public_adapter::*"]
+
+[[unit]]
+id = "G04.gateio.public_supplement"
+name = "Gate public REST supplement"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::gateio::public_supplement::*"]
+
+[[unit]]
+id = "G04.gateio.session"
+name = "Gate public session"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::session::*"]
+
+[[unit]]
+id = "G04.gateio.ws"
+name = "Gate WebSocket routes"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::ws::*"]
+
+[[unit]]
+id = "G04.kraken.catalog"
+name = "Kraken catalog decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::catalog::*"]
+
+[[unit]]
+id = "G04.kraken.public"
+name = "Kraken public WebSocket decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::public::*"]
+
+[[unit]]
+id = "G04.kraken.public_adapter"
+name = "Kraken public adapter"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::public_adapter::*"]
+
+[[unit]]
+id = "G04.kraken.public_supplement"
+name = "Account shares from Kraken's `long-short-info` analytics"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::kraken::public_supplement::*"]
+
+[[unit]]
+id = "G04.kraken.session"
+name = "Kraken public session"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::session::*"]
+
+[[unit]]
+id = "G04.kraken.ws"
+name = "Kraken WebSocket routes"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::ws::*"]
+
+[[unit]]
+id = "G04.kucoin.catalog"
+name = "KuCoin catalog decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::catalog::*"]
+
+[[unit]]
+id = "G04.kucoin.public"
+name = "KuCoin public WebSocket decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::public::*"]
+
+[[unit]]
+id = "G04.kucoin.public_adapter"
+name = "KuCoin public adapter"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::public_adapter::*"]
+
+[[unit]]
+id = "G04.kucoin.public_supplement"
+name = "KuCoin public REST supplement"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::kucoin::public_supplement::*"]
+
+[[unit]]
+id = "G04.kucoin.session"
+name = "KuCoin public session"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::session::*"]
+
+[[unit]]
+id = "G04.kucoin.supplement"
+name = "KuCoin REST supplement planning"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::supplement::*"]
+
+[[unit]]
+id = "G04.kucoin.ws"
+name = "KuCoin WebSocket routes"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::ws::*"]
+
+[[unit]]
+id = "G04.mexc"
+name = "MEXC venue adapter"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::*"]
+
+[[unit]]
+id = "G04.mexc.catalog"
+name = "MEXC catalog decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::catalog::*"]
+
+[[unit]]
+id = "G04.mexc.protobuf"
+name = "MEXC protobuf decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::protobuf::*"]
+
+[[unit]]
+id = "G04.mexc.public_adapter"
+name = "MEXC public adapter"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::public_adapter::*"]
+
+[[unit]]
+id = "G04.mexc.public_supplement"
+name = "MEXC's REST depth seed"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::mexc::public_supplement::*"]
+
+[[unit]]
+id = "G04.mexc.session"
+name = "MEXC public session"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::session::*"]
+
+[[unit]]
+id = "G04.mexc.ws"
+name = "MEXC WebSocket routes"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::ws::*"]
+
+[[unit]]
+id = "G04.okx.catalog"
+name = "OKX catalog decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::okx::catalog::*"]
+
+[[unit]]
+id = "G04.okx.public"
+name = "OKX public WebSocket decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::okx::public::*"]
+
+[[unit]]
+id = "G04.okx.public_adapter"
+name = "OKX public adapter"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::okx::public_adapter::*"]
+
+[[unit]]
+id = "G04.okx.public_supplement"
+name = "OKX's REST-polled instrument statistics for USDT swaps: taker volume, the"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::okx::public_supplement::*"]
+
+[[unit]]
+id = "G04.okx.session"
+name = "OKX public session"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::okx::session::*"]
+
+[[unit]]
+id = "G04.okx.ws"
+name = "OKX WebSocket routes"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::okx::ws::*"]

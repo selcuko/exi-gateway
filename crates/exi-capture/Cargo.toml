@@ -1,0 +1,27 @@
+[package]
+name = "exi-capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Retained venue captures: the format the capture tools write, and the readers,
+# decode passes and REST replay the test suites read them with. It ships in no
+# image.
+[dependencies]
+base64 = "=0.22.1"
+exi-contract = { path = "../exi-contract" }
+exi-syntax = { path = "../exi-syntax" }
+exi-venues = { path = "../exi-venues", default-features = false }
+prost = "=0.12.6"
+reqwest = { version = "=0.12.28", default-features = false }
+serde = { version = "=1.0.228", features = ["derive"] }
+# The venue facts read a venue number as its exact lexeme.
+serde_json = { version = "=1.0.149", features = ["arbitrary_precision"] }
+sha2 = "=0.10.9"
+time = { version = "=0.3.41", features = ["parsing"] }
+tokio = { version = "=1.53.3", features = ["io-util", "net", "rt", "time"] }
+toml = "=0.8.23"
+url = "=2.5.9"

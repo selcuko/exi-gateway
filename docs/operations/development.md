@@ -1,0 +1,93 @@
+# Development
+
+The `Makefile` at the repository root holds every development command. Run
+`make help` for the list. Python runs through `uv run --locked`, so every
+target uses the locked tooling environment.
+
+## Prerequisites
+
+- Bash and GNU Make;
+- Rust through `rustup`; `rust-toolchain.toml` selects the toolchain;
+- [`uv`](https://docs.astral.sh/uv/), which provides Python and the locked
+  tooling environment;
+- PostgreSQL 16 server binaries, for `make test-postgres` only.
+
+Buf and cargo-deny are downloaded by the targets that need them into `.tools/`,
+at pinned versions checked against their published SHA-256.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `make build` | Build every crate |
+| `make test` | Run every Rust test that needs no real capture and no Postgres |
+| `make test-postgres` | Run the Postgres store tests against a throwaway PostgreSQL 16 |
+| `make lint` | Check formatting, run Clippy with warnings as errors, and lint and type-check the scripts |
+| `make coverage-map` | Check the test suite's coverage map against EXI's source |
+| `make codegen` | Write `contract-version.txt`, export the committed SDK inputs from Rust, and regenerate the descriptor artifacts and the Python SDK |
+| `make sdk` | Generate the untracked Python SDK under `python/src` from the committed inputs, without compiling Rust |
+| `make contract-check` | Run the release check with Buf, compare the committed SDK inputs with the Rust exports, prove SDK generation deterministic, and build the documentation |
+| `make docs` | Regenerate the contract reference and build the site, with warnings as errors |
+| `make docs-serve` | Regenerate the contract reference and serve the site locally |
+| `make audit` | Check every dependency's license, source and advisories with cargo-deny |
+| `make package-check` | Check the published crates' and the SDK's package contents, versions and licenses, and run the quickstart against a freshly built `exi` |
+| `make test-corpora` | Run the tiers that read real captures; see [Test suite](test-suite.md) |
+| `make dco` | Require a `Signed-off-by` naming the author on every commit after `BASE`, or on every commit when `BASE` is unset |
+| `make verify` | Run `lint`, `test`, `test-postgres`, `coverage-map`, `contract-check`, `audit`, `package-check`, `docs` and `dco` |
+
+The repository runs no continuous integration on GitHub. A maintainer runs
+`make verify` on Linux and macOS before a change merges, and comments the result
+on its pull request. [Versioning](../versioning.md) describes the release targets.
+
+## Generation order
+
+```text
+Protobuf + version + Rust value rules
+    → contract build and descriptor
+    → Python SDK and descriptor artifacts
+    → generated descriptor reference + maintained guides
+    → static site
+```
+
+Hand-written pages explain how to use the contract. They do not copy the full
+RPC, message, enum, or hash inventory that the generator already owns.
+
+If Protobuf or Rust contract validation changed, run `make codegen` first. A
+perfectly deterministic Markdown page built from an old descriptor is still
+the wrong page.
+
+## What the reference generator checks
+
+`scripts/generate_exi_docs.py`:
+
+- verifies the descriptor hash;
+- confirms descriptor and source file sets agree;
+- writes counts, hashes, method paths, comments, every field and enum, every
+  service/RPC, and meaningful oneofs;
+- distinguishes optional-presence oneofs from semantic unions;
+- writes one page per Protobuf source file;
+- deletes generated pages the current descriptor no longer produces.
+
+## Generated pages are outputs, not sources
+
+Git does not track `docs/contract/services.md` or `docs/contract/schema/*.md`.
+`scripts/generate_exi_docs.py` declares those paths in `OUTPUT_PATTERNS`,
+`scripts/docs_generated_pages.py` turns that declaration into the managed
+`.gitignore` block, and every site build regenerates the pages first.
+
+`make docs` reports when the `.gitignore` block no longer matches the declared
+outputs or a generated page has been added back to the index. After changing
+an output path, run `uv run --locked python scripts/docs_generated_pages.py`
+and commit `.gitignore`.
+
+## Troubleshooting
+
+| Failure | Response |
+| --- | --- |
+| `uv.lock needs to be updated` | Run `uv lock`, inspect the diff, and commit it |
+| Descriptor hash mismatch | Stop and rebuild and review the contract artifacts with `make codegen` |
+| Generated page tracked again | Run `git rm --cached` for the listed pages; `make docs` names them |
+| Protobuf breaking change | Restore compatibility or make a major release |
+| Descriptor shape changed in a patch | Use the minor or major bump required by compatibility |
+| Version declarations disagree | Set `[workspace.package] version` and the `exi-syntax` requirement in `Cargo.toml`, then run `make codegen` |
+| MkDocs warning | Fix it; `make docs` treats warnings as errors |

@@ -1,0 +1,36 @@
+# The three venue trees are declared with #[path = "venue/<venue>/mod.rs"] in
+# venue_registry.rs. The shared source scan must follow that attribute: resolve
+# the literal from the declaring file's directory, scan the resolved file as
+# the module, keep the declaration path (exi_venues::venue_registry::...)
+# and resolve that module's children from the resolved file's directory. Without
+# it the venue trees are skipped and most of this map is unmapped.
+
+# The EXI coverage map's one configuration and registration source.
+# The checker and crates/exi-suite/tests/coverage_map.rs both read it.
+
+[scan]
+crates = ["exi-gateway", "exi-venues", "exi-contract"]
+left_out_traits = ["Clone", "Debug", "Default", "Display", "From"]
+off_features = []
+skipped_modules = []
+
+[inventory]
+first_group = 1
+last_group = 8
+operation_prefix = "operation:"
+
+[[tier]]
+name = "decode"
+scenarios = ["all"]
+
+[[tier]]
+name = "binary"
+scenarios = ["all"]
+
+[[tier]]
+name = "sdk"
+scenarios = ["all"]
+
+[[tier]]
+name = "agreement"
+scenarios = ["all"]

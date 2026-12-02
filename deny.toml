@@ -1,0 +1,61 @@
+# `make audit` checks every crate EXI builds, with every feature, against
+# these rules: the licenses allowed, the registries allowed, and RustSec's
+# advisories.
+
+[graph]
+all-features = true
+
+[advisories]
+# An advisory is fixed by an upgrade or listed here with the reason it does
+# not apply to EXI.
+ignore = [
+    # h2 0.3 carries only EXI's gRPC listener and its gRPC clients, through
+    # tonic 0.11; venue traffic does not use HTTP/2. A peer that can reach the
+    # listener can already read accounts and trade, so growing EXI's memory
+    # with empty DATA frames gives it nothing more. h2 0.3 has no fixed
+    # release; the fix comes with tonic 0.12 or later on hyper 1.
+    { id = "RUSTSEC-2026-0258", reason = "h2 0.3 serves only EXI's gRPC listener, whose peers can already trade; no fixed 0.3 release" },
+    # ctutils compares only HMAC tags in EXI: the Postgres client's SCRAM
+    # check of the server's signature. That value depends on a fresh client
+    # nonce on every connection, so a timing leak cannot accumulate across
+    # attempts. The fixed 0.4.4 needs Rust 1.87; EXI builds with 1.85.
+    { id = "RUSTSEC-2026-0385", reason = "only the Postgres SCRAM server-signature check, fresh per connection; fix needs Rust 1.87" },
+    # The only secret crypto-bigint 0.5 handles in EXI is a Coinbase ES256
+    # key, in p256 0.13's signing. A timing leak needs many precise timings of
+    # that signing on EXI's host; the signatures leave only inside TLS to
+    # Coinbase. The fix needs crypto-bigint 0.7.9 through p256 0.14, and both
+    # need Rust 1.87; EXI builds with 1.85.
+    { id = "RUSTSEC-2026-0387", reason = "Coinbase ES256 signing timing needs measurements on EXI's host; fix needs p256 0.14 and Rust 1.87" },
+    # Only RFC 2822 parsing is affected. EXI parses and formats RFC 3339, and
+    # Postgres timestamps arrive in binary; nothing in EXI's closure parses
+    # RFC 2822. The fixed 0.3.47 needs Rust 1.88; EXI builds with 1.85.
+    { id = "RUSTSEC-2026-0009", reason = "EXI parses no RFC 2822; fix needs Rust 1.88" },
+]
+
+# Every license in EXI's dependency closure, none of them copyleft.
+[licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The workspace crates depend on each other by path.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

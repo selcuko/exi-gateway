@@ -1,0 +1,202 @@
+# G03: Venue declarations. The coverage checker checks this inventory against EXI's source; docs/operations/test-suite.md states what each tier judges.
+title = "Venue declarations"
+
+[[unit]]
+id = "G03.client_id"
+name = "Client identity"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::client_id::*"]
+
+[[unit]]
+id = "G03.clock"
+name = "Venue clock"
+category = "lifecycle"
+hot = false
+risk = "high"
+members = ["exi_venues::clock::*"]
+
+[[unit]]
+id = "G03.config_types"
+name = "Venue configuration types"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::config_types::*"]
+
+[[unit]]
+id = "G03.log_throttle"
+name = "One process-wide rate limiter for a log line a venue can provoke in bulk"
+category = "pure-decision"
+hot = false
+risk = "low"
+members = ["exi_venues::log_throttle::*"]
+
+[[unit]]
+id = "G03.market_event"
+name = "Market event language"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::market_event::*"]
+
+[[unit]]
+id = "G03.namespaces"
+name = "Registered client-order-ID prefixes and their overlap rule"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::namespaces::*"]
+
+[[unit]]
+id = "G03.private_event"
+name = "Private event language"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::private_event::*"]
+
+[[unit]]
+id = "G03.transport_facts"
+name = "EXI's open transport facts and their changes, for an operator's display"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_venues::transport_facts::*"]
+
+[[unit]]
+id = "G03.venue.declaration"
+name = "What a venue cannot be asked, declared once per venue"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue::declaration::*"]
+
+[[unit]]
+id = "G03.venue.diagnostics"
+name = "A venue error's top-level `Display` routinely omits the source that names"
+category = "pure-decision"
+hot = false
+risk = "low"
+members = ["exi_venues::venue::diagnostics::*"]
+
+[[unit]]
+id = "G03.venue.settings"
+name = "Typed configuration owned by the venue that reads it"
+category = "pure-decision"
+hot = false
+risk = "low"
+members = ["exi_venues::venue::settings::*"]
+
+[[unit]]
+id = "G03.venue_inputs"
+name = "Counts of actual venue inputs, independent of consumer delivery and caches"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_inputs::*"]
+
+[[unit]]
+id = "G03.venue_registry"
+name = "The compiled venue modules and their single registry"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::*"]
+
+[[unit]]
+id = "G03.binance.declaration"
+name = "Binance's declared facts"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::binance::declaration::*"]
+
+[[unit]]
+id = "G03.bybit.declaration"
+name = "Bybit's declared facts"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::bybit::declaration::*"]
+
+[[unit]]
+id = "G03.coinbase.declaration"
+name = "Coinbase venue declaration"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::coinbase::declaration::*"]
+
+[[unit]]
+id = "G03.gateio.configuration"
+name = "Gate account configuration"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::gateio::configuration::*"]
+
+[[unit]]
+id = "G03.gateio.declaration"
+name = "Gate's public products and classic Spot/USDT-perpetual account declaration"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::gateio::declaration::*"]
+
+[[unit]]
+id = "G03.kraken.asset"
+name = "Kraken asset mapping"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::kraken::asset::*"]
+
+[[unit]]
+id = "G03.kraken.config"
+name = "Kraken venue configuration"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::kraken::config::*"]
+
+[[unit]]
+id = "G03.kraken.declaration"
+name = "Kraken's declared facts"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::kraken::declaration::*"]
+
+[[unit]]
+id = "G03.kucoin.declaration"
+name = "KuCoin's declared facts"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::kucoin::declaration::*"]
+
+[[unit]]
+id = "G03.mexc.config"
+name = "MEXC venue configuration"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::mexc::config::*"]
+
+[[unit]]
+id = "G03.mexc.declaration"
+name = "MEXC's declared facts"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::mexc::declaration::*"]
+
+[[unit]]
+id = "G03.okx.declaration"
+name = "OKX's declared facts"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::okx::declaration::*"]

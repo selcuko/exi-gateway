@@ -1,0 +1,39 @@
+[package]
+name = "exi-contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Canonical versioned Protobuf contract and generated Rust surface for EXI."
+readme = "README.md"
+keywords = ["exchange", "trading", "grpc", "protobuf", "decimal"]
+categories = ["api-bindings", "encoding", "finance"]
+documentation = "https://docs.rs/exi-contract"
+
+[lib]
+path = "src/lib.rs"
+
+# Requirements are caret ranges, so a crate that depends on this one resolves
+# them together with its own dependencies. Cargo.lock fixes the versions this
+# workspace builds.
+[dependencies]
+exi-syntax.workspace = true
+num-bigint = "0.4.8"
+prost = "0.12.6"
+sha2 = "0.10.9"
+thiserror = "2.0.18"
+tonic = { version = "0.11.0", default-features = false, features = ["codegen", "prost"] }
+
+[build-dependencies]
+prost = "0.12.6"
+prost-build = "0.12.6"
+prost-types = "0.12.6"
+protoc-bin-vendored = "3.1.0"
+sha2 = "0.10.9"
+tonic-build = "0.11.0"
+
+[dev-dependencies]
+proptest = { version = "1.9.0", default-features = false, features = ["std"] }
+prost-types = "0.12.6"
+serde_json = "1.0.149"

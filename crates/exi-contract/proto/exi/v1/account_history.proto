@@ -1,0 +1,443 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/trading.proto";
+import "exi/v1/public_catalog.proto";
+
+enum TriggerReference {
+  TRIGGER_REFERENCE_UNSPECIFIED = 0;
+  TRIGGER_REFERENCE_LAST = 1;
+  TRIGGER_REFERENCE_MARK = 2;
+  TRIGGER_REFERENCE_INDEX = 3;
+}
+
+enum TriggerComparator {
+  TRIGGER_COMPARATOR_UNSPECIFIED = 0;
+  TRIGGER_COMPARATOR_AT_OR_ABOVE = 1;
+  TRIGGER_COMPARATOR_AT_OR_BELOW = 2;
+}
+
+enum LinkedOrderKind {
+  LINKED_ORDER_KIND_UNSPECIFIED = 0;
+  LINKED_ORDER_KIND_OCO = 1;
+  LINKED_ORDER_KIND_OTO = 2;
+  LINKED_ORDER_KIND_OTOCO = 3;
+}
+
+enum ApiKeyPermission {
+  API_KEY_PERMISSION_UNSPECIFIED = 0;
+  API_KEY_PERMISSION_READ = 1;
+  API_KEY_PERMISSION_SPOT_TRADE = 2;
+  API_KEY_PERMISSION_FUTURES_TRADE = 3;
+  API_KEY_PERMISSION_MARGIN_TRADE = 4;
+  API_KEY_PERMISSION_TRANSFER = 5;
+  API_KEY_PERMISSION_WITHDRAW = 6;
+}
+
+message PriceTrigger {
+  TriggerReference reference = 1;
+  TriggerComparator comparator = 2;
+  ExactDecimal price = 3;
+}
+
+message TrailingTrigger {
+  optional ExactDecimal activation_price = 1;
+  TriggerReference reference = 2;
+  oneof offset {
+    ExactDecimal absolute_distance = 3;
+    ExactDecimal fraction = 4;
+  }
+}
+
+// One leg of a native conditional or linked order. An unset trigger leaves the
+// leg an ordinary order; an envelope trigger or the leg's list role decides
+// when it is placed.
+message ConditionalOrderLeg {
+  string client_item_id = 1;
+  PlaceOrderRequest order = 2;
+  oneof trigger {
+    PriceTrigger price_trigger = 3;
+    TrailingTrigger trailing_trigger = 4;
+  }
+}
+
+// Native ordered OCO/OTO/OTOCO legs, without emulation.
+message LinkedOrderGroup {
+  LinkedOrderKind kind = 1;
+  repeated ConditionalOrderLeg legs = 2;
+}
+
+// Triggered legs belong only to price/trailing forms; forbidden alongside linked.
+message ConditionalOrderSpecification {
+  oneof form {
+    PriceTrigger price_trigger = 1;
+    TrailingTrigger trailing_trigger = 2;
+    LinkedOrderGroup linked = 3;
+  }
+  repeated ConditionalOrderLeg triggered_legs = 4;
+}
+
+// Native conditional identity is distinct from child order identities.
+enum ConditionalOrderSelectorKind {
+  CONDITIONAL_ORDER_SELECTOR_KIND_UNSPECIFIED = 0;
+  // Selects the venue's native trailing-order route.
+  CONDITIONAL_ORDER_SELECTOR_KIND_TRAILING = 1;
+}
+
+// Omitted kind keeps the existing native conditional route.
+message ConditionalOrderSelector {
+  ExecutionAccountScope account_scope = 1;
+  InstrumentIdentity instrument = 2;
+  oneof id {
+    string native_conditional_id = 3;
+    string client_conditional_id = 4;
+  }
+  optional ConditionalOrderSelectorKind kind = 5;
+}
+
+message PlaceConditionalOrderRequest {
+  MutationIdentity mutation = 1;
+  ExecutionAccountScope account_scope = 2;
+  InstrumentIdentity instrument = 3;
+  ConditionalOrderSpecification specification = 4;
+  string client_conditional_id = 5;
+}
+
+// At least one explicit change; unsupported combinations refuse without cancel/place.
+message ConditionalOrderEdit {
+  optional PriceTrigger price_trigger = 1;
+  optional TrailingTrigger trailing_trigger = 2;
+  optional ExactDecimal price = 3;
+  optional OrderSize size = 4;
+}
+
+message EditConditionalOrderRequest {
+  MutationIdentity mutation = 1;
+  ConditionalOrderSelector selector = 2;
+  ConditionalOrderEdit edit = 3;
+}
+
+message CancelConditionalOrderRequest {
+  MutationIdentity mutation = 1;
+  ConditionalOrderSelector selector = 2;
+}
+
+// Submission acknowledgement alone establishes no child fill or terminal state.
+message ConditionalOrderAcknowledgement {
+  ConditionalOrderSelector selector = 1;
+  optional string native_status = 2;
+  repeated OrderReference child_orders = 3;
+  Timestamp observed_at = 4;
+  optional Timestamp source_time = 5;
+  // True when only the parent client ID can be sent. The venue chooses child
+  // client IDs; requested leg IDs are not guaranteed. child_orders carries
+  // only IDs the venue actually states, including any inherited parent ID.
+  optional bool venue_assigns_child_client_ids = 6;
+  // Venue-stated parent client ID, separate from the native selector and child IDs.
+  optional string parent_client_conditional_id = 7;
+}
+
+message PlaceConditionalOrderResult {
+  oneof outcome {
+    ConditionalOrderAcknowledgement acknowledged = 1;
+    OperationFailure failure = 2;
+  }
+  repeated FillRecord fills = 3;
+  repeated RowRefusal refused_rows = 4;
+  optional Problem record_problem = 5;
+  repeated GetOrderResult identity_reads = 6;
+}
+
+message EditConditionalOrderResult {
+  oneof outcome {
+    ConditionalOrderAcknowledgement acknowledged = 1;
+    OperationFailure failure = 2;
+  }
+  repeated FillRecord fills = 3;
+  repeated RowRefusal refused_rows = 4;
+  optional Problem record_problem = 5;
+  repeated GetOrderResult identity_reads = 6;
+}
+
+message CancelConditionalOrderResult {
+  oneof outcome {
+    ConditionalOrderAcknowledgement acknowledged = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message ConditionalOrderRecord {
+  ConditionalOrderSelector selector = 1;
+  optional ConditionalOrderSpecification specification = 2;
+  optional string native_status = 3;
+  repeated OrderReference child_orders = 4;
+  Timestamp observed_at = 5;
+  optional Timestamp source_time = 6;
+  // Establishes private-event namespace ownership independently of native IDs.
+  optional string parent_client_conditional_id = 7;
+}
+
+// Binds original UID/wallet/ownership/instrument/window/filters/operation/page size.
+message PrivateHistoryContinuation {
+  Timestamp start_time = 1;
+  Timestamp end_time_exclusive = 2;
+  bytes query_fingerprint_sha256 = 3;
+  bytes native_cursor = 4;
+  repeated string boundary_native_ids = 5;
+}
+
+message GetConditionalOrdersRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  optional InstrumentIdentity instrument = 3;
+  Timestamp start_time = 4;
+  Timestamp end_time_exclusive = 5;
+  uint32 page_size = 6;
+  optional PrivateHistoryContinuation continuation = 7;
+  repeated string native_kinds = 8;
+}
+
+message ConditionalOrderPage {
+  ExecutionAccountScope account_scope = 1;
+  repeated ConditionalOrderRecord records = 2;
+  optional PrivateHistoryContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  optional AccountFreshness freshness = 5;
+  repeated RowRefusal refused_rows = 6;
+}
+
+message GetConditionalOrdersResult {
+  oneof outcome {
+    ConditionalOrderPage page = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetOrderHistoryRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  optional InstrumentIdentity instrument = 3;
+  Timestamp start_time = 4;
+  Timestamp end_time_exclusive = 5;
+  uint32 page_size = 6;
+  optional PrivateHistoryContinuation continuation = 7;
+  repeated string native_kinds = 8;
+}
+
+message OrderHistoryPage {
+  ExecutionAccountScope account_scope = 1;
+  repeated OrderRecord records = 2;
+  optional PrivateHistoryContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  optional AccountFreshness freshness = 5;
+  repeated RowRefusal refused_rows = 6;
+}
+
+message GetOrderHistoryResult {
+  oneof outcome {
+    OrderHistoryPage page = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetPositionHistoryRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  optional InstrumentIdentity instrument = 3;
+  Timestamp start_time = 4;
+  Timestamp end_time_exclusive = 5;
+  uint32 page_size = 6;
+  optional PrivateHistoryContinuation continuation = 7;
+  repeated string native_kinds = 8;
+}
+
+message PositionHistoryPage {
+  ExecutionAccountScope account_scope = 1;
+  repeated PositionHistoryRecord records = 2;
+  optional PrivateHistoryContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  optional AccountFreshness freshness = 5;
+  repeated RowRefusal refused_rows = 6;
+}
+
+message GetPositionHistoryResult {
+  oneof outcome {
+    PositionHistoryPage page = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetAccountLedgerRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  optional InstrumentIdentity instrument = 3;
+  Timestamp start_time = 4;
+  Timestamp end_time_exclusive = 5;
+  uint32 page_size = 6;
+  optional PrivateHistoryContinuation continuation = 7;
+  repeated string native_kinds = 8;
+}
+
+message AccountLedgerPage {
+  ExecutionAccountScope account_scope = 1;
+  repeated AccountLedgerRecord records = 2;
+  optional PrivateHistoryContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  optional AccountFreshness freshness = 5;
+  repeated RowRefusal refused_rows = 6;
+}
+
+message GetAccountLedgerResult {
+  oneof outcome {
+    AccountLedgerPage page = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+// Venue-stated closure economics only; PnL and fees require their stated assets.
+message PositionHistoryRecord {
+  ExecutionAccountScope account_scope = 1;
+  InstrumentIdentity instrument = 2;
+  string native_id = 3;
+  string native_kind = 4;
+  Timestamp source_time = 5;
+  optional PositionRecord position = 6;
+  optional ExactDecimal entry_price = 7;
+  optional ExactDecimal exit_price = 8;
+  optional HistoricalQuantity quantity = 9;
+  optional ExactDecimal realized_pnl = 10;
+  optional string settlement_asset = 11;
+  optional ExactDecimal fee = 12;
+  optional string fee_asset = 13;
+}
+
+// Signed native asset movement; absent correlations imply no ownership or settlement.
+message AccountLedgerRecord {
+  ExecutionAccountScope account_scope = 1;
+  string native_id = 2;
+  string native_kind = 3;
+  string asset = 4;
+  ExactDecimal signed_amount = 5;
+  Timestamp source_time = 6;
+  optional string order_id = 7;
+  optional string transfer_id = 8;
+  optional string funding_id = 9;
+}
+
+message GetTransferHistoryRequest {
+  ReadContext context = 1;
+  AccountIdentity account = 2;
+  WalletKind source_wallet = 3;
+  WalletKind destination_wallet = 4;
+  optional string asset = 5;
+  Timestamp start_time = 6;
+  Timestamp end_time_exclusive = 7;
+  uint32 page_size = 8;
+  optional PrivateHistoryContinuation continuation = 9;
+}
+
+message TransferHistoryPage {
+  AccountIdentity account = 1;
+  repeated TransferRecord records = 2;
+  optional PrivateHistoryContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  optional AccountFreshness freshness = 5;
+  repeated RowRefusal refused_rows = 6;
+}
+
+message GetTransferHistoryResult {
+  oneof outcome {
+    TransferHistoryPage page = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetTransferLimitsRequest {
+  ReadContext context = 1;
+  AccountIdentity account = 2;
+  WalletKind source_wallet = 3;
+  WalletKind destination_wallet = 4;
+  string asset = 5;
+}
+
+message TransferLimits {
+  AccountIdentity account = 1;
+  WalletKind source_wallet = 2;
+  WalletKind destination_wallet = 3;
+  string asset = 4;
+  optional ExactDecimal minimum = 5;
+  optional ExactDecimal maximum = 6;
+  optional ExactDecimal available = 7;
+  Timestamp observed_at = 8;
+}
+
+message GetTransferLimitsResult {
+  oneof outcome {
+    TransferLimits limits = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetApiKeyInformationRequest {
+  ReadContext context = 1;
+  AccountIdentity account = 2;
+  optional uint64 credential_generation = 3;
+}
+
+// Venue-stated identity/permissions; contains no key material; omission is unstated.
+message ApiKeyInformation {
+  AccountIdentity account = 1;
+  repeated ApiKeyPermissionObservation permissions = 2;
+  optional string native_status = 3;
+  optional Timestamp expires_at = 4;
+  Timestamp observed_at = 5;
+  optional string native_key_id = 6;
+}
+
+message ApiKeyPermissionObservation {
+  ApiKeyPermission permission = 1;
+  bool enabled = 2;
+  optional string native_permission = 3;
+}
+
+message GetApiKeyInformationResult {
+  oneof outcome {
+    ApiKeyInformation information = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetSubAccountsRequest {
+  ReadContext context = 1;
+  AccountIdentity master_account = 2;
+  uint32 page_size = 3;
+  optional SubAccountContinuation continuation = 4;
+}
+
+message SubAccountContinuation {
+  bytes native_cursor = 1;
+  bytes query_fingerprint_sha256 = 2;
+}
+
+// Inventory only; establishes no served execution identity or management permission.
+message SubAccountRecord {
+  AccountIdentity account = 1;
+  optional string native_status = 2;
+  optional Timestamp created_at = 3;
+}
+
+message SubAccountPage {
+  AccountIdentity master_account = 1;
+  repeated SubAccountRecord records = 2;
+  optional SubAccountContinuation continuation = 3;
+  Timestamp observed_at = 4;
+}
+
+message GetSubAccountsResult {
+  oneof outcome {
+    SubAccountPage page = 1;
+    OperationFailure failure = 2;
+  }
+}

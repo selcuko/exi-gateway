@@ -1,0 +1,225 @@
+# G06: REST and rate authority. The coverage checker checks this inventory against EXI's source; docs/operations/test-suite.md states what each tier judges.
+title = "REST and rate authority"
+
+[[unit]]
+id = "G06.rest_authority"
+name = "REST rate authority"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::rest_authority::*"]
+
+[[unit]]
+id = "G06.scheduler"
+name = "REST scheduler"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::scheduler::*"]
+
+[[unit]]
+id = "G06.kline_interval"
+name = "Canonical chart Kline intervals and their boundary arithmetic"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_venues::kline_interval::*"]
+
+[[unit]]
+id = "G06.venue.historical"
+name = "The language a venue's historical reader speaks to the core"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue::historical::*"]
+
+[[unit]]
+id = "G06.venue.history_acquisition"
+name = "Shared acquisition for the additive public history operations"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue::history_acquisition::*"]
+
+[[unit]]
+id = "G06.venue.paging"
+name = "History iteration over a venue-provided continuation, to the venue's end"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue::paging::*"]
+
+[[unit]]
+id = "G06.binance.historical"
+name = "Binance's historical reader: the Kline page request it builds, the"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::binance::historical::*"]
+
+[[unit]]
+id = "G06.binance.history"
+name = "Binance public history"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::binance::history::*"]
+
+[[unit]]
+id = "G06.binance.rest"
+name = "Binance REST supplement decoding"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::binance::rest::*"]
+
+[[unit]]
+id = "G06.bybit.historical"
+name = "Bybit's historical reader: the Kline page request it builds, the"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::bybit::historical::*"]
+
+[[unit]]
+id = "G06.bybit.public_history"
+name = "Bounded V5 public history"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::bybit::public_history::*"]
+
+[[unit]]
+id = "G06.coinbase.historical"
+name = "Coinbase historical reader"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::coinbase::historical::*"]
+
+[[unit]]
+id = "G06.coinbase.public_history"
+name = "Coinbase public history"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::coinbase::public_history::*"]
+
+[[unit]]
+id = "G06.coinbase.rest"
+name = "Coinbase REST supplement decoding"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::coinbase::rest::*"]
+
+[[unit]]
+id = "G06.gateio.historical"
+name = "Gate historical reader"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::gateio::historical::*"]
+
+[[unit]]
+id = "G06.gateio.history"
+name = "Gate public history"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::gateio::history::*"]
+
+[[unit]]
+id = "G06.gateio.rest"
+name = "Gate REST supplement decoding"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::gateio::rest::*"]
+
+[[unit]]
+id = "G06.kraken.coverage_dispatch"
+name = "Transport orchestration for Kraken's final-shape REST operations"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::kraken::coverage_dispatch::*"]
+
+[[unit]]
+id = "G06.kraken.historical"
+name = "Kraken's historical reader: the Kline page request it builds, the"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::kraken::historical::*"]
+
+[[unit]]
+id = "G06.kraken.public_history"
+name = "Kraken's admitted public history facts"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::kraken::public_history::*"]
+
+[[unit]]
+id = "G06.kucoin.historical"
+name = "KuCoin's historical reader: the Kline page request it builds, the"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::kucoin::historical::*"]
+
+[[unit]]
+id = "G06.kucoin.history"
+name = "Classic recent trades and index observations; UTA price/rate candles"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::kucoin::history::*"]
+
+[[unit]]
+id = "G06.mexc.coverage"
+name = "The final-shape REST additions for the existing spot and futures accounts"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::mexc::coverage::*"]
+
+[[unit]]
+id = "G06.mexc.historical"
+name = "MEXC's historical reader: the Kline page request it builds, the"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::mexc::historical::*"]
+
+[[unit]]
+id = "G06.mexc.history"
+name = "Native public history"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::mexc::history::*"]
+
+[[unit]]
+id = "G06.okx.historical"
+name = "OKX's historical reader: the Kline page request it builds, the"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::okx::historical::*"]
+
+[[unit]]
+id = "G06.okx.history"
+name = "Bounded public history"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue_registry::okx::history::*"]
+[[unit]]
+id = "G06.venue.envelope"
+name = "Borrowed envelope access shared by the venue decoders"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_venues::venue::envelope::*"]

@@ -1,0 +1,3294 @@
+{
+  "contract_version": "28.0.0",
+  "contract_version_component_maximum": 4294967295,
+  "contract_version_major": 28,
+  "descriptor_sha256": "ef67fc344296c2dcfdad494263ff8200be8f869bff351e0f0ee7e5742189e8c9",
+  "families": [
+    {
+      "enum_name": "EVENT_FAMILY_TRADE",
+      "enum_number": 1,
+      "label": "trade",
+      "valid_parameter_masks": [
+        0,
+        4,
+        8,
+        12
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_BBO",
+      "enum_number": 2,
+      "label": "bbo",
+      "valid_parameter_masks": [
+        0,
+        4,
+        8,
+        12
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_DEPTH_DELTA",
+      "enum_number": 3,
+      "label": "depth_delta",
+      "valid_parameter_masks": [
+        1,
+        5,
+        9,
+        13,
+        16,
+        20,
+        24,
+        28
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_DEPTH_SNAPSHOT",
+      "enum_number": 4,
+      "label": "depth_snapshot",
+      "valid_parameter_masks": [
+        1,
+        5,
+        9,
+        13,
+        16,
+        20,
+        24,
+        28
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_MARK_PRICE",
+      "enum_number": 5,
+      "label": "mark_price",
+      "valid_parameter_masks": [
+        0,
+        4,
+        8,
+        12
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_INDEX_PRICE",
+      "enum_number": 6,
+      "label": "index_price",
+      "valid_parameter_masks": [
+        0,
+        4,
+        8,
+        12
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_FUNDING_RATE",
+      "enum_number": 7,
+      "label": "funding_rate",
+      "valid_parameter_masks": [
+        0,
+        4,
+        8,
+        12
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_OPEN_INTEREST",
+      "enum_number": 8,
+      "label": "open_interest",
+      "valid_parameter_masks": [
+        0,
+        4,
+        8,
+        12
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_LIQUIDATION",
+      "enum_number": 9,
+      "label": "liquidation",
+      "valid_parameter_masks": [
+        0,
+        4,
+        8,
+        12
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_TAKER_VOLUME",
+      "enum_number": 10,
+      "label": "taker_volume",
+      "valid_parameter_masks": [
+        2,
+        6,
+        10,
+        14
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_LONG_SHORT_RATIO",
+      "enum_number": 11,
+      "label": "long_short_ratio",
+      "valid_parameter_masks": [
+        2,
+        6,
+        10,
+        14
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_TICKER_STATS",
+      "enum_number": 12,
+      "label": "ticker_stats",
+      "valid_parameter_masks": [
+        0,
+        4,
+        8,
+        12
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_OI_HISTORY",
+      "enum_number": 13,
+      "label": "oi_history",
+      "valid_parameter_masks": [
+        2,
+        6,
+        10,
+        14
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_TOP_TRADER_RATIO",
+      "enum_number": 14,
+      "label": "top_trader_ratio",
+      "valid_parameter_masks": [
+        2,
+        6,
+        10,
+        14
+      ]
+    },
+    {
+      "enum_name": "EVENT_FAMILY_KLINE",
+      "enum_number": 15,
+      "label": "kline",
+      "valid_parameter_masks": [
+        2,
+        6,
+        10,
+        14
+      ]
+    }
+  ],
+  "generated_by": "exi-contract/examples/feed_identity_contract.rs",
+  "instrument_scheme": "instrument://",
+  "interval_allowed_ascii": [
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122
+  ],
+  "markets": [
+    {
+      "enum_name": "MARKET_TYPE_SPOT",
+      "enum_number": 1,
+      "label": "spot"
+    },
+    {
+      "enum_name": "MARKET_TYPE_FUTURES",
+      "enum_number": 2,
+      "label": "futures"
+    }
+  ],
+  "parameters": [
+    {
+      "bit": 1,
+      "enum_numbers": null,
+      "field": "depth_levels",
+      "kind": "positive_u32",
+      "maximum": 4294967295,
+      "query_key": "depth_levels",
+      "values": null
+    },
+    {
+      "bit": 2,
+      "enum_numbers": null,
+      "field": "interval",
+      "kind": "interval_token",
+      "maximum": null,
+      "query_key": "interval",
+      "values": null
+    },
+    {
+      "bit": 4,
+      "enum_numbers": null,
+      "field": "aggregation_cadence",
+      "kind": "positive_duration",
+      "maximum": 18446744073709551615,
+      "query_key": "agg_ns",
+      "values": null
+    },
+    {
+      "bit": 8,
+      "enum_numbers": null,
+      "field": "snapshot_cadence",
+      "kind": "positive_duration",
+      "maximum": 18446744073709551615,
+      "query_key": "snap_ns",
+      "values": null
+    },
+    {
+      "bit": 16,
+      "enum_numbers": [
+        1
+      ],
+      "field": "depth_extent",
+      "kind": "enum_token",
+      "maximum": null,
+      "query_key": "depth_extent",
+      "values": [
+        "native_full"
+      ]
+    }
+  ],
+  "public_support": [
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            1000,
+            5000
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            5,
+            10,
+            20,
+            1000,
+            5000
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1s",
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "8h",
+        "12h",
+        "1d",
+        "3d",
+        "1w",
+        "1M"
+      ],
+      "live_kline_intervals": [
+        "1s",
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "8h",
+        "12h",
+        "1d",
+        "3d",
+        "1w",
+        "1M"
+      ],
+      "market": 1,
+      "native_execution_entries_only": false,
+      "venue": 1
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            1000
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            5,
+            10,
+            20,
+            1000
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "8h",
+        "12h",
+        "1d",
+        "3d",
+        "1w",
+        "1M"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "8h",
+        "12h",
+        "1d",
+        "3d",
+        "1w",
+        "1M"
+      ],
+      "market": 2,
+      "native_execution_entries_only": false,
+      "venue": 1
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            50,
+            1000
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            50,
+            1000
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "12h",
+        "1d"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "12h",
+        "1d"
+      ],
+      "market": 1,
+      "native_execution_entries_only": false,
+      "venue": 2
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            50,
+            1000
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            50,
+            1000
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "4h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "4h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "12h",
+        "1d"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "12h",
+        "1d"
+      ],
+      "market": 2,
+      "native_execution_entries_only": false,
+      "venue": 2
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            20,
+            2000
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            20,
+            2000
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "1d",
+        "1w",
+        "1M"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "1d",
+        "1w",
+        "1M"
+      ],
+      "market": 1,
+      "native_execution_entries_only": false,
+      "venue": 3
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [
+            20,
+            1500
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            20,
+            1500
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "8h",
+        "1d",
+        "1w",
+        "1M"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "8h",
+        "1d",
+        "1w",
+        "1M"
+      ],
+      "market": 2,
+      "native_execution_entries_only": false,
+      "venue": 3
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            400
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            400
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "missing",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "12h",
+        "1d"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "12h",
+        "1d"
+      ],
+      "market": 1,
+      "native_execution_entries_only": false,
+      "venue": 4
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            400
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            400
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "12h",
+        "1d"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "12h",
+        "1d"
+      ],
+      "market": 2,
+      "native_execution_entries_only": false,
+      "venue": 4
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            100,
+            1000
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            100,
+            1000
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "1d",
+        "1w",
+        "15d"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "1d",
+        "1w",
+        "15d"
+      ],
+      "market": 1,
+      "native_execution_entries_only": false,
+      "venue": 5
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": true,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": true,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "missing",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [
+            "1m",
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "4h",
+            "12h",
+            "1d",
+            "1w"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "missing",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "missing",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "12h",
+        "1d"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "12h",
+        "1d"
+      ],
+      "market": 2,
+      "native_execution_entries_only": false,
+      "venue": 5
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            100
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            100
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "8h",
+        "12h",
+        "1d",
+        "1w"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "8h",
+        "12h",
+        "1d",
+        "1w"
+      ],
+      "market": 1,
+      "native_execution_entries_only": false,
+      "venue": 6
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            1000
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            1000
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "4h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "8h",
+        "12h",
+        "1d",
+        "1w"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "8h",
+        "12h",
+        "1d",
+        "1w"
+      ],
+      "market": 2,
+      "native_execution_entries_only": false,
+      "venue": 6
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": true,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": true,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "1d"
+      ],
+      "live_kline_intervals": [
+        "5m"
+      ],
+      "market": 1,
+      "native_execution_entries_only": false,
+      "venue": 7
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": true,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": true,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "6h",
+        "12h",
+        "1d"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "6h",
+        "12h",
+        "1d"
+      ],
+      "market": 2,
+      "native_execution_entries_only": false,
+      "venue": 7
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            100
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            100
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "not_applicable",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "8h",
+        "1d"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "8h",
+        "1d"
+      ],
+      "market": 1,
+      "native_execution_entries_only": false,
+      "venue": 8
+    },
+    {
+      "families": [
+        {
+          "depth_levels": [],
+          "family": "TRADE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "BBO",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            100
+          ],
+          "family": "DEPTH_DELTA",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [
+            100
+          ],
+          "family": "DEPTH_SNAPSHOT",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "MARK_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "INDEX_PRICE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "FUNDING_RATE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OPEN_INTEREST",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "LIQUIDATION",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "TAKER_VOLUME",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "4h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "LONG_SHORT_RATIO",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "4h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TICKER_STATS",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        },
+        {
+          "depth_levels": [],
+          "family": "OI_HISTORY",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "4h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "TOP_TRADER_RATIO",
+          "metric_intervals": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "4h",
+            "1d"
+          ],
+          "native_full": false,
+          "rest_supplement": true,
+          "state": "supported",
+          "websocket": false
+        },
+        {
+          "depth_levels": [],
+          "family": "KLINE",
+          "metric_intervals": [],
+          "native_full": false,
+          "rest_supplement": false,
+          "state": "supported",
+          "websocket": true
+        }
+      ],
+      "historical_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "8h",
+        "1d"
+      ],
+      "live_kline_intervals": [
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "4h",
+        "8h",
+        "1d"
+      ],
+      "market": 2,
+      "native_execution_entries_only": false,
+      "venue": 8
+    }
+  ],
+  "schema_version": 1,
+  "scheme": "feed://",
+  "symbol_allowed_ascii": [
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    95
+  ],
+  "time_unit_nanoseconds": [
+    {
+      "enum_name": "TIME_UNIT_NANOSECONDS",
+      "enum_number": 1,
+      "nanoseconds_multiplier": 1
+    },
+    {
+      "enum_name": "TIME_UNIT_MICROSECONDS",
+      "enum_number": 2,
+      "nanoseconds_multiplier": 1000
+    },
+    {
+      "enum_name": "TIME_UNIT_MILLISECONDS",
+      "enum_number": 3,
+      "nanoseconds_multiplier": 1000000
+    },
+    {
+      "enum_name": "TIME_UNIT_SECONDS",
+      "enum_number": 4,
+      "nanoseconds_multiplier": 1000000000
+    }
+  ],
+  "venues": [
+    {
+      "enum_name": "EXI_VENUE_BINANCE",
+      "enum_number": 1,
+      "label": "binance"
+    },
+    {
+      "enum_name": "EXI_VENUE_BYBIT",
+      "enum_number": 2,
+      "label": "bybit"
+    },
+    {
+      "enum_name": "EXI_VENUE_MEXC",
+      "enum_number": 3,
+      "label": "mexc"
+    },
+    {
+      "enum_name": "EXI_VENUE_OKX",
+      "enum_number": 4,
+      "label": "okx"
+    },
+    {
+      "enum_name": "EXI_VENUE_KRAKEN",
+      "enum_number": 5,
+      "label": "kraken"
+    },
+    {
+      "enum_name": "EXI_VENUE_KUCOIN",
+      "enum_number": 6,
+      "label": "kucoin"
+    },
+    {
+      "enum_name": "EXI_VENUE_COINBASE",
+      "enum_number": 7,
+      "label": "coinbase"
+    },
+    {
+      "enum_name": "EXI_VENUE_GATEIO",
+      "enum_number": 8,
+      "label": "gateio"
+    }
+  ]
+}

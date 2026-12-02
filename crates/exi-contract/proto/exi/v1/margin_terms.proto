@@ -1,0 +1,212 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/trading.proto";
+
+// Current futures terms, with account context only where the source needs it.
+// The read always asks the venue; venue_fresh does not select a cached answer.
+// Public reads use the trading demand class, as an account read does.
+message GetMarginTermsRequest {
+  ReadContext context = 1;
+  InstrumentIdentity instrument = 2;
+  optional ExecutionAccountScope account_scope = 3;
+}
+
+message GetMarginTermsResult {
+  oneof outcome {
+    MarginTerms terms = 1;
+    Problem problem = 2;
+  }
+}
+
+// Tier provenance is table.observed_at and table.source_endpoint. Each method
+// fact cites its documentation separately. These are current terms, not history.
+message MarginTerms {
+  RiskTierTable table = 1;
+  // Passed through unchanged; EXI does not apply this multiplier to the tiers.
+  optional ExactDecimal notional_coefficient = 2;
+  // The account actually answered. Absent for a public tier source, even when
+  // the request supplied an account scope.
+  optional ExecutionAccountScope account_scope = 3;
+  MarginMethod method = 4;
+}
+
+// Every fact is present. UNPUBLISHED is an explicit absence, never a default.
+// UNSPECIFIED is invalid in a declaration. These facts describe linear futures
+// margin; they prescribe no liquidation sequence or price-band policy.
+message MarginMethod {
+  // Whether opening order cost includes the taker fee to open.
+  MarginBooleanFact opening_fee_in_order_cost = 1;
+  MarginClosingFeeFact closing_fee = 2;
+  MarginInitialBasisFact initial_margin_basis = 3;
+  MarginTierExposureFact tier_exposure_basis = 4;
+  MarginMaintenanceBasisFact maintenance_basis = 5;
+  // Whether adverse mark-versus-limit loss of every resting order is counted.
+  MarginBooleanFact resting_order_loss = 6;
+  MarginAvailableBalanceFact available_balance_basis = 7;
+  MarginMissingDeductionFact missing_tier_deduction = 8;
+  MarginBooleanFact hedge_close_reduce_only = 9;
+  MarginOpeningBalanceTestFact opening_order_balance_test = 10;
+}
+
+enum MarginBoolean {
+  MARGIN_BOOLEAN_UNSPECIFIED = 0;
+  MARGIN_BOOLEAN_UNPUBLISHED = 1;
+  MARGIN_BOOLEAN_NO = 2;
+  MARGIN_BOOLEAN_YES = 3;
+}
+
+message MarginBooleanFact {
+  MarginBoolean value = 1;
+  string documentation_url = 2;
+}
+
+enum MarginClosingFee {
+  MARGIN_CLOSING_FEE_UNSPECIFIED = 0;
+  MARGIN_CLOSING_FEE_UNPUBLISHED = 1;
+  MARGIN_CLOSING_FEE_NONE = 2;
+  // Reserve price * size * taker * (1 - 1/L for long, 1 + 1/L for short)
+  // in opening order cost, position IM and maintenance. Use order price for
+  // orders and entry price for positions. Hedge sizing belongs to the basis.
+  MARGIN_CLOSING_FEE_BANKRUPTCY_TAKER = 3;
+  // Position IM reserves a fixed 0.075% of position value, without a
+  // bankruptcy-price adjustment. Cross uses mark; isolated uses entry price.
+  // Opening order exit fees are separate from this held-position reserve.
+  MARGIN_CLOSING_FEE_FIXED_EXIT_RATE = 4;
+}
+
+message MarginClosingFeeFact {
+  MarginClosingFee value = 1;
+  string documentation_url = 2;
+}
+
+enum MarginInitialBasis {
+  MARGIN_INITIAL_BASIS_UNSPECIFIED = 0;
+  MARGIN_INITIAL_BASIS_UNPUBLISHED = 1;
+  // Sum max(abs(P+B), abs(P-A))/L per position side. P is signed position
+  // notional at mark; B and A are buy and sell order notionals at their limits.
+  MARGIN_INITIAL_BASIS_SIDE_MAX = 2;
+  // One-way: position value at mark / L plus closing reserve. Hedge: larger
+  // position value at mark / L; closing reserve on its net size and twice the
+  // hedged size at EACH side's entry. Add every opening order's cost; reducers
+  // reserve zero. Opening orders use their limit price.
+  MARGIN_INITIAL_BASIS_POSITION_PLUS_OPENING_ORDERS = 3;
+  // Isolated: each held position uses its average entry price / L. Opening
+  // orders use their order price / L.
+  MARGIN_INITIAL_BASIS_ISOLATED_POSITION_AT_ENTRY_PRICE = 4;
+  // Each held position uses mark value / L in cross margin and average entry
+  // value / L in isolated margin, plus the declared closing reserve.
+  MARGIN_INITIAL_BASIS_CROSS_MARK_ISOLATED_ENTRY_PRICE = 5;
+  // Each held side uses average entry value / L in cross and isolated margin,
+  // plus the declared closing reserve. Add every opening order's cost at its
+  // order price; reducing orders reserve zero.
+  MARGIN_INITIAL_BASIS_POSITION_AT_ENTRY_PRICE = 6;
+}
+
+message MarginInitialBasisFact {
+  MarginInitialBasis value = 1;
+  string documentation_url = 2;
+}
+
+enum MarginTierExposure {
+  MARGIN_TIER_EXPOSURE_UNSPECIFIED = 0;
+  MARGIN_TIER_EXPOSURE_UNPUBLISHED = 1;
+  // Initial margin basis * L, excluding reduce-only and hedge-closing orders.
+  MARGIN_TIER_EXPOSURE_INITIAL_MARGIN_TIMES_LEVERAGE = 2;
+  // Max(long positions + opening buys, short positions + opening sells),
+  // all valued at mark. Excludes reducers.
+  MARGIN_TIER_EXPOSURE_LARGER_SIDE_AT_MARK = 3;
+  // Each held position side selects its own tier from its own contract count.
+  MARGIN_TIER_EXPOSURE_HELD_SIDES_SEPARATELY = 4;
+}
+
+message MarginTierExposureFact {
+  MarginTierExposure value = 1;
+  string documentation_url = 2;
+}
+
+enum MarginMaintenanceBasis {
+  MARGIN_MAINTENANCE_BASIS_UNSPECIFIED = 0;
+  MARGIN_MAINTENANCE_BASIS_UNPUBLISHED = 1;
+  // Each held side uses its own marked notional and tier; orders are excluded.
+  MARGIN_MAINTENANCE_BASIS_HELD_SIDES = 2;
+  // Net marked position, with tier from the larger held side (orders excluded).
+  // Add closing reserve for each side's size plus the hedged size. Add each
+  // opening order's limit notional * MMR, using the tier of the larger side
+  // including opening orders at limits. No tier deduction on the order term.
+  MARGIN_MAINTENANCE_BASIS_NET_POSITION_PLUS_OPENING_ORDERS = 3;
+  // Apply the tiered rates to each held side's position value. One-way uses
+  // that side's maintenance; hedge uses max(long maintenance, short
+  // maintenance). Add the estimated liquidation fee for the held position(s).
+  MARGIN_MAINTENANCE_BASIS_LARGER_HELD_SIDE = 4;
+  // Each held position uses its average entry value * maintenance margin rate.
+  // The liquidation fee is separate from this maintenance amount.
+  MARGIN_MAINTENANCE_BASIS_HELD_SIDES_AT_ENTRY_PRICE = 5;
+}
+
+message MarginMaintenanceBasisFact {
+  MarginMaintenanceBasis value = 1;
+  string documentation_url = 2;
+}
+
+enum MarginAvailableBalance {
+  MARGIN_AVAILABLE_BALANCE_UNSPECIFIED = 0;
+  MARGIN_AVAILABLE_BALANCE_UNPUBLISHED = 1;
+  // max(0, margin balance - initial margin).
+  MARGIN_AVAILABLE_BALANCE_MARGIN_LESS_INITIAL = 2;
+  // max(0, min(wallet, margin balance) + order loss - initial margin).
+  // Order loss is zero or negative.
+  MARGIN_AVAILABLE_BALANCE_MIN_WALLET_MARGIN_WITH_ORDER_LOSS = 3;
+}
+
+message MarginAvailableBalanceFact {
+  MarginAvailableBalance value = 1;
+  string documentation_url = 2;
+}
+
+enum MarginMissingDeduction {
+  MARGIN_MISSING_DEDUCTION_UNSPECIFIED = 0;
+  MARGIN_MISSING_DEDUCTION_UNPUBLISHED = 1;
+  MARGIN_MISSING_DEDUCTION_REFUSE = 2;
+  // Derive from a stated adjacent deduction: previous deduction + previous
+  // cap * rate difference, or next deduction - this cap * rate difference.
+  // Prefer the previous tier. Refuse if neither adjacent deduction is stated.
+  MARGIN_MISSING_DEDUCTION_ADJACENT_STATED_TIER = 3;
+  // The published maintenance formula applies the rate to the full position
+  // value without a tier deduction.
+  MARGIN_MISSING_DEDUCTION_NONE = 4;
+  // Sum each occupied tier's value band * its maintenance rate, starting at
+  // zero. This defines maintenance even when no deduction is supplied.
+  MARGIN_MISSING_DEDUCTION_CUMULATIVE_TIER_RATES = 5;
+}
+
+message MarginMissingDeductionFact {
+  MarginMissingDeduction value = 1;
+  string documentation_url = 2;
+}
+
+enum MarginOpeningBalanceTest {
+  MARGIN_OPENING_BALANCE_TEST_UNSPECIFIED = 0;
+  MARGIN_OPENING_BALANCE_TEST_UNPUBLISHED = 1;
+  // Incremental IM + adverse opening loss must fit margin balance - current IM
+  // when that cost is positive. Hedge closes and reduce-only orders skip it.
+  MARGIN_OPENING_BALANCE_TEST_INCREMENTAL_MARGIN_AND_LOSS = 2;
+  // Total account IM after the order must fit min(wallet, margin balance) +
+  // existing order loss + new order loss. Skip when the new order reserves zero.
+  MARGIN_OPENING_BALANCE_TEST_TOTAL_MARGIN_WITH_ORDER_LOSS = 3;
+  // Opening order cost must fit available balance: order value / L plus
+  // entry taker fee and exit reserve. For linear futures the exit reserve is
+  // order value * taker for longs and order value * taker * (1 + 1/L) for shorts.
+  MARGIN_OPENING_BALANCE_TEST_ORDER_COST_WITHIN_AVAILABLE = 4;
+  // Opening order value / L plus the declared opening-fee reservation must
+  // fit available balance. No exit reserve or adverse opening loss is added
+  // to this cost. Hedge closes and reduce-only orders reserve zero.
+  MARGIN_OPENING_BALANCE_TEST_INITIAL_MARGIN_AND_ENTRY_FEE_WITHIN_AVAILABLE = 5;
+}
+
+message MarginOpeningBalanceTestFact {
+  MarginOpeningBalanceTest value = 1;
+  string documentation_url = 2;
+}

@@ -1,0 +1,1 @@
+{"error":[],"result":{"ETHUSDT":{"altname":"ETHUSDT","wsname":"ETH/USDT","base":"XETH","quote":"USDT","pair_decimals":2,"lot_decimals":8,"lot_multiplier":1,"ordermin":"0.01","costmin":"5","tick_size":"0.01","status":"online"}}}

@@ -1,0 +1,3 @@
+# Generated contract artifacts. `make codegen` rewrites them from the
+# descriptor, so a review reads the generator and the .proto sources instead.
+crates/exi-contract/generated/** linguist-generated=true

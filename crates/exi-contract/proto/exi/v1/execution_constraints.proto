@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/trading.proto";
+
+// Exact instrument scope for an execution-constraints read. It is not an
+// evidence scope: the constraints are venue-published instrument facts, not a
+// proof about an execution.
+message ExecutionConstraintsScope {
+  ExecutionAccountScope account_scope = 1;
+  InstrumentIdentity instrument = 2;
+}
+
+// Removed in contract 21.0.0, never reused:
+// enum `FeeRoundingMode` (values 0 to 4) and message `FeeRoundingAuthority`
+// (`source_identity = 1`, `authority_revision = 2`, `rounding_mode = 3`,
+// `destination_scale = 4`, `authority_digest_sha256 = 5`, `observed_at = 6`).
+// No venue publishes a fee rounding policy; the consumer's configuration owns
+// it.
+
+// Venue-published instrument rules as EXI last read them. A rule the venue does
+// not publish is absent, with an explicit no-minimum-notional statement where
+// documented. Fee rates are read with `GetFeeRates`.
+message InstrumentExecutionConstraints {
+  // Fields 8 to 10 are retired without reuse: fee rates are an account read,
+  // not an instrument rule, and the fee rounding authority was not a venue
+  // fact.
+  reserved 8, 9, 10;
+  reserved "maker_fee_bps", "taker_fee_bps", "fee_rounding";
+
+  ExecutionConstraintsScope scope = 1;
+  ExactDecimal price_tick = 2;
+  // Absent when the venue states no quantity increment for this product.
+  optional ExactDecimal quantity_step = 3;
+  // Absent when the venue publishes no minimum order quantity.
+  optional ExactDecimal minimum_quantity = 4;
+  // Absent when unknown or when `no_minimum_notional` states there is none.
+  optional ExactDecimal minimum_notional = 5;
+  optional ExactDecimal maximum_quantity = 6;
+  // Absent when the venue publishes no per-symbol open-order cap.
+  optional uint32 venue_symbol_live_order_cap = 7;
+  uint64 constraints_revision = 11;
+  // Digest of this message with this field and `refresh_problem` cleared.
+  bytes constraints_digest_sha256 = 12;
+  // When EXI read the copy served here.
+  Timestamp observed_at = 13;
+  // Set when EXI's last refresh attempt failed. The rules above remain the
+  // copy read at `observed_at`.
+  optional Problem refresh_problem = 14;
+  // Native price-dependent tick rules, ordered by increasing threshold.
+  repeated PriceTickStep price_tick_steps = 15;
+  // True when the venue documents no minimum notional for ordinary orders.
+  // False with an absent minimum_notional means unknown, not zero.
+  bool no_minimum_notional = 16;
+}
+
+message GetExecutionConstraintsRequest {
+  ReadContext context = 1;
+  ExecutionConstraintsScope scope = 2;
+}
+
+message GetExecutionConstraintsResult {
+  oneof outcome {
+    InstrumentExecutionConstraints constraints = 1;
+    OperationFailure failure = 2;
+  }
+}

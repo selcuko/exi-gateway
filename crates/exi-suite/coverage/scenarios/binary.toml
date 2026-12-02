@@ -1,0 +1,126 @@
+# The binary tier's scenario and its claims on EXI's units. The unmodified
+# binary is the consumer; the controls change the request or its received
+# stream. docs/operations/test-suite.md states what the tier judges.
+
+[[scenario]]
+name = "all"
+
+[[scenario.claim]]
+unit = "exi_gateway::rollout_handshake::hand_over"
+grade = "partial"
+judges = "Two unmodified binaries replay a retained Kraken futures capture. After the predecessor stops and the book's delta feed hands over, the successor subscribes the book again, and the consumer receives the successor's resubscription snapshot, then updates continuing it."
+oracle = "docs/contract/streaming.md#a-successor-continues-its-predecessors-feeds"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Coinbase spot's and Kraken spot's resubscriptions are not replayed",
+    "A successor whose own copies reach its handover late hands over with a gap; the case judges the snapshot after either",
+]
+
+[[scenario.claim]]
+unit = "exi_gateway::demand::DemandManager::admit_stream"
+grade = "partial"
+judges = "The unmodified binary receives the requested feeds over loopback and reports a per-feed admission whose disposition is the demanded one."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Feeds the retained corpus does not demand are not requested",
+    "Private admission is outside this tier",
+]
+
+[[scenario.claim]]
+unit = "exi_gateway::market_hub::MarketStreamHub::deliver_event"
+grade = "partial"
+judges = "Each admitted feed's published events reach the consumer stream in the delivery order the hub chose; the receipt is read from the contract stream."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Global quantities, composite leakage and per-field assignment are printed as not judged",
+    "Private and execution streams are outside this tier",
+]
+
+[[scenario.claim]]
+unit = "exi_gateway::public_pipeline::PublicFramePipeline::publish_decoded"
+grade = "partial"
+judges = "Stated prices in the received contract output are compared with the retained frame tokens, and a price the frame does not state is reported."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other value fields are judged by the decode tier",
+    "Consumer-side conversion is outside this tier",
+]
+
+[[scenario.claim]]
+unit = "exi_gateway::demand::DemandManager::admit_stream"
+grade = "smoke"
+judges = "Control: admission (replay). An admitted feed's disposition is flipped to rejected in the received contract output, and the trial must report the admission finding."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["The control changes the request or the received stream; the ordinary replay claims cover the untouched pass"]
+
+[[scenario.claim]]
+unit = "exi_gateway::market_hub::MarketStreamHub::deliver_event"
+grade = "smoke"
+judges = "Control: delivery (replay). One published event is removed from the received contract output, and the trial must report the delivery finding."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["The control changes the request or the received stream; the ordinary replay claims cover the untouched pass"]
+
+[[scenario.claim]]
+unit = "exi_gateway::market_hub::MarketStreamHub::publish_connection"
+grade = "smoke"
+judges = "Control: epoch (replay). A connected record's epoch is changed to one the connection did not state, and the trial must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["The control changes the request or the received stream; the ordinary replay claims cover the untouched pass"]
+
+[[scenario.claim]]
+unit = "exi_gateway::public_pipeline::PublicFramePipeline::publish_decoded"
+grade = "smoke"
+judges = "Control: value (replay). A price digit the retained frame does not state is planted in received contract output, and the trial must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["The control changes the request or the received stream; the ordinary replay claims cover the untouched pass"]
+
+[[scenario.claim]]
+unit = "exi_gateway::market_hub::MarketStreamHub::deliver_event"
+grade = "smoke"
+judges = "Control: composite (replay). A BBO is stamped with a later connection epoch than its authentic event, and the trial must report the composite leak."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["The control changes the request or the received stream; the ordinary replay claims cover the untouched pass"]
+
+[[scenario.claim]]
+unit = "exi_gateway::public_pipeline::PublicFramePipeline::publish_source_gap"
+grade = "smoke"
+judges = "Control: skip-gap (replay). A ruled-skipped feed is given a decoder-rejection gap, and the trial must report the gap."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["The control changes the request or the received stream; the ordinary replay claims cover the untouched pass"]
+
+[[scenario.claim]]
+unit = "exi_gateway::demand::DemandManager::admit_stream"
+grade = "smoke"
+judges = "Control: demand (replay). One demanded feed is omitted from the request, and the trial must report the missing admission."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["The control changes the request or the received stream; the ordinary replay claims cover the untouched pass"]
+
+[[scenario.claim]]
+unit = "exi_gateway::subscriber_delivery::SubscriberQueue::pop"
+grade = "smoke"
+judges = "Control: read (replay). The consumer stops after its first event, and the trial must report the truncated read."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["The control changes the request or the received stream; the ordinary replay claims cover the untouched pass"]

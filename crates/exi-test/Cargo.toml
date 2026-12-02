@@ -1,0 +1,25 @@
+[package]
+name = "exi-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The coverage map, source scan, findings store and capture reader the EXI tests judge with"
+publish = false
+
+# A library and the coverage checker. Neither compiles a server, a capture
+# decoder or a suite: `serde` and `toml` read the map, budget and known-defect
+# manifests, `syn` parses the scanned source, and `corpora` reads a retained
+# capture's bytes from the directory `EXI_CORPORA` names.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "exi-test-coverage"
+path = "src/bin/exi-test-coverage.rs"
+
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+syn = { version = "=2.0.117", features = ["full", "parsing"] }
+toml = "=0.8.23"

@@ -1,0 +1,114 @@
+# yaml-language-server: $schema=https://squidfunk.github.io/mkdocs-material/schema.json
+
+site_name: EXI
+site_description: The EXI gateway's contract, runtime, clients and operations.
+site_url: https://selcuko.github.io/exi-gateway/
+repo_name: selcuko/exi-gateway
+repo_url: https://github.com/selcuko/exi-gateway
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.footer
+    - navigation.top
+    - search.suggest
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+plugins:
+  - search
+
+extra:
+  version:
+    provider: mike
+    default: stable
+    alias: true
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - pymdownx.details
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - toc:
+      permalink: true
+
+nav:
+  - Governance: governance.md
+  - Overview: index.md
+  - Quickstart: quickstart.md
+  - Workflows:
+      - Market data: guides/market-data.md
+      - Catalog and public reads: guides/catalog.md
+      - Execution: guides/execution.md
+      - Administration: guides/administration.md
+      - Failures and retries: guides/failures.md
+  - Contract:
+      - Contract overview: contract/overview.md
+      - Versioning and releases: versioning.md
+      - Services: contract/services.md
+      - Validation and semantics: contract/validation.md
+      - Wire format: contract/wire-format.md
+      - Streaming contracts: contract/streaming.md
+      - Compatibility: contract/compatibility.md
+      - Schema reference:
+          - Schema index: contract/schema/index.md
+          - Common types: contract/schema/common.md
+          - Account history: contract/schema/account_history.md
+          - Native batches: contract/schema/batch_orders.md
+          - Book views: contract/schema/book.md
+          - Contract version: contract/schema/contract.md
+          - Credentials: contract/schema/credentials.md
+          - Execution constraints: contract/schema/execution_constraints.md
+          - Market data: contract/schema/market_data.md
+          - Margin terms: contract/schema/margin_terms.md
+          - Market stream: contract/schema/market_stream.md
+          - Private stream: contract/schema/private_stream.md
+          - Public catalog: contract/schema/public_catalog.md
+          - Service status: contract/schema/service_status.md
+          - Service wrappers: contract/schema/services.md
+          - Trading: contract/schema/trading.md
+          - Transport facts: contract/schema/transport_facts.md
+  - Implementation:
+      - Runtime: implementation/runtime.md
+      - RPC dispatch: implementation/rpc-dispatch.md
+      - Streams: implementation/streams.md
+      - Venue adapters: implementation/venue-adapters.md
+  - Venues:
+      - Venue facts: venues/index.md
+      - Binance: venues/binance.md
+      - Bybit: venues/bybit.md
+      - Coinbase: venues/coinbase.md
+      - Gate: venues/gateio.md
+      - Kraken: venues/kraken.md
+      - KuCoin: venues/kucoin.md
+      - MEXC: venues/mexc.md
+      - OKX: venues/okx.md
+  - Clients:
+      - Python SDK: clients/python.md
+  - Changelog: changelog.md
+  - Operations:
+      - Configuration: operations/configuration.md
+      - Identity and status: operations/health.md
+      - Development: operations/development.md
+      - Test suite: operations/test-suite.md
+  - Writing documentation: writing.md

@@ -1,0 +1,35 @@
+# Changelog
+
+This changelog records consumer-visible EXI releases: what changed in the
+contract and the server, how a release is compatible with the one before it,
+and what a consumer has to do. Commit history remains implementation history;
+it is not a substitute for the compatibility and migration facts below.
+
+Every release carries one version for all of its packages. See
+[versioning](versioning.md).
+
+## 28.0.0
+
+Compatibility: first public release; there is no earlier public release to
+compare with. The contract was developed and versioned before this repository
+was published, which is why the first public version is 28.0.0.
+
+This release publishes:
+
+- the `exi.v1` contract at version 28.0.0: the Protobuf sources, the
+  descriptor `exi_v1_descriptor.bin` and its SHA-256 digests;
+- the `exi-contract` and `exi-syntax` crates on crates.io;
+- the `exi` Python SDK on PyPI, whose modules import as `exi` and `exi.v1`;
+- the server binaries `exi` and `exi-healthcheck` for
+  `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`. Linux needs glibc 2.35+,
+  OpenSSL 3 and CA certificates.
+
+The contract has five services: discovery, catalog, market data, execution and
+administration. Binance and Bybit, spot and USD-M futures, are supported. OKX,
+Gate, KuCoin, MEXC, Kraken and Coinbase are market data only and experimental.
+See [venue facts](venues/index.md).
+
+Consumer action: build Rust consumers against `exi-contract` 28 and Python
+consumers against `exi` 28, call `GetIdentity`, and refuse a server whose
+contract major differs or whose minor is older than the client's. See the
+[quickstart](quickstart.md).

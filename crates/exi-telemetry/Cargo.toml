@@ -1,0 +1,27 @@
+[package]
+name = "exi-telemetry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "EXI's request tracing and optional CPU profiling."
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+opentelemetry = { version = "=0.30.0", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "=0.30.0", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "=0.30.0", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "internal-logs"] }
+pyroscope = { version = "=0.5.8", default-features = false, features = ["rustls-tls"] }
+pprof = { version = "=0.15.0", default-features = false }
+tracing = "=0.1.44"
+tracing-opentelemetry = { version = "=0.31.0", default-features = false }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["registry"] }
+
+# Apple's arm64 ABI keeps a frame record in every frame, so pprof-rs walks frame
+# pointers there instead of calling the system unwinder from its signal handler.
+[target.aarch64-apple-darwin.dependencies]
+pprof = { version = "=0.15.0", default-features = false, features = ["frame-pointer"] }

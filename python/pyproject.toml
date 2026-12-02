@@ -1,0 +1,35 @@
+[project]
+name = "exi"
+# The version is declared once, in the workspace manifest, and the generator
+# writes it into the SDK. This package reads the generated constant, so no
+# second number can drift.
+dynamic = ["version"]
+description = "Generated pure-Python async SDK for the EXI service contract."
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.12"
+dependencies = [
+    "grpcio==1.82.1",
+    "protobuf==7.35.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/selcuko/exi-gateway"
+Documentation = "https://selcuko.github.io/exi-gateway/"
+Changelog = "https://selcuko.github.io/exi-gateway/stable/changelog/"
+
+[build-system]
+requires = ["setuptools==83.0.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+version = {attr = "exi.contract.SDK_PACKAGE_VERSION"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["exi*"]
+
+[tool.setuptools.package-data]
+exi = ["py.typed", "*.pyi", "*.bin", "*.json"]
+"exi.v1" = ["*.pyi"]

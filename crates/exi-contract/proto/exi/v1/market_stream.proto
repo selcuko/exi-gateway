@@ -1,0 +1,210 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/market_data.proto";
+
+// Removed with owner sessions in contract 21.0.0, never reused; interest
+// lives on the stream: enum `OwnerLeaseMode` (values
+// 0 to 3), `OwnerLeaseRequest` (`mode = 1`, `ttl = 2`), `OwnerLeaseGrant`
+// (`mode = 1`, `ttl = 2`, `expires_at = 3`), `OpenOwnerSessionRequest`
+// (`owner_id = 1`, `lease = 2`), `OpenOwnerSessionResult` (`owner_id = 1`,
+// `lease = 2`, `fencing_token = 3`), `DemandSnapshot` (`owner_id = 1`,
+// `revision = 2`, `lease = 3`, `feed_keys = 4`, `fencing_token = 5`),
+// `ApplyDemandSnapshotRequest` (`snapshot = 1`), `ApplyDemandSnapshotResult`
+// (`owner_id = 1` to `problem = 6`) and enum `DemandSnapshotDisposition`
+// (values 0 to 5).
+
+// One feed a stream asks for, with how this consumer wants it delivered.
+message FeedDemand {
+  FeedKey feed_key = 1;
+  // True lets EXI coalesce superseded values of this feed for this consumer
+  // when it cannot keep up; false delivers every value or ends the stream.
+  bool conflatable = 2;
+  // For a depth snapshot or REST-polled feed: how often this consumer asks for
+  // a fresh venue snapshot or poll. Required for a REST-polled feed whose key
+  // carries no snapshot cadence. Absent for every other feed. EXI serves the
+  // shortest interval any open stream asks for, and nothing on its own schedule.
+  optional Duration refresh_interval = 3;
+  // For a Kline feed: true asks EXI to read the venue's candle for the span
+  // open when this stream is admitted, once over REST, and send it to this
+  // stream as one `OpenSpanCandle`. Refused on any other feed.
+  bool open_span_candle = 4;
+}
+
+enum FeedAdmissionDisposition {
+  FEED_ADMISSION_DISPOSITION_UNSPECIFIED = 0;
+  FEED_ADMISSION_DISPOSITION_ADMITTED = 1;
+  FEED_ADMISSION_DISPOSITION_REJECTED_UNSUPPORTED = 2;
+  FEED_ADMISSION_DISPOSITION_REJECTED_INVALID = 3;
+  FEED_ADMISSION_DISPOSITION_REJECTED_RESOURCE_LIMIT = 4;
+  // The native source exists, but its required interpretation is unavailable.
+  FEED_ADMISSION_DISPOSITION_REJECTED_UNAVAILABLE = 5;
+}
+
+// Each requested feed is admitted or refused on its own; a refusal never
+// affects another feed of the same stream.
+message FeedAdmissionResult {
+  FeedKey feed_key = 1;
+  FeedAdmissionDisposition disposition = 2;
+  optional Problem problem = 3;
+}
+
+message FeedSequenceNamespace {
+  ProducerIdentity producer = 1;
+  FeedKey feed_key = 2;
+}
+
+// Removed with public replay in contract 20.0.0, never reused: `FeedCursor`
+// (`feed_key = 1`, `last_observed_feed_sequence = 2`).
+enum FeedGapCause {
+  FEED_GAP_CAUSE_UNSPECIFIED = 0;
+  FEED_GAP_CAUSE_SOURCE_SEQUENCE = 1;
+  FEED_GAP_CAUSE_DECODER_REJECTION = 2;
+  FEED_GAP_CAUSE_CONNECTION_REPLACED = 3;
+  FEED_GAP_CAUSE_EXI_RESTART = 4;
+  FEED_GAP_CAUSE_SUBSCRIBER_OVERFLOW = 5;
+  reserved 6;
+  reserved "FEED_GAP_CAUSE_RING_EVICTION";
+  FEED_GAP_CAUSE_NETWORK_INTERRUPTION = 7;
+  FEED_GAP_CAUSE_FACT_QUEUE_OVERFLOW = 8;
+}
+
+enum FeedGapRecovery {
+  FEED_GAP_RECOVERY_UNSPECIFIED = 0;
+  FEED_GAP_RECOVERY_CONTINUE_CURRENT = 1;
+  FEED_GAP_RECOVERY_TERMINATE_STREAM = 2;
+  FEED_GAP_RECOVERY_RESET_FROM_SNAPSHOT = 3;
+  // Value 4 is retired without reuse: it described waiting for a replay that
+  // no longer exists.
+  reserved 4;
+  reserved "FEED_GAP_RECOVERY_WAIT_FOR_RECONNECT";
+}
+
+message FeedGap {
+  FeedSequenceNamespace namespace = 1;
+  optional FeedSequenceRange missing_feed_sequences = 2;
+  FeedGapCause cause = 3;
+  FeedGapRecovery recovery = 4;
+  // Fields 5 and 6 and their names are retired without reuse: with no
+  // retained ring there is no available sequence range to name.
+  reserved 5, 6;
+  reserved "oldest_available_sequence", "current_available_sequence";
+  Timestamp observed_at = 7;
+  optional Timestamp last_good_source_timestamp = 8;
+  optional Timestamp first_recovered_source_timestamp = 9;
+  optional uint64 connection_epoch = 10;
+}
+
+enum FeedResetCause {
+  FEED_RESET_CAUSE_UNSPECIFIED = 0;
+  FEED_RESET_CAUSE_SOURCE_GAP = 1;
+  FEED_RESET_CAUSE_FEED_GAP = 2;
+  FEED_RESET_CAUSE_CONNECTION_EPOCH_CHANGE = 3;
+  FEED_RESET_CAUSE_DECODER_REJECTION = 4;
+  FEED_RESET_CAUSE_EXI_RESTART = 5;
+}
+
+enum FeedResetPhase {
+  FEED_RESET_PHASE_UNSPECIFIED = 0;
+  FEED_RESET_PHASE_REQUIRED = 1;
+  FEED_RESET_PHASE_SNAPSHOT_PENDING = 2;
+  FEED_RESET_PHASE_SNAPSHOT_INSTALLED = 3;
+  FEED_RESET_PHASE_RESUMED = 4;
+}
+
+message FeedReset {
+  FeedSequenceNamespace namespace = 1;
+  FeedResetCause cause = 2;
+  FeedResetPhase phase = 3;
+  uint64 connection_epoch = 4;
+  optional FeedSequenceRange invalidated_feed_sequences = 5;
+  Timestamp observed_at = 6;
+}
+
+enum FeedConnectionState {
+  FEED_CONNECTION_STATE_UNSPECIFIED = 0;
+  FEED_CONNECTION_STATE_CONNECTING = 1;
+  FEED_CONNECTION_STATE_CONNECTED = 2;
+  FEED_CONNECTION_STATE_DISCONNECTED = 3;
+  FEED_CONNECTION_STATE_RECONNECTING = 4;
+}
+
+enum FeedContinuityState {
+  FEED_CONTINUITY_STATE_UNSPECIFIED = 0;
+  FEED_CONTINUITY_STATE_CONTINUOUS = 1;
+  // Value 2 is retired without reuse: continuity is CONTINUOUS, GAPPED or
+  // RESET_REQUIRED.
+  reserved 2;
+  reserved "FEED_CONTINUITY_STATE_UNKNOWN";
+  FEED_CONTINUITY_STATE_GAPPED = 3;
+  FEED_CONTINUITY_STATE_RESET_REQUIRED = 4;
+}
+
+message FeedConnectionStatus {
+  FeedSequenceNamespace namespace = 1;
+  uint64 connection_epoch = 2;
+  FeedConnectionState state = 3;
+  FeedContinuityState continuity = 4;
+  Timestamp observed_at = 5;
+  optional Problem problem = 6;
+  // Set only by a successor EXI when it hands a feed over from the EXI it
+  // replaces, with continuity CONTINUOUS.
+  optional FeedSuccession succession = 7;
+}
+
+// This namespace continues the predecessor's namespace for the same feed.
+// Before the handover the successor relayed the predecessor's items unchanged;
+// from this status on it publishes its own events. No venue event is missing
+// or repeated across the two namespaces.
+message FeedSuccession {
+  FeedSequenceNamespace predecessor = 1;
+  // The predecessor's last sequence the successor relayed; absent when it
+  // relayed no event of this feed.
+  optional uint64 after_feed_sequence = 2;
+}
+
+// Removed with public replay in contract 20.0.0, never reused:
+// `ReconnectFeedRequest` (`owner_id = 1`, `producer = 2`, `cursors = 3`,
+// `fencing_token = 4`), `FeedResumeResult` (`feed_key = 1`, `disposition = 2`,
+// `replay_feed_sequences = 3`, `gap = 4`, `problem = 5`),
+// `ReconnectFeedResult` (`active_producer = 1`, `feeds = 2`) and enum
+// `FeedResumeDisposition` with all six of its values. `REPLAYING = 1`,
+// `replay_feed_sequences = 3` and `FeedCursor` have no successor: a
+// resubscribing consumer receives current continuity observations and live delivery.
+//
+// The answer to a stream's `open_span_candle` demand: the venue's candle for
+// the span open when the stream was admitted, read once over REST. It is
+// outside the feed's sequence and reaches only the stream that asked, so every
+// other stream's items and feed sequences are unchanged. EXI does not send the
+// candle once a venue event of that span or a later one has reached the stream.
+message OpenSpanCandle {
+  FeedKey feed_key = 1;
+  oneof outcome {
+    // The venue's candle, with `is_final` false.
+    KlinePayload candle = 2;
+    // Why there is no candle: the venue's answer states none for the open
+    // span, or the read failed or was deferred.
+    Problem problem = 3;
+  }
+  // When EXI received the venue's answer, or, for a read that got none, when
+  // EXI observed the failure.
+  Timestamp observed_at = 4;
+}
+
+// A stream's first items are one `admission` per requested feed. Every later
+// item concerns one admitted feed, with one exception: a stream that admitted a
+// depth delta feed also receives the events, gaps and connection statuses of
+// the depth snapshot feed with the same instrument and depth, so the snapshots
+// that anchor the chain arrive in venue order.
+message MarketStreamItem {
+  oneof item {
+    NormalizedMarketEvent event = 1;
+    FeedGap gap = 2;
+    FeedReset reset = 3;
+    FeedConnectionStatus connection = 4;
+    FeedAdmissionResult admission = 5;
+    OpenSpanCandle open_span_candle = 6;
+  }
+}

@@ -1,0 +1,2286 @@
+//! The private stream of one account, scoped per venue private source.
+//!
+//! A source is one venue private session with its wallet and markets. Each
+//! source runs its own worker loop and owns its epoch, state, gap, correction
+//! round, account picture and record problems. A down source, a rejected
+//! frame, a sequence gap or a failed correction changes only that source. A
+//! subscriber receives the statuses of the sources covering its scopes; a
+//! lagging subscriber ends only its own stream.
+
+mod picture;
+
+mod overflow;
+pub(crate) use overflow::OverflowFile;
+mod publisher;
+use publisher::*;
+mod source;
+use source::*;
+mod round;
+use round::*;
+
+use crate::clock::producer_timestamp_now;
+use crate::execution::{
+    dependency_problem, invalid_problem, retryable_failure, terminal_failure, unsupported_failure,
+};
+use crate::fact_store::{CorrectionInstrument, FactStore, FactStoreError};
+use crate::private_stream::{PrivateStreamCoordinator, SourceFact};
+use crate::rest_authority::AuthenticatedTransportCallOrigin;
+use crate::venue_execution::{AccountProjectionRead, NativeVenueExecution, CORRECTION_FALLBACK_MS};
+use crate::{PrivateStreamError, RestAuthority, RestOrigin, VenueConfig};
+use exi_contract::v1;
+use exi_contract::ValidateContract;
+use exi_venues::namespaces::Namespaces;
+use exi_venues::venue::language::{authentication_failure, problem, EXI_POSTPONED_ERROR_ID};
+use exi_venues::venue::private_runner::{
+    epoch_ms, session_proved_healthy, wait_for_reconnect, PrivateRestScope, PrivateSource,
+    PrivateSourceEvent,
+};
+use exi_venues::venue::private_seam::PrivateConnector;
+use exi_venues::PrivateFrameOutcome;
+use futures_util::FutureExt;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering};
+use std::sync::{Arc, Mutex as SyncMutex, PoisonError};
+use std::time::{Duration, Instant};
+use thiserror::Error;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::{JoinHandle, JoinSet};
+
+// A waiter past this deadline evidences a held-across-await defect; the owner callsite is logged so a wedge names its holder.
+const PRIVATE_STATE_LOCK_STALL_WARNING: Duration = Duration::from_secs(5);
+
+const PRIVATE_BROADCAST_CAPACITY: usize = 4_096;
+const PRIVATE_SUBSCRIBER_CAPACITY: usize = 1_024;
+const PRIVATE_SOURCE_CAPACITY: usize = 4_096;
+const PRIVATE_COMMAND_CAPACITY: usize = 64;
+// The fills and native execution entries one source queues for the store, by
+// count and by encoded size. Past either, the next correction reads the fact's
+// instrument from the venue again instead.
+const PENDING_FACTS: usize = 4_096;
+const PENDING_BYTES: usize = 8 << 20;
+// The refused facts one source keeps, one per instrument and fact kind.
+const REFUSED_FACTS: usize = 256;
+// One correction round's venue reads stop at this deadline.
+const CORRECTION_ROUND_DEADLINE: Duration = Duration::from_secs(55);
+const CORRECTION_WAIT_LIMIT: Duration = Duration::from_secs(60);
+// 7332 was the repair read's clock refusal; 7333 names a rejected private frame.
+const PRIVATE_FRAME_REJECTED_ERROR_ID: u32 = 7_333;
+
+/// State behind a sync mutex with owner attribution: sections never await,
+/// and an async mutex's wait queue starves waiters under cancellation churn.
+struct TrackedMutex<T> {
+    inner: SyncMutex<T>,
+    owner_callsite: AtomicPtr<std::panic::Location<'static>>,
+    owner_since_ms: AtomicI64,
+}
+
+struct TrackedGuard<'a, T> {
+    mutex: &'a TrackedMutex<T>,
+    guard: std::sync::MutexGuard<'a, T>,
+}
+
+impl<T> std::ops::Deref for TrackedGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.guard
+    }
+}
+
+impl<T> std::ops::DerefMut for TrackedGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.guard
+    }
+}
+
+impl<T> Drop for TrackedGuard<'_, T> {
+    fn drop(&mut self) {
+        self.mutex.owner_since_ms.store(0, Ordering::Release);
+    }
+}
+
+impl<T> TrackedMutex<T> {
+    fn new(state: T) -> Self {
+        Self {
+            inner: SyncMutex::new(state),
+            owner_callsite: AtomicPtr::new(std::ptr::null_mut()),
+            owner_since_ms: AtomicI64::new(0),
+        }
+    }
+
+    #[track_caller]
+    fn lock(&self) -> TrackedGuard<'_, T> {
+        let waiter = std::panic::Location::caller();
+        let waited = std::time::Instant::now();
+        // Poisoning is meaningless here: sections are short, pure state mutations.
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let waited = waited.elapsed();
+        if waited >= PRIVATE_STATE_LOCK_STALL_WARNING {
+            let owner = self.owner_callsite.load(Ordering::Acquire);
+            let owner_label = if owner.is_null() {
+                "unknown".to_owned()
+            } else {
+                let location = unsafe { &*owner };
+                format!("{}:{}", location.file(), location.line())
+            };
+            tracing::error!(
+                waiter = %format!("{}:{}", waiter.file(), waiter.line()),
+                prior_owner = %owner_label,
+                waited_ms = waited.as_millis() as u64,
+                "private-state mutex acquire stalled past deadline"
+            );
+        }
+        self.owner_callsite.store(
+            waiter as *const std::panic::Location<'static> as *mut std::panic::Location<'static>,
+            Ordering::Release,
+        );
+        self.owner_since_ms.store(epoch_ms(), Ordering::Release);
+        TrackedGuard { mutex: self, guard }
+    }
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum PrivateServiceError {
+    #[error("private-stream account is not configured")]
+    NotConfigured,
+    #[error("private-stream runtime is not active")]
+    NotActive,
+    #[error("private-stream subscription names a scope no private source of this account carries")]
+    InvalidScope,
+    #[error("private-stream connector construction failed")]
+    ConnectorConstruction,
+    #[error("private-stream runtime is already active")]
+    AlreadyActive,
+    #[error("a private source worker exited before shutdown")]
+    WorkerExited,
+    #[error("private-stream runtime lock is poisoned")]
+    RuntimeLockPoisoned,
+    #[error(transparent)]
+    Stream(#[from] PrivateStreamError),
+    #[error(transparent)]
+    Contract(#[from] exi_contract::ContractValidationError),
+}
+
+/// Why the account picture does not answer a read of one scope.
+#[derive(Debug, Clone)]
+pub(crate) enum PictureRefusal {
+    /// No private source of this account carries the wallet and market.
+    NotCarried,
+    /// The venue refused the credentials of the source that carries it.
+    Authentication(v1::Problem),
+    /// The source has not observed the scope, or its correction failed.
+    Unavailable(v1::Problem),
+}
+
+impl PictureRefusal {
+    pub(crate) fn failure(self, operation: v1::ExecutionOperation) -> v1::OperationFailure {
+        match self {
+            Self::NotCarried => unsupported_failure(
+                operation,
+                "no private source of this account carries the wallet and market",
+            ),
+            Self::Authentication(problem) => authentication_failure(problem),
+            Self::Unavailable(problem)
+                if problem.retry_disposition == v1::RetryDisposition::Terminal as i32 =>
+            {
+                terminal_failure(problem)
+            }
+            Self::Unavailable(problem) => retryable_failure(problem),
+        }
+    }
+}
+
+/// Why one venue fact is not in the durable record. Its problem names the fact.
+#[derive(Debug, Clone)]
+pub(crate) enum FactRecordProblem {
+    /// The store did not answer; the fact is written again at the next
+    /// correction of its source.
+    Unavailable(v1::Problem),
+    /// The store refuses the fact itself; it is reported and never retried.
+    Refused(v1::Problem),
+}
+
+impl FactRecordProblem {
+    fn from_store(fact: &str, error: &FactStoreError) -> Self {
+        let problem = named_problem(fact, error.problem());
+        if error.is_deterministic() {
+            Self::Refused(problem)
+        } else {
+            Self::Unavailable(problem)
+        }
+    }
+
+    pub(crate) fn into_problem(self) -> v1::Problem {
+        match self {
+            Self::Unavailable(problem) | Self::Refused(problem) => problem,
+        }
+    }
+}
+
+fn named_problem(fact: &str, mut problem: v1::Problem) -> v1::Problem {
+    problem.detail = format!("{fact} was not recorded: {}", problem.detail);
+    problem
+}
+
+/// Which durable facts a read answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FactKind {
+    Order,
+    Fill,
+    NativeEntry,
+    Transfer,
+}
+
+/// The identity of one durable fact: its instrument and kind, so its record
+/// problem is charged to that fact and read only where it applies. Its name
+/// is built only when a problem names it (`fact_name`).
+#[derive(Debug, Clone)]
+struct FactIdentity {
+    instrument_id: Option<String>,
+    kind: FactKind,
+    /// The fact carries the identity the record keys it by.
+    keyed: bool,
+}
+
+/// The identity of a durable fact; `None` for a payload the record does not
+/// hold.
+fn fact_identity(payload: &v1::private_event_payload::Payload) -> Option<FactIdentity> {
+    use v1::private_event_payload::Payload;
+    match payload {
+        Payload::Order(record) => {
+            let reference = record.order.as_ref();
+            let instrument_id = reference
+                .and_then(|reference| reference.instrument.as_ref())
+                .map(|instrument| instrument.instrument_id.clone());
+            let id = reference.and_then(|reference| {
+                reference
+                    .exchange_order_id
+                    .as_deref()
+                    .or(reference.client_order_id.as_deref())
+            });
+            Some(FactIdentity {
+                keyed: id.is_some() && instrument_id.is_some(),
+                instrument_id,
+                kind: FactKind::Order,
+            })
+        }
+        Payload::NativeExecutionEntry(entry) => {
+            let instrument_id = entry
+                .instrument
+                .as_ref()
+                .map(|instrument| instrument.instrument_id.clone());
+            Some(FactIdentity {
+                keyed: instrument_id.is_some() && !entry.entry_id.is_empty(),
+                instrument_id,
+                kind: FactKind::NativeEntry,
+            })
+        }
+        Payload::Fill(fill) => {
+            let instrument_id = fill
+                .instrument
+                .as_ref()
+                .map(|instrument| instrument.instrument_id.clone());
+            Some(FactIdentity {
+                keyed: instrument_id.is_some() && !fill.trade_id.is_empty(),
+                instrument_id,
+                kind: FactKind::Fill,
+            })
+        }
+        Payload::TransferUpdate(update) => Some(FactIdentity {
+            instrument_id: None,
+            kind: FactKind::Transfer,
+            keyed: update.transfer.is_some(),
+        }),
+        _ => None,
+    }
+}
+
+/// The name a record problem gives one durable fact.
+fn fact_name(
+    scope: &v1::ExecutionAccountScope,
+    payload: &v1::private_event_payload::Payload,
+) -> String {
+    use v1::private_event_payload::Payload;
+    match payload {
+        Payload::Order(record) => {
+            let reference = record.order.as_ref();
+            let instrument = reference
+                .and_then(|reference| reference.instrument.as_ref())
+                .map(|instrument| instrument.instrument_id.as_str());
+            let id = reference.and_then(|reference| {
+                reference
+                    .exchange_order_id
+                    .as_deref()
+                    .or(reference.client_order_id.as_deref())
+            });
+            match (id, instrument) {
+                (Some(id), Some(instrument)) => format!(
+                    "order {id} of {instrument} in wallet {}",
+                    wallet_name(scope.wallet)
+                ),
+                _ => format!(
+                    "an order in wallet {} without its identity",
+                    wallet_name(scope.wallet)
+                ),
+            }
+        }
+        Payload::NativeExecutionEntry(entry) => {
+            format!("native execution entry {}", entry.entry_id)
+        }
+        Payload::Fill(fill) => match &fill.instrument {
+            Some(instrument) => format!(
+                "fill {} of order {} on {}",
+                fill.trade_id, fill.exchange_order_id, instrument.instrument_id
+            ),
+            None => format!(
+                "fill {} of order {} without its instrument",
+                fill.trade_id, fill.exchange_order_id
+            ),
+        },
+        Payload::TransferUpdate(update) => match update.transfer.as_ref() {
+            Some(transfer) => format!(
+                "transfer {} of {}",
+                transfer
+                    .exchange_transfer_id
+                    .as_deref()
+                    .unwrap_or("without a venue id"),
+                transfer.asset
+            ),
+            None => "a transfer update without its transfer".to_owned(),
+        },
+        _ => "a private event".to_owned(),
+    }
+}
+
+fn native_entry_history(instrument: &v1::InstrumentIdentity) -> bool {
+    exi_contract::native_execution_entries_only(
+        v1::ExiVenue::try_from(instrument.venue).unwrap_or_default(),
+        v1::MarketType::try_from(instrument.market_type).unwrap_or_default(),
+    )
+}
+
+fn wallet_name(wallet: i32) -> &'static str {
+    v1::WalletKind::try_from(wallet).map_or("UNKNOWN", |wallet| wallet.as_str_name())
+}
+
+/// A fact the store did not answer for, kept until its own write succeeds.
+#[derive(Clone)]
+struct PendingFact {
+    scope: v1::ExecutionAccountScope,
+    payload: v1::private_event_payload::Payload,
+    identity: FactIdentity,
+    problem: v1::Problem,
+}
+
+/// Keep a source's store answer: a written fact clears the unanswered mark,
+/// and the first write the store did not answer sets it.
+fn note_store_answer(
+    state: &mut SourceState,
+    identity: &FactIdentity,
+    written: &Result<impl Sized, FactRecordProblem>,
+) {
+    match written {
+        Ok(_) if identity.keyed => state.store_unanswered = None,
+        Err(FactRecordProblem::Unavailable(problem)) => {
+            state
+                .store_unanswered
+                .get_or_insert_with(|| problem.clone());
+        }
+        _ => {}
+    }
+}
+
+/// Settle one pending queue for exactly this payload: a written or refused
+/// payload leaves it, an unanswered one stays in its place or joins at the
+/// end. Other updates of the same fact keep their own entries.
+fn settle_pending(
+    pending: &mut Vec<PendingFact>,
+    identity: &FactIdentity,
+    scope: &v1::ExecutionAccountScope,
+    payload: &v1::private_event_payload::Payload,
+    written: Option<&FactRecordProblem>,
+) {
+    let exact = |fact: &PendingFact| fact.payload == *payload;
+    match written {
+        Some(FactRecordProblem::Unavailable(problem)) => {
+            match pending.iter_mut().find(|fact| exact(fact)) {
+                Some(fact) => fact.problem = problem.clone(),
+                None => pending.push(PendingFact {
+                    scope: scope.clone(),
+                    payload: payload.clone(),
+                    identity: identity.clone(),
+                    problem: problem.clone(),
+                }),
+            }
+        }
+        None | Some(FactRecordProblem::Refused(_)) => pending.retain(|fact| !exact(fact)),
+    }
+}
+
+/// A fact the store refuses, reported where its instrument and kind are read,
+/// and never retried.
+struct RefusedFact {
+    identity: FactIdentity,
+    payload: v1::private_event_payload::Payload,
+    problem: v1::Problem,
+}
+
+/// The refusals past the one kept for their instrument and kind, counted
+/// there with the refusal's own problem. A store refusal is deterministic, so
+/// a fact read again is refused again; the counted facts' ids keep each
+/// distinct fact counted once. A counted refusal is not retried, makes no
+/// instrument correction evidence and leaves the source settled.
+struct CountedRefusals {
+    instrument_id: Option<String>,
+    kind: FactKind,
+    /// The distinct facts counted, with the problem each refusal reported.
+    facts: BTreeMap<String, v1::Problem>,
+}
+
+impl CountedRefusals {
+    fn counts(&self, identity: &FactIdentity) -> bool {
+        self.instrument_id == identity.instrument_id && self.kind == identity.kind
+    }
+
+    /// The problem a read of this instrument and kind gets: the counted
+    /// refusal's own problem and the count, and the kept refusal's own problem
+    /// when there is one.
+    fn problem(&self, kept: Option<&RefusedFact>) -> v1::Problem {
+        let count = self.facts.len();
+        let Some(mut problem) = self.facts.values().next().cloned() else {
+            return kept.map_or_else(v1::Problem::default, |kept| kept.problem.clone());
+        };
+        let (noun, verb) = if count == 1 {
+            ("refusal", "was")
+        } else {
+            ("refusals", "were")
+        };
+        problem.detail = format!(
+            "{count} {noun} past the one kept for this instrument and kind {verb} not kept: {}",
+            problem.detail
+        );
+        if let Some(kept) = kept {
+            problem.detail = format!(
+                "{}; the kept refusal: {}",
+                problem.detail, kept.problem.detail
+            );
+        }
+        problem
+    }
+}
+
+/// The id a repeated delivery of a fact carries, so a refusal past the one
+/// kept is counted once. A fill's trade and a native entry's entry are the
+/// ids the record keys them by; an order update and a transfer update are
+/// named by their venue identity and venue time.
+fn fact_id(payload: &v1::private_event_payload::Payload) -> Option<String> {
+    use v1::private_event_payload::Payload;
+    match payload {
+        Payload::Fill(fill) if !fill.trade_id.is_empty() => {
+            Some(format!("trade {}", fill.trade_id))
+        }
+        Payload::NativeExecutionEntry(entry) if !entry.entry_id.is_empty() => {
+            Some(format!("entry {}", entry.entry_id))
+        }
+        Payload::Order(record) => {
+            let reference = record.order.as_ref()?;
+            let identity = reference
+                .exchange_order_id
+                .as_deref()
+                .or(reference.client_order_id.as_deref())?;
+            Some(match record.source_time.as_ref() {
+                Some(time) => format!("order {identity} at {} {}", time.unit, time.epoch_value),
+                None => format!("order {identity} in state {}", record.state),
+            })
+        }
+        Payload::TransferUpdate(update) => {
+            let transfer = update.transfer.as_ref()?;
+            let identity = transfer.exchange_transfer_id.as_deref()?;
+            Some(match transfer.update_time.as_ref() {
+                Some(time) => format!("transfer {identity} at {} {}", time.unit, time.epoch_value),
+                None => format!("transfer {identity}"),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Which pending and refused facts a read or event answers for. A pending
+/// fact is reported on its source, or on its instrument; a refused fact only
+/// where its instrument and kind are read, so one conflicting fact never
+/// makes the whole source look stale.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RecordScope<'a> {
+    instrument_id: Option<&'a str>,
+    kind: Option<FactKind>,
+}
+
+impl<'a> RecordScope<'a> {
+    pub(crate) fn instrument(
+        instrument: Option<&'a v1::InstrumentIdentity>,
+        kind: FactKind,
+    ) -> Self {
+        Self {
+            instrument_id: instrument.map(|instrument| instrument.instrument_id.as_str()),
+            kind: Some(
+                if kind == FactKind::Fill && instrument.is_some_and(native_entry_history) {
+                    FactKind::NativeEntry
+                } else {
+                    kind
+                },
+            ),
+        }
+    }
+}
+
+/// Record writes that belong to the account rather than one source: loans and
+/// transfers a command reply returned, and facts of a wallet no source
+/// carries. Each stays until its own write succeeds.
+#[derive(Default)]
+struct AccountPending {
+    loans: Vec<(v1::ExecutionAccountScope, v1::LoanMutationSuccess)>,
+    transfers: Vec<v1::TransferRecord>,
+    facts: Vec<PendingFact>,
+}
+
+/// One item on the account's broadcast, with the markets of the source that
+/// published it: a wallet-level item reaches every subscriber of that wallet
+/// on those markets.
+#[derive(Clone)]
+struct Broadcast {
+    item: v1::PrivateStreamItem,
+    markets: Arc<[i32]>,
+}
+
+/// One venue private source: the scopes it carries and everything the
+/// private stream knows about them.
+struct SourceShared {
+    source: PrivateSource,
+    scopes: Vec<v1::PrivateStreamScope>,
+    markets: Arc<[i32]>,
+    /// The wallets whose balances, orders and positions this source's picture
+    /// holds.
+    wallets: Vec<v1::WalletKind>,
+    state: TrackedMutex<SourceState>,
+    // Advances when a correction round of this source finishes, so
+    // `correct_now` waits on an edge instead of polling a clock.
+    rounds: watch::Sender<u64>,
+    /// Wakes the source's worker when a fact the store did not answer goes
+    /// into its empty queue, so the worker brings its next round forward.
+    queued: tokio::sync::Notify,
+}
+
+impl SourceShared {
+    fn carries_fact(&self, wallet: i32, market_type: i32) -> bool {
+        self.wallets
+            .iter()
+            .any(|candidate| *candidate as i32 == wallet)
+            && self.markets.contains(&market_type)
+    }
+
+    fn covers(&self, selection: &CorrectionInstrument) -> bool {
+        self.carries_fact(selection.scope.wallet, selection.instrument.market_type)
+    }
+
+    /// Whether this source of `account` takes up the overflow evidence of
+    /// `selection`.
+    fn claims(&self, account: &v1::AccountIdentity, selection: &CorrectionInstrument) -> bool {
+        selection.scope.account.as_ref() == Some(account) && self.covers(selection)
+    }
+}
+
+struct SourceState {
+    stream: Option<PrivateStreamCoordinator>,
+    connected: bool,
+    /// The venue refused this source's credentials; it no longer retries.
+    authentication: Option<v1::Problem>,
+    source_problem: Option<v1::Problem>,
+    picture: picture::AccountPicture,
+    /// The facts the store did not answer for, in arrival order. Fills and
+    /// native execution entries count against `PENDING_FACTS` and
+    /// `PENDING_BYTES`; order and transfer updates never do, because the venue
+    /// cannot be read for them again.
+    pending: VecDeque<PendingFact>,
+    /// The fills and native execution entries in `pending`, and their encoded
+    /// size.
+    pending_capped: (usize, usize),
+    refused: Vec<RefusedFact>,
+    /// The refusals past the one kept for their instrument and kind, counted
+    /// there; they are not retried and make no correction evidence.
+    refused_past_kept: Vec<CountedRefusals>,
+    /// The facts no queue keeps, and the instruments the next correction
+    /// reads for them.
+    overflow: Overflow,
+    repair_round: Option<u64>,
+    repair_generation: u64,
+    /// When the round in flight started, so a fact that overflowed after it
+    /// started waits for the round after it.
+    round_started_ms: i64,
+    correction_problem: Option<v1::Problem>,
+    /// The store did not answer a call of this source. Until a write
+    /// succeeds or the next correction round starts, the source's worker queues its facts without
+    /// contacting the store, so an outage holds the worker for two connect
+    /// timeouts per round at most: the round's flush before its venue read and
+    /// its flush before it applies what it read.
+    store_unanswered: Option<v1::Problem>,
+    /// Evidence a round could not read yet; the next round reads it again.
+    fills_pending: FillsPending,
+}
+
+/// The fills and native execution entries of one source that no queue keeps.
+/// Each one's instrument is correction evidence, read from where its recorded
+/// coverage ends, so the record gains the fact from the venue.
+struct Overflow {
+    /// Fills and native execution entries the store did not answer for since
+    /// this process started.
+    unqueued: usize,
+    /// Each instrument with a fact here.
+    instruments: Vec<OverflowInstrument>,
+    /// Where each change to `instruments` is written, so a restart keeps it.
+    file: Arc<OverflowFile>,
+    /// Why the last write of `instruments` failed. Until a write succeeds,
+    /// the next fact past the cap and each round write them again.
+    unwritten: Option<String>,
+}
+
+/// One instrument with facts no queue holds.
+struct OverflowInstrument {
+    selection: CorrectionInstrument,
+    /// When the last of them overflowed.
+    last_ms: i64,
+    /// The venue time and the name of the oldest of them, which the record
+    /// problem names.
+    oldest_time: Option<v1::Timestamp>,
+    oldest: String,
+    /// Where the instrument's read starts no later: the venue time of the
+    /// oldest of them, moved on only over windows that a round started after
+    /// the last of them read and recorded. Coverage read before a fact arrived
+    /// does not stand for it.
+    earliest: Option<v1::Timestamp>,
+    /// A process before this one held the evidence, so `unqueued` does not
+    /// count its facts.
+    restored: bool,
+}
+
+/// Instruments whose fills read failed and moved assets whose spot pairs EXI
+/// could not name. A round consumes its evidence when it applies its snapshot,
+/// so evidence it could not read is kept here until a round reads it.
+#[derive(Clone, Default)]
+struct FillsPending {
+    instruments: Vec<CorrectionInstrument>,
+    assets: BTreeMap<i32, BTreeSet<String>>,
+}
+
+impl FillsPending {
+    fn is_empty(&self) -> bool {
+        self.instruments.is_empty() && self.assets.is_empty()
+    }
+}
+
+/// The encoded size of a fill or native execution entry, the facts the
+/// pending cap counts; `None` for every other fact.
+fn capped_size(payload: &v1::private_event_payload::Payload) -> Option<usize> {
+    use prost::Message;
+    match payload {
+        v1::private_event_payload::Payload::Fill(fill) => Some(fill.encoded_len()),
+        v1::private_event_payload::Payload::NativeExecutionEntry(entry) => {
+            Some(entry.encoded_len())
+        }
+        _ => None,
+    }
+}
+
+/// The venue time a fills read finds a fill or native execution entry at.
+fn fact_time(payload: &v1::private_event_payload::Payload) -> Option<v1::Timestamp> {
+    use v1::private_event_payload::Payload;
+    match payload {
+        Payload::Fill(fill) => fill.transact_time.clone(),
+        Payload::NativeExecutionEntry(entry) => {
+            entry.trade_time.clone().or(entry.sequence_time.clone())
+        }
+        _ => None,
+    }
+}
+
+/// The instrument a correction reads for a fact, when the fact names one.
+fn correction_instrument(
+    scope: &v1::ExecutionAccountScope,
+    payload: &v1::private_event_payload::Payload,
+) -> Option<CorrectionInstrument> {
+    use v1::private_event_payload::Payload;
+    let instrument = match payload {
+        Payload::Fill(fill) => fill.instrument.as_ref(),
+        Payload::NativeExecutionEntry(entry) => entry.instrument.as_ref(),
+        Payload::Order(record) => record
+            .order
+            .as_ref()
+            .and_then(|reference| reference.instrument.as_ref()),
+        _ => None,
+    }?;
+    Some(CorrectionInstrument {
+        scope: scope.clone(),
+        instrument: instrument.clone(),
+    })
+}
+
+impl SourceState {
+    fn new(native_entries_only: bool, overflow_file: Arc<OverflowFile>) -> Self {
+        let mut picture = picture::AccountPicture::new();
+        picture.native_entries_only = native_entries_only;
+        Self {
+            stream: None,
+            connected: false,
+            authentication: None,
+            source_problem: None,
+            picture,
+            pending: VecDeque::new(),
+            pending_capped: (0, 0),
+            refused: Vec::new(),
+            refused_past_kept: Vec::new(),
+            overflow: Overflow {
+                unqueued: 0,
+                instruments: Vec::new(),
+                file: overflow_file,
+                unwritten: None,
+            },
+            repair_round: None,
+            repair_generation: 0,
+            round_started_ms: 0,
+            correction_problem: None,
+            store_unanswered: None,
+            fills_pending: FillsPending::default(),
+        }
+    }
+
+    /// The first fact in `scope` the record does not hold.
+    fn record_problem(&self, scope: RecordScope<'_>) -> Option<v1::Problem> {
+        // The count of facts no queue holds comes first: a fact goes past the
+        // cap only while the queue is full, and the queue's own problem would
+        // hide the count for the whole outage.
+        if let Some(problem) = self.overflow_problem(scope) {
+            return Some(problem);
+        }
+        let pending = self.pending.iter().find(|fact| {
+            scope
+                .instrument_id
+                .is_none_or(|id| fact.identity.instrument_id.as_deref() == Some(id))
+        });
+        if let Some(fact) = pending {
+            return Some(fact.problem.clone());
+        }
+        let (Some(instrument_id), Some(kind)) = (scope.instrument_id, scope.kind) else {
+            return None;
+        };
+        let kept = self.refused.iter().find(|fact| {
+            fact.identity.kind == kind
+                && fact.identity.instrument_id.as_deref() == Some(instrument_id)
+        });
+        if let Some(counted) = self.refused_past_kept.iter().find(|counted| {
+            counted.instrument_id.as_deref() == Some(instrument_id) && counted.kind == kind
+        }) {
+            return Some(counted.problem(kept));
+        }
+        kept.map(|fact| fact.problem.clone())
+    }
+
+    /// Take up the evidence a stopped process held for this source's
+    /// instruments: the next correction reads them from where it says.
+    fn restore_overflow(&mut self, instruments: Vec<OverflowInstrument>) {
+        for instrument in instruments {
+            if !self
+                .fills_pending
+                .instruments
+                .contains(&instrument.selection)
+            {
+                self.fills_pending
+                    .instruments
+                    .push(instrument.selection.clone());
+            }
+            self.overflow.instruments.push(instrument);
+        }
+    }
+
+    /// The facts the store did not answer for that no queue keeps, reported on
+    /// the source and on each of their instruments until a correction has read
+    /// them. The problem names the oldest of them in the read's scope. Facts a
+    /// process before this one held are not counted.
+    fn overflow_problem(&self, scope: RecordScope<'_>) -> Option<v1::Problem> {
+        let overflow = &self.overflow;
+        let restored = overflow
+            .instruments
+            .iter()
+            .any(|instrument| instrument.restored);
+        if overflow.unqueued == 0 && !restored {
+            return None;
+        }
+        let oldest = overflow
+            .instruments
+            .iter()
+            .filter(|candidate| {
+                scope
+                    .instrument_id
+                    .is_none_or(|id| candidate.selection.instrument.instrument_id == id)
+            })
+            .min_by_key(|candidate| {
+                let nanos = candidate.oldest_time.as_ref().and_then(picture::nanos);
+                (nanos.is_none(), nanos)
+            });
+        let oldest = match (oldest, scope.instrument_id) {
+            (Some(oldest), _) => format!(", the oldest {}", oldest.oldest),
+            (None, Some(_)) => return None,
+            (None, None) => String::new(),
+        };
+        let counted = if restored {
+            format!(
+                "facts the store did not answer for were not queued, before this source started \
+                 and {} since",
+                overflow.unqueued
+            )
+        } else {
+            format!(
+                "{} facts the store did not answer for were not queued",
+                overflow.unqueued
+            )
+        };
+        let durable = match &overflow.unwritten {
+            Some(error) if !overflow.instruments.is_empty() => format!(
+                "; EXI could not write this evidence to its state root, so a restart before that \
+                 correction loses it: {error}"
+            ),
+            _ => String::new(),
+        };
+        Some(dependency_problem(&format!(
+            "{counted}{oldest}; the next correction reads their instruments from the venue \
+             again{durable}"
+        )))
+    }
+
+    /// Write this source's overflow evidence, without `cleared`, and keep
+    /// why the write failed until one succeeds.
+    fn write_overflow(&mut self, cleared: &[CorrectionInstrument]) {
+        self.overflow.unwritten = self
+            .overflow
+            .file
+            .write(&self.overflow.instruments, cleared)
+            .err();
+    }
+
+    fn freshness(
+        &self,
+        observed_at: &v1::Timestamp,
+        scope: RecordScope<'_>,
+    ) -> v1::AccountFreshness {
+        let mut freshness = self.picture.freshness(observed_at);
+        if scope.kind == Some(FactKind::NativeEntry) {
+            freshness.native_entries_only = true;
+            freshness.fills_account_wide = false;
+        }
+        freshness.record_problem = self.record_problem(scope);
+        freshness
+    }
+
+    /// Settle the record of exactly this payload. Other updates of the same
+    /// fact, such as a newer state of one order, keep their own entries. A
+    /// fact the store did not answer for joins the end of the queue, unless
+    /// it is a fill or native execution entry past the cap; a refused fact
+    /// joins the refused list, unless its instrument and kind already have
+    /// one there or the list is full. A fill or native execution entry
+    /// neither keeps is counted and its instrument becomes correction
+    /// evidence; a refusal neither keeps is counted on its own instrument and
+    /// kind, which does not make it correction evidence.
+    fn settle(
+        &mut self,
+        identity: &FactIdentity,
+        scope: &v1::ExecutionAccountScope,
+        payload: &v1::private_event_payload::Payload,
+        written: Option<&FactRecordProblem>,
+    ) {
+        match written {
+            Some(FactRecordProblem::Unavailable(problem)) => {
+                if let Some(size) = capped_size(payload) {
+                    let (count, bytes) = self.pending_capped;
+                    if count >= PENDING_FACTS || bytes + size > PENDING_BYTES {
+                        self.overflow.unqueued += 1;
+                        self.overflow_evidence(scope, payload);
+                        return;
+                    }
+                    self.pending_capped = (count + 1, bytes + size);
+                }
+                self.pending.push_back(PendingFact {
+                    scope: scope.clone(),
+                    payload: payload.clone(),
+                    identity: identity.clone(),
+                    problem: problem.clone(),
+                });
+            }
+            None | Some(FactRecordProblem::Refused(_)) => self.unqueue(payload),
+        }
+        self.settle_refused(identity, scope, payload, written);
+    }
+
+    /// Settle the refused list for exactly this payload, as `settle` does.
+    fn settle_refused(
+        &mut self,
+        identity: &FactIdentity,
+        scope: &v1::ExecutionAccountScope,
+        payload: &v1::private_event_payload::Payload,
+        written: Option<&FactRecordProblem>,
+    ) {
+        let exact = |fact: &RefusedFact| fact.payload == *payload;
+        match written {
+            None => self.refused.retain(|fact| !exact(fact)),
+            Some(FactRecordProblem::Refused(problem)) => {
+                if self.refused.iter().any(exact) {
+                    return;
+                }
+                let kept = self.refused.iter().any(|fact| {
+                    fact.identity.kind == identity.kind
+                        && fact.identity.instrument_id == identity.instrument_id
+                });
+                if !kept && self.refused.len() < REFUSED_FACTS {
+                    self.refused.push(RefusedFact {
+                        identity: identity.clone(),
+                        payload: payload.clone(),
+                        problem: problem.clone(),
+                    });
+                    return;
+                }
+                // The store refuses a fact deterministically, so the same fact
+                // read again is refused again; its id keeps it counted once.
+                let id = fact_id(payload).unwrap_or_else(|| fact_name(scope, payload));
+                let index = match self
+                    .refused_past_kept
+                    .iter()
+                    .position(|counted| counted.counts(identity))
+                {
+                    Some(index) => index,
+                    None => {
+                        self.refused_past_kept.push(CountedRefusals {
+                            instrument_id: identity.instrument_id.clone(),
+                            kind: identity.kind,
+                            facts: BTreeMap::new(),
+                        });
+                        self.refused_past_kept.len() - 1
+                    }
+                };
+                self.refused_past_kept[index]
+                    .facts
+                    .entry(id)
+                    .or_insert_with(|| problem.clone());
+            }
+            Some(FactRecordProblem::Unavailable(_)) => {}
+        }
+    }
+
+    /// Remove every queued copy of exactly this payload.
+    fn unqueue(&mut self, payload: &v1::private_event_payload::Payload) {
+        let capped = &mut self.pending_capped;
+        self.pending.retain(|fact| {
+            if fact.payload != *payload {
+                return true;
+            }
+            if let Some(size) = capped_size(&fact.payload) {
+                *capped = (capped.0 - 1, capped.1 - size);
+            }
+            false
+        });
+    }
+
+    /// Whether the queue holds exactly this payload at `index`.
+    fn queued_at(&self, index: usize, payload: &v1::private_event_payload::Payload) -> bool {
+        self.pending
+            .get(index)
+            .is_some_and(|fact| fact.payload == *payload)
+    }
+
+    /// Remove the queued fact at `index`.
+    fn dequeue(&mut self, index: usize) {
+        let Some(fact) = self.pending.remove(index) else {
+            return;
+        };
+        if let Some(size) = capped_size(&fact.payload) {
+            let (count, bytes) = self.pending_capped;
+            self.pending_capped = (count - 1, bytes - size);
+        }
+    }
+
+    /// Make a fact's instrument correction evidence, so the next correction
+    /// reads it from where its recorded coverage ends. Evidence that changes,
+    /// or that a failed write left out of the file, is written to the file
+    /// before the fact is dropped.
+    fn overflow_evidence(
+        &mut self,
+        scope: &v1::ExecutionAccountScope,
+        payload: &v1::private_event_payload::Payload,
+    ) {
+        let Some(selection) = correction_instrument(scope, payload) else {
+            return;
+        };
+        let now = epoch_ms();
+        let time = fact_time(payload);
+        let older = |than: &Option<v1::Timestamp>| {
+            time.as_ref().is_some_and(|time| {
+                than.as_ref()
+                    .is_none_or(|than| picture::nanos(time) < picture::nanos(than))
+            })
+        };
+        let changed = match self
+            .overflow
+            .instruments
+            .iter_mut()
+            .find(|candidate| candidate.selection == selection)
+        {
+            Some(instrument) => {
+                instrument.last_ms = now;
+                let oldest = older(&instrument.oldest_time);
+                if oldest {
+                    instrument.oldest_time = time.clone();
+                    instrument.oldest = fact_name(scope, payload);
+                }
+                let earliest = older(&instrument.earliest);
+                if earliest {
+                    instrument.earliest = time;
+                }
+                oldest || earliest
+            }
+            None => {
+                self.overflow.instruments.push(OverflowInstrument {
+                    selection: selection.clone(),
+                    last_ms: now,
+                    oldest_time: time.clone(),
+                    oldest: fact_name(scope, payload),
+                    earliest: time,
+                    restored: false,
+                });
+                true
+            }
+        };
+        if changed || self.overflow.unwritten.is_some() {
+            self.write_overflow(&[]);
+        }
+        if !self.fills_pending.instruments.contains(&selection) {
+            self.fills_pending.instruments.push(selection);
+        }
+    }
+
+    /// The status a subscriber or an operator reads. It reports the source's
+    /// own state, never a proof about the account.
+    fn visible_status(&self) -> Option<v1::PrivateStreamStatus> {
+        let mut status = self.stream.as_ref()?.status(epoch_ms()).ok()?;
+        status.freshness = producer_timestamp_now()
+            .ok()
+            .map(|observed_at| self.freshness(&observed_at, RecordScope::default()));
+        Some(status)
+    }
+}
+
+/// What the record did with one fact.
+#[derive(Clone, Copy)]
+struct Recorded {
+    /// A new fact or newly proved ownership, which subscribers must receive.
+    new: bool,
+    /// The record holds the order terminal and kept it so against this live
+    /// state.
+    kept_terminal: bool,
+}
+
+impl Recorded {
+    const NEW: Self = Recorded {
+        new: true,
+        kept_terminal: false,
+    };
+}
+
+/// Write one durable fact.
+async fn record_fact(
+    store: &FactStore,
+    account: &v1::AccountIdentity,
+    scope: &v1::ExecutionAccountScope,
+    payload: &v1::private_event_payload::Payload,
+) -> Result<Recorded, FactRecordProblem> {
+    let fact = || fact_name(scope, payload);
+    // The event's scope is the fact's identity. An event whose scope is not this
+    // account's is a decoder defect, and it is refused rather than written under
+    // the wrong account.
+    if scope.account.as_ref() != Some(account) {
+        return Err(FactRecordProblem::Refused(named_problem(
+            &fact(),
+            invalid_problem("a private event carries another account's scope"),
+        )));
+    }
+    let observed_at = producer_timestamp_now().map_err(|error| {
+        FactRecordProblem::Unavailable(named_problem(
+            &fact(),
+            dependency_problem(&error.to_string()),
+        ))
+    })?;
+    let written = match payload {
+        v1::private_event_payload::Payload::Order(record) => {
+            let observed_at = record.observed_at.clone().unwrap_or(observed_at);
+            return store
+                .upsert_venue_order(record, &observed_at)
+                .await
+                .map(|kept_terminal| Recorded {
+                    new: true,
+                    kept_terminal,
+                })
+                .map_err(|error| FactRecordProblem::from_store(&fact(), &error));
+        }
+        v1::private_event_payload::Payload::Fill(fill) => {
+            store.record_execution(scope, fill, &observed_at).await
+        }
+        v1::private_event_payload::Payload::LedgerEntry(record) => store
+            .upsert_account_ledger(record, &observed_at)
+            .await
+            .map(|()| true),
+        v1::private_event_payload::Payload::NativeExecutionEntry(entry) => {
+            store
+                .record_native_execution_entry(scope, entry, &observed_at)
+                .await
+        }
+        v1::private_event_payload::Payload::TransferUpdate(update) => {
+            let Some(transfer) = update.transfer.as_ref() else {
+                return Err(FactRecordProblem::Refused(named_problem(
+                    &fact(),
+                    invalid_problem("a private transfer update carries no transfer"),
+                )));
+            };
+            store
+                .upsert_observed_transfer(transfer, &observed_at)
+                .await
+                .map(|()| true)
+        }
+        _ => Ok(true),
+    };
+    written
+        .map(|new| Recorded {
+            new,
+            kept_terminal: false,
+        })
+        .map_err(|error| FactRecordProblem::from_store(&fact(), &error))
+}
+
+/// Record a run of fills, each its own statement, sent together on one
+/// connection so their round trips overlap. Each answer is the one
+/// `record_fact` gives that fill, in order. When the store cannot take the run
+/// at all, only the first fill is answered and the rest were not sent.
+async fn record_fills(
+    store: &FactStore,
+    account: &v1::AccountIdentity,
+    fills: &[(
+        &v1::ExecutionAccountScope,
+        &v1::private_event_payload::Payload,
+    )],
+) -> Vec<Result<bool, FactRecordProblem>> {
+    use v1::private_event_payload::Payload;
+    let Some((first_scope, first)) = fills.first() else {
+        return Vec::new();
+    };
+    let observed_at = match producer_timestamp_now() {
+        Ok(observed_at) => observed_at,
+        Err(error) => {
+            return vec![Err(FactRecordProblem::Unavailable(named_problem(
+                &fact_name(first_scope, first),
+                dependency_problem(&error.to_string()),
+            )))]
+        }
+    };
+    let ours = |scope: &v1::ExecutionAccountScope| scope.account.as_ref() == Some(account);
+    let sent: Vec<(&v1::ExecutionAccountScope, &v1::FillRecord)> = fills
+        .iter()
+        .filter_map(|(scope, payload)| match payload {
+            Payload::Fill(fill) if ours(scope) => Some((*scope, fill.as_ref())),
+            _ => None,
+        })
+        .collect();
+    let written = match store.record_executions(&sent, &observed_at).await {
+        Ok(written) => written,
+        Err(error) => {
+            return vec![Err(FactRecordProblem::from_store(
+                &fact_name(first_scope, first),
+                &error,
+            ))]
+        }
+    };
+    let mut written = written.into_iter();
+    let mut answers = Vec::with_capacity(fills.len());
+    for (scope, payload) in fills {
+        answers.push(match payload {
+            Payload::Fill(_) if ours(scope) => match written.next() {
+                Some(Ok(written)) => Ok(written),
+                Some(Err(error)) => Err(FactRecordProblem::from_store(
+                    &fact_name(scope, payload),
+                    &error,
+                )),
+                None => Err(FactRecordProblem::Unavailable(named_problem(
+                    &fact_name(scope, payload),
+                    dependency_problem("the fill was not sent"),
+                ))),
+            },
+            // `record_fact` refuses another account's fact without the store.
+            _ => record_fact(store, account, scope, payload)
+                .await
+                .map(|recorded| recorded.new),
+        });
+    }
+    answers
+}
+
+#[derive(Clone)]
+struct PrivateTransportRecovery {
+    authority: RestAuthority,
+    origins: Vec<(PrivateSource, RestOrigin)>,
+}
+
+impl PrivateTransportRecovery {
+    fn new(
+        authority: RestAuthority,
+        config: &VenueConfig,
+        sources: &[PrivateSource],
+    ) -> Result<Self, PrivateServiceError> {
+        let mut origins = Vec::new();
+        for source in sources {
+            let endpoints = config.endpoints();
+            let urls = source.rest_scopes.iter().map(|scope| match scope {
+                PrivateRestScope::Spot => &endpoints.spot_rest,
+                PrivateRestScope::Futures => &endpoints.futures_rest,
+            });
+            for url in urls {
+                let origin = RestOrigin::from_url(url)
+                    .map_err(|_| PrivateServiceError::ConnectorConstruction)?;
+                if !origins.iter().any(|(candidate_source, candidate_origin)| {
+                    candidate_source == source && candidate_origin == &origin
+                }) {
+                    origins.push((*source, origin));
+                }
+            }
+        }
+        Ok(Self { authority, origins })
+    }
+
+    fn accelerate(&self, source: PrivateSource) {
+        for (_, origin) in self
+            .origins
+            .iter()
+            .filter(|(candidate, _)| *candidate == source)
+        {
+            if let Err(error) = self
+                .authority
+                .accelerate_authenticated_transport_probe(origin)
+            {
+                tracing::warn!(%error, origin = origin.as_str(), "failed to accelerate authenticated transport probe from private stream");
+            }
+        }
+    }
+}
+
+pub(crate) struct PrivateAccountService {
+    account: v1::AccountIdentity,
+    connector: Arc<dyn PrivateConnector>,
+    transport_recovery: PrivateTransportRecovery,
+    backend: Arc<NativeVenueExecution>,
+    publisher: Publisher,
+    sources: Vec<Arc<SourceShared>>,
+    runtime: Arc<SyncMutex<Option<PrivateRuntimeHandle>>>,
+}
+
+struct PrivateRuntimeHandle {
+    /// One command channel per source, in source order. A restarted source
+    /// loop replaces its own.
+    commands: Vec<mpsc::Sender<SourceCommand>>,
+}
+
+struct PrivateRuntimeLease {
+    runtime: Arc<SyncMutex<Option<PrivateRuntimeHandle>>>,
+}
+
+impl Drop for PrivateRuntimeLease {
+    fn drop(&mut self) {
+        if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.take();
+        }
+    }
+}
+
+enum SourceCommand {
+    /// A venue-fresh read asks for one correction round of this source.
+    CorrectionDemand,
+    /// A round's venue read finished; the source's worker applies it.
+    RoundRead {
+        round_id: u64,
+        read: Box<Result<AccountProjectionRead, v1::Problem>>,
+    },
+}
+
+/// How one correction round of a source ended.
+struct RoundOutcome {
+    /// The round could not correct the source's picture.
+    problem: Option<v1::Problem>,
+    /// Why the fills correction stopped, wholly or for some instruments; the
+    /// source stays current.
+    fills_problem: Option<v1::Problem>,
+    /// Evidence is pending, so the next round comes on the fills backoff
+    /// rather than the hourly fallback.
+    fills_pending: bool,
+}
+
+impl RoundOutcome {
+    fn failed(problem: v1::Problem) -> Self {
+        Self {
+            problem: Some(problem),
+            fills_problem: None,
+            fills_pending: false,
+        }
+    }
+}
+
+/// What every run of one source's loop shares.
+struct SourceRun {
+    venue: v1::ExiVenue,
+    producer: v1::ProducerIdentity,
+    client_id: String,
+    shutdown: watch::Receiver<bool>,
+}
+
+/// How one run of a source's loop ended.
+struct SourceExit {
+    index: usize,
+    result: Result<(), PrivateServiceError>,
+    healthy: bool,
+    failures: u32,
+}
+
+impl PrivateAccountService {
+    pub(crate) fn new(
+        config: &VenueConfig,
+        account: v1::AccountIdentity,
+        backend: Arc<NativeVenueExecution>,
+        authority: RestAuthority,
+        fact_store: Arc<FactStore>,
+        overflow_file: Arc<OverflowFile>,
+    ) -> Result<Self, PrivateServiceError> {
+        let markets = crate::venue::adapter_support(config.venue)
+            .execution_markets()
+            .map(|market| market.market)
+            .collect::<Vec<_>>();
+        if markets.is_empty() {
+            return Err(PrivateServiceError::NotConfigured);
+        }
+        let credentials = config
+            .credentials
+            .as_ref()
+            .ok_or(PrivateServiceError::ConnectorConstruction)?;
+        let http = config
+            .http
+            .client()
+            .map_err(|_| PrivateServiceError::ConnectorConstruction)?;
+        let connector = exi_venues::venue_registry::venue(config.venue)
+            .ok_or(PrivateServiceError::ConnectorConstruction)?
+            .private_connector(
+                config,
+                credentials,
+                http,
+                authority.clone(),
+                fact_store.namespaces().clone(),
+            )
+            .map_err(|_| PrivateServiceError::ConnectorConstruction)?;
+        let declared = private_sources_for_markets(connector.sources(), &markets)?;
+        let transport_facts = Arc::clone(authority.transport_facts());
+        let transport_recovery = PrivateTransportRecovery::new(authority, config, &declared)?;
+        let (sender, _) = broadcast::channel(PRIVATE_BROADCAST_CAPACITY);
+        let sources = declared
+            .into_iter()
+            .map(|source| {
+                let scopes = source
+                    .markets
+                    .iter()
+                    .filter(|market| markets.contains(market))
+                    .map(|market| v1::PrivateStreamScope {
+                        wallet: source.wallet as i32,
+                        market_type: *market as i32,
+                    })
+                    .collect::<Vec<_>>();
+                let (rounds, _) = watch::channel(0_u64);
+                let shared = Arc::new(SourceShared {
+                    source,
+                    markets: scopes.iter().map(|scope| scope.market_type).collect(),
+                    scopes,
+                    wallets: backend.source_wallets(source.wallet),
+                    state: TrackedMutex::new(SourceState::new(
+                        source
+                            .markets
+                            .iter()
+                            .filter(|market| markets.contains(market))
+                            .any(|market| {
+                                exi_contract::native_execution_entries_only(config.venue, *market)
+                            }),
+                        Arc::clone(&overflow_file),
+                    )),
+                    rounds,
+                    queued: tokio::sync::Notify::new(),
+                });
+                let restored = overflow_file.restore(|selection| shared.claims(&account, selection));
+                for instrument in &restored {
+                    tracing::warn!(
+                        source = ?source,
+                        account_uid = %account.account_uid,
+                        wallet = instrument.selection.scope.wallet,
+                        instrument = %instrument.selection.instrument.instrument_id,
+                        oldest = %instrument.oldest,
+                        read_from = %overflow::time_text(instrument.earliest.as_ref()),
+                        "a private source took up overflow evidence; its first correction reads the instrument from there"
+                    );
+                }
+                shared.state.lock().restore_overflow(restored);
+                shared
+            })
+            .collect();
+        Ok(Self {
+            publisher: Publisher {
+                account: account.clone(),
+                store: fact_store,
+                sender,
+                pending: Arc::new(SyncMutex::new(AccountPending::default())),
+                transport_facts,
+            },
+            account,
+            connector,
+            transport_recovery,
+            backend,
+            sources,
+            runtime: Arc::new(SyncMutex::new(None)),
+        })
+    }
+
+    pub(crate) async fn run(
+        &self,
+        producer: v1::ProducerIdentity,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<(), PrivateServiceError> {
+        producer.validate_contract()?;
+        let venue = v1::ExiVenue::try_from(self.account.venue)
+            .map_err(|_| PrivateServiceError::NotConfigured)?;
+        let run = SourceRun {
+            venue,
+            client_id: private_client_id(&producer.instance_id),
+            producer,
+            shutdown: shutdown.clone(),
+        };
+        let tasks = (0..self.sources.len())
+            .map(|index| self.source_task(index, &run, 0))
+            .collect::<Vec<_>>();
+        let lease = {
+            let mut runtime = self
+                .runtime
+                .lock()
+                .map_err(|_| PrivateServiceError::RuntimeLockPoisoned)?;
+            if runtime.is_some() {
+                return Err(PrivateServiceError::AlreadyActive);
+            }
+            *runtime = Some(PrivateRuntimeHandle {
+                commands: tasks.iter().map(|(_, sender)| sender.clone()).collect(),
+            });
+            PrivateRuntimeLease {
+                runtime: Arc::clone(&self.runtime),
+            }
+        };
+        let mut loops = JoinSet::new();
+        for (index, (task, _)) in tasks.into_iter().enumerate() {
+            loops.spawn(run_source_once(index, task));
+        }
+        while let Some(joined) = loops.join_next().await {
+            let exit = match joined {
+                Ok(exit) => exit,
+                Err(error) => {
+                    tracing::error!(%error, "a private source task was cancelled");
+                    continue;
+                }
+            };
+            let Err(error) = exit.result else {
+                continue;
+            };
+            if *shutdown.borrow() {
+                continue;
+            }
+            // A source that stopped restarts on its own after the reconnect
+            // backoff; the account's other sources keep running.
+            let source = self.sources[exit.index].source;
+            tracing::error!(source = ?source, %error, "a private source stopped; it restarts after the reconnect backoff");
+            let mut failures = exit.failures;
+            let mut waiting = shutdown.clone();
+            let (task, sender) = self.source_task(exit.index, &run, failures);
+            if let Ok(mut runtime) = self.runtime.lock() {
+                if let Some(slot) = runtime
+                    .as_mut()
+                    .and_then(|runtime| runtime.commands.get_mut(exit.index))
+                {
+                    *slot = sender;
+                }
+            }
+            let index = exit.index;
+            let healthy = exit.healthy;
+            loops.spawn(async move {
+                if wait_for_reconnect(&mut waiting, &mut failures, healthy).await {
+                    return SourceExit {
+                        index,
+                        result: Ok(()),
+                        healthy: false,
+                        failures,
+                    };
+                }
+                let mut task = task;
+                task.failures = failures;
+                run_source_once(index, task).await
+            });
+        }
+        drop(lease);
+        Ok(())
+    }
+
+    /// One run of source `index`'s loop, with a fresh command channel.
+    fn source_task(
+        &self,
+        index: usize,
+        run: &SourceRun,
+        failures: u32,
+    ) -> (SourceTask, mpsc::Sender<SourceCommand>) {
+        let shared = &self.sources[index];
+        let (sender, commands) = mpsc::channel(PRIVATE_COMMAND_CAPACITY);
+        let task = SourceTask {
+            shared: Arc::clone(shared),
+            commands,
+            round: RoundSource {
+                shared: Arc::clone(shared),
+                backend: Arc::clone(&self.backend),
+                account: self.account.clone(),
+                client_id: run.client_id.clone(),
+                commands: sender.clone(),
+            },
+            publisher: self.publisher.clone(),
+            venue: run.venue,
+            producer: run.producer.clone(),
+            connector: Arc::clone(&self.connector),
+            transport_recovery: self.transport_recovery.clone(),
+            shutdown: run.shutdown.clone(),
+            failures,
+        };
+        (task, sender)
+    }
+
+    /// A subscriber reads the current private stream of its scopes. There is
+    /// no cursor and no acknowledgement: the current statuses and the live
+    /// broadcast are all EXI has to offer, and a consumer that reconnects asks
+    /// EXI for the facts it owns. A subscriber never starts a correction, and
+    /// one that falls behind ends its own stream only.
+    pub(crate) async fn subscribe(
+        &self,
+        scopes: Vec<v1::PrivateStreamScope>,
+        additional_event_kinds: Vec<i32>,
+        namespace: Option<String>,
+        fell_behind: Box<dyn FnOnce() + Send>,
+    ) -> Result<mpsc::Receiver<v1::PrivateStreamItem>, PrivateServiceError> {
+        if scopes.is_empty()
+            || scopes.iter().any(|scope| {
+                !self
+                    .sources
+                    .iter()
+                    .any(|source| source.scopes.contains(scope))
+            })
+        {
+            return Err(PrivateServiceError::InvalidScope);
+        }
+        let mut broadcast = {
+            let runtime = self
+                .runtime
+                .lock()
+                .map_err(|_| PrivateServiceError::RuntimeLockPoisoned)?;
+            runtime.as_ref().ok_or(PrivateServiceError::NotActive)?;
+            self.publisher.sender.subscribe()
+        };
+        let covering = self
+            .sources
+            .iter()
+            .filter(|source| source.scopes.iter().any(|scope| scopes.contains(scope)))
+            .cloned()
+            .collect::<Vec<_>>();
+        let initial = covering
+            .iter()
+            .filter_map(|source| source.state.lock().visible_status())
+            .collect::<Vec<_>>();
+        let mut admitted_kinds = Vec::new();
+        let admissions = additional_event_kinds.into_iter().map(|kind| {
+            let supported = covering.iter().any(|source| self.connector.additional_event_kinds(source.source, namespace.as_deref()).iter().any(|k| *k as i32 == kind));
+            let has_ownership = namespace.is_none() || kind == v1::AdditionalPrivateEventKind::ConditionalOrder as i32;
+            let outcome = if supported && has_ownership {
+                admitted_kinds.push(kind);
+                v1::additional_private_event_admission::Outcome::Accepted(v1::AdditionalPrivateEventAccepted {})
+            } else {
+                v1::additional_private_event_admission::Outcome::Problem(crate::venue::history_acquisition::history_problem(v1::HistoricalPageProblemId::SourceMappingUnavailable,"the selected private sources do not admit this additional kind and ownership scope"))
+            };
+            v1::PrivateStreamItem { item: Some(v1::private_stream_item::Item::AdditionalEventAdmission(v1::AdditionalPrivateEventAdmission { kind, outcome: Some(outcome) })) }
+        }).collect::<Vec<_>>();
+        let (sender, receiver) = mpsc::channel(PRIVATE_SUBSCRIBER_CAPACITY);
+        tracing::info!(scope_count = scopes.len(), "private subscriber connected");
+        tokio::spawn(async move {
+            let _disconnect = PrivateSubscriberSpan;
+            for admission in admissions {
+                if sender.send(admission).await.is_err() {
+                    return;
+                }
+            }
+            for status in initial {
+                if sender.send(status_item(status)).await.is_err() {
+                    return;
+                }
+            }
+            loop {
+                match broadcast.recv().await {
+                    Ok(published) => {
+                        if item_matches_scopes(
+                            &published,
+                            &scopes,
+                            namespace.as_deref(),
+                            &admitted_kinds,
+                        ) && sender.send(published.item).await.is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(
+                            skipped,
+                            "a private subscriber fell behind; its stream ends and no other subscriber or source is affected"
+                        );
+                        fell_behind();
+                        return;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        for source in &covering {
+                            let status = source.state.lock().visible_status();
+                            if let Some(status) = status {
+                                let _ = sender.send(status_item(status)).await;
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(receiver)
+    }
+
+    pub(crate) async fn record_loan(
+        &self,
+        scope: &v1::ExecutionAccountScope,
+        record: &v1::LoanMutationSuccess,
+    ) -> Option<v1::Problem> {
+        let observed_at = match producer_timestamp_now() {
+            Ok(time) => time,
+            Err(error) => return Some(dependency_problem(&error.to_string())),
+        };
+        let error = self
+            .publisher
+            .store
+            .upsert_observed_loan(scope, record, &observed_at)
+            .await
+            .err()?;
+        let fact = format!(
+            "loan movement {} of {}",
+            record
+                .exchange_transaction_id
+                .as_deref()
+                .unwrap_or("without a venue id"),
+            record.asset
+        );
+        match FactRecordProblem::from_store(&fact, &error) {
+            FactRecordProblem::Refused(problem) => {
+                tracing::error!(detail = %problem.detail, "the record refuses a loan movement; it is reported and not retried");
+                Some(problem)
+            }
+            FactRecordProblem::Unavailable(problem) => {
+                let mut pending = self
+                    .publisher
+                    .pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let fact = (scope.clone(), record.clone());
+                if !pending.loans.contains(&fact) {
+                    pending.loans.push(fact);
+                }
+                Some(problem)
+            }
+        }
+    }
+
+    pub(crate) async fn record_transfer(&self, record: &v1::TransferRecord) -> Option<v1::Problem> {
+        let observed_at = match producer_timestamp_now() {
+            Ok(time) => time,
+            Err(error) => return Some(dependency_problem(&error.to_string())),
+        };
+        let error = self
+            .publisher
+            .store
+            .upsert_observed_transfer(record, &observed_at)
+            .await
+            .err()?;
+        let fact = format!(
+            "transfer {} of {}",
+            record
+                .exchange_transfer_id
+                .as_deref()
+                .unwrap_or("without a venue id"),
+            record.asset
+        );
+        match FactRecordProblem::from_store(&fact, &error) {
+            FactRecordProblem::Refused(problem) => {
+                tracing::error!(detail = %problem.detail, "the record refuses a transfer; it is reported and not retried");
+                Some(problem)
+            }
+            FactRecordProblem::Unavailable(problem) => {
+                let mut pending = self
+                    .publisher
+                    .pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if !pending.transfers.contains(record) {
+                    pending.transfers.push(record.clone());
+                }
+                Some(problem)
+            }
+        }
+    }
+
+    /// The source that carries reads of one wallet, and of one market when
+    /// the read names an instrument.
+    fn source_for_read(
+        &self,
+        wallet: i32,
+        market_type: Option<i32>,
+    ) -> Result<(usize, &Arc<SourceShared>), PictureRefusal> {
+        self.sources
+            .iter()
+            .enumerate()
+            .find(|(_, source)| match market_type {
+                Some(market_type) => source.carries_fact(wallet, market_type),
+                None => source
+                    .wallets
+                    .iter()
+                    .any(|candidate| *candidate as i32 == wallet),
+            })
+            .ok_or(PictureRefusal::NotCarried)
+    }
+
+    pub(crate) fn picture_account(
+        &self,
+        wallet: i32,
+    ) -> Result<v1::AccountSnapshot, PictureRefusal> {
+        let (_, source) = self.source_for_read(wallet, None)?;
+        let observed_at = producer_timestamp_now()
+            .map_err(|error| PictureRefusal::Unavailable(dependency_problem(&error.to_string())))?;
+        let state = source.state.lock();
+        if let Some(problem) = &state.authentication {
+            return Err(PictureRefusal::Authentication(problem.clone()));
+        }
+        let missing_picture = || {
+            PictureRefusal::Unavailable(dependency_problem(
+                "the account picture has not observed this wallet",
+            ))
+        };
+        // A unified native source answers the logical wallets from its one
+        // picture and keeps the requested wallet. A Spot view carries no
+        // positions and none of their refused rows.
+        let mut account = match state.picture.account(wallet, &observed_at) {
+            Some(account) => account,
+            None if source.source.wallet == v1::WalletKind::Unified => {
+                let mut account = state
+                    .picture
+                    .account(v1::WalletKind::Unified as i32, &observed_at)
+                    .ok_or_else(missing_picture)?;
+                if let Some(scope) = account.account_scope.as_mut() {
+                    scope.wallet = wallet;
+                }
+                if wallet == v1::WalletKind::Spot as i32 {
+                    account.positions.clear();
+                    let refused_positions = state
+                        .picture
+                        .refused_positions(v1::WalletKind::Unified as i32);
+                    account
+                        .refused_rows
+                        .retain(|row| !refused_positions.contains(row));
+                }
+                account
+            }
+            None => return Err(missing_picture()),
+        };
+        let record_problem = state.record_problem(RecordScope::default());
+        let freshness = account
+            .freshness
+            .iter_mut()
+            .chain(
+                account
+                    .balances
+                    .iter_mut()
+                    .filter_map(|balance| balance.freshness.as_mut()),
+            )
+            .chain(
+                account
+                    .positions
+                    .iter_mut()
+                    .filter_map(|position| position.freshness.as_mut()),
+            );
+        for freshness in freshness {
+            freshness.record_problem = record_problem.clone();
+        }
+        account.validate_contract().map_err(|error| {
+            PictureRefusal::Unavailable(dependency_problem(&format!(
+                "the account picture is incomplete: {error}"
+            )))
+        })?;
+        Ok(account)
+    }
+
+    /// Whether one of this account's sources takes up the overflow evidence
+    /// of `selection`.
+    pub(crate) fn claims_overflow(&self, selection: &CorrectionInstrument) -> bool {
+        self.sources
+            .iter()
+            .any(|source| source.claims(&self.account, selection))
+    }
+
+    /// An open order of any of this account's sources whose client order ID
+    /// starts with `prefix`; `Err` while a source's picture has not completed
+    /// its first correction, since it cannot tell.
+    pub(crate) fn open_order_under(&self, prefix: &str) -> Result<Option<v1::OrderReference>, ()> {
+        for source in &self.sources {
+            let state = source.state.lock();
+            if state.picture.accounts.is_empty() {
+                return Err(());
+            }
+            if let Some(order) = state.picture.open_order_under(prefix) {
+                return Ok(Some(order.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn picture_orders(
+        &self,
+        wallet: i32,
+        instrument: Option<&v1::InstrumentIdentity>,
+        namespace: Option<&str>,
+    ) -> Result<v1::OrderRecordBatch, PictureRefusal> {
+        let (_, source) =
+            self.source_for_read(wallet, instrument.map(|instrument| instrument.market_type))?;
+        let observed_at = producer_timestamp_now()
+            .map_err(|error| PictureRefusal::Unavailable(dependency_problem(&error.to_string())))?;
+        let state = source.state.lock();
+        if let Some(problem) = &state.authentication {
+            return Err(PictureRefusal::Authentication(problem.clone()));
+        }
+        if state.picture.accounts.is_empty() {
+            return Err(PictureRefusal::Unavailable(dependency_problem(
+                "the account picture has not completed its first correction",
+            )));
+        }
+        let freshness = state.freshness(
+            &observed_at,
+            RecordScope::instrument(instrument, FactKind::Order),
+        );
+        let mut orders = state
+            .picture
+            .open_orders(Some(wallet), instrument, namespace);
+        for order in &mut orders {
+            order.freshness = Some(freshness.clone());
+        }
+        Ok(v1::OrderRecordBatch {
+            orders,
+            observed_at: Some(observed_at),
+            freshness: Some(Box::new(freshness)),
+            refused_rows: state.picture.refused_orders(wallet, instrument),
+        })
+    }
+
+    /// The freshness of one wallet, or of one instrument's facts of one kind
+    /// in it: the source carrying it and the facts in that scope.
+    pub(crate) fn freshness(
+        &self,
+        wallet: i32,
+        instrument: Option<&v1::InstrumentIdentity>,
+        kind: FactKind,
+    ) -> Result<v1::AccountFreshness, PictureRefusal> {
+        let (_, source) =
+            self.source_for_read(wallet, instrument.map(|instrument| instrument.market_type))?;
+        let observed_at = producer_timestamp_now()
+            .map_err(|error| PictureRefusal::Unavailable(dependency_problem(&error.to_string())))?;
+        let state = source.state.lock();
+        Ok(state.freshness(&observed_at, RecordScope::instrument(instrument, kind)))
+    }
+
+    /// Run one correction round of the source carrying this wallet and market,
+    /// and answer its outcome. Only a venue-fresh read asks for one, and its
+    /// round is consumer work: EXI's estimate never holds it back.
+    pub(crate) async fn correct_now(
+        &self,
+        wallet: i32,
+        market_type: Option<i32>,
+    ) -> Result<(), PictureRefusal> {
+        let (index, source) = self.source_for_read(wallet, market_type)?;
+        // Watch the round counter before reading the refusal, so a refusal
+        // that lands in between still wakes this read.
+        let mut rounds = source.rounds.subscribe();
+        let before = *rounds.borrow_and_update();
+        {
+            let state = source.state.lock();
+            if let Some(problem) = &state.authentication {
+                return Err(PictureRefusal::Authentication(problem.clone()));
+            }
+            if let Some(problem) = &state.source_problem {
+                return Err(PictureRefusal::Unavailable(problem.clone()));
+            }
+        }
+        let commands = self
+            .runtime
+            .lock()
+            .map_err(|_| {
+                PictureRefusal::Unavailable(dependency_problem("private runtime lock failed"))
+            })?
+            .as_ref()
+            .and_then(|runtime| runtime.commands.get(index).cloned())
+            .ok_or_else(|| {
+                PictureRefusal::Unavailable(dependency_problem(
+                    "the private source worker is not running",
+                ))
+            })?;
+        commands
+            .send(SourceCommand::CorrectionDemand)
+            .await
+            .map_err(|_| {
+                PictureRefusal::Unavailable(dependency_problem("the private source worker stopped"))
+            })?;
+        tokio::time::timeout(CORRECTION_WAIT_LIMIT, async {
+            while *rounds.borrow_and_update() == before {
+                rounds.changed().await.map_err(|_| {
+                    PictureRefusal::Unavailable(dependency_problem(
+                        "the private source worker stopped",
+                    ))
+                })?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| {
+            PictureRefusal::Unavailable(dependency_problem(
+                "account correction did not finish within 60 seconds",
+            ))
+        })??;
+        let state = source.state.lock();
+        if let Some(problem) = &state.authentication {
+            return Err(PictureRefusal::Authentication(problem.clone()));
+        }
+        state
+            .correction_problem
+            .clone()
+            .map_or(Ok(()), |problem| Err(PictureRefusal::Unavailable(problem)))
+    }
+
+    /// Record and publish a returned page before correction reads another page.
+    /// A store that did not answer stops the read; a fact the store refuses is
+    /// reported on its instrument and the read goes on.
+    pub(crate) async fn observe_fill_window(
+        &self,
+        window: v1::FillsWindowBatch,
+    ) -> Result<(), v1::Problem> {
+        let scope = window
+            .account_scope
+            .ok_or_else(|| dependency_problem("fill page lacks account scope"))?;
+        let instrument = window
+            .instrument
+            .ok_or_else(|| dependency_problem("fill page lacks instrument"))?;
+        if window.native_entries_only {
+            if let Ok((_, shared)) =
+                self.source_for_read(scope.wallet, Some(instrument.market_type))
+            {
+                let mut state = shared.state.lock();
+                state.picture.native_entries_only = true;
+                state.picture.gap = true;
+            }
+        }
+        let mut unavailable = None;
+        for fill in window.fills {
+            let source_time = fill.transact_time.clone();
+            let observed = self
+                .observe_fact(
+                    scope.clone(),
+                    instrument.market_type,
+                    v1::PrivateEventPayload {
+                        payload: Some(v1::private_event_payload::Payload::Fill(Box::new(fill))),
+                    },
+                    source_time,
+                )
+                .await;
+            if let Some(FactRecordProblem::Unavailable(problem)) = observed {
+                unavailable.get_or_insert(problem);
+            }
+        }
+        for entry in window.native_entries {
+            let source_time = entry.trade_time.clone().or(entry.sequence_time.clone());
+            let observed = self
+                .observe_fact(
+                    scope.clone(),
+                    instrument.market_type,
+                    v1::PrivateEventPayload {
+                        payload: Some(v1::private_event_payload::Payload::NativeExecutionEntry(
+                            Box::new(entry),
+                        )),
+                    },
+                    source_time,
+                )
+                .await;
+            if let Some(FactRecordProblem::Unavailable(problem)) = observed {
+                unavailable.get_or_insert(problem);
+            }
+        }
+        unavailable.map_or(Ok(()), Err)
+    }
+
+    /// Record and publish a fact a venue read or command reply returned, on
+    /// the source that carries its scope. It never waits behind a source's
+    /// worker or correction.
+    pub(crate) async fn observe_fact(
+        &self,
+        scope: v1::ExecutionAccountScope,
+        market_type: i32,
+        payload: v1::PrivateEventPayload,
+        source_timestamp: Option<v1::Timestamp>,
+    ) -> Option<FactRecordProblem> {
+        let fact = SourceFact {
+            scope,
+            market_type,
+            payload,
+            source_timestamp,
+            source_sequence: None,
+            venue_event_id: None,
+            received_at_ms: epoch_ms(),
+        };
+        match self
+            .sources
+            .iter()
+            .find(|source| source.carries_fact(fact.scope.wallet, market_type))
+        {
+            Some(source) => self.publisher.publish_fact(source, fact).await,
+            None => self.publisher.record_uncarried(fact).await,
+        }
+    }
+}
+
+fn status_item(status: v1::PrivateStreamStatus) -> v1::PrivateStreamItem {
+    v1::PrivateStreamItem {
+        item: Some(v1::private_stream_item::Item::Status(Box::new(status))),
+    }
+}
+
+/// A payload about a whole wallet rather than one instrument's market.
+fn wallet_level(event: &v1::PrivateEventEnvelope) -> bool {
+    use v1::private_event_payload::Payload;
+    matches!(
+        event
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.payload.as_ref()),
+        Some(Payload::BalanceUpdate(_) | Payload::AccountUpdate(_))
+    )
+}
+
+fn item_matches_scopes(
+    published: &Broadcast,
+    scopes: &[v1::PrivateStreamScope],
+    namespace: Option<&str>,
+    admitted_kinds: &[i32],
+) -> bool {
+    use v1::private_stream_item::Item;
+    // A wallet-level item matches every subscribed market of its source.
+    let matches_wallet = |wallet: i32| {
+        scopes
+            .iter()
+            .any(|scope| scope.wallet == wallet && published.markets.contains(&scope.market_type))
+    };
+    match published.item.item.as_ref() {
+        Some(Item::AdditionalEventAdmission(_)) => false,
+        Some(Item::Event(event)) => {
+            if event
+                .payload
+                .as_ref()
+                .and_then(exi_contract::additional_private_event_kind)
+                .is_some_and(|kind| !admitted_kinds.contains(&(kind as i32)))
+            {
+                return false;
+            }
+            let Some(wallet) = event.scope.as_ref().map(|scope| scope.wallet) else {
+                return false;
+            };
+            let matches_scope = if wallet_level(event) {
+                matches_wallet(wallet)
+            } else {
+                scopes
+                    .iter()
+                    .any(|scope| scope.market_type == event.market_type && scope.wallet == wallet)
+            };
+            let matches_owner = namespace.is_none_or(|namespace| {
+                event
+                    .namespace
+                    .as_deref()
+                    .is_none_or(|owner| owner == namespace)
+            });
+            matches_scope && matches_owner
+        }
+        Some(Item::Correction(correction)) => {
+            let matches_scope = correction
+                .account_scope
+                .as_ref()
+                .is_some_and(|account| matches_wallet(account.wallet));
+            let matches_owner = namespace.is_none_or(|namespace| {
+                correction
+                    .namespace
+                    .as_deref()
+                    .is_none_or(|owner| owner == namespace)
+            });
+            matches_scope && matches_owner
+        }
+        Some(Item::Status(status)) => status.scopes.iter().any(|scope| scopes.contains(scope)),
+        None => false,
+    }
+}
+
+fn private_client_id(instance_id: &str) -> String {
+    format!("exi-private-session:{instance_id}")
+}
+
+fn private_sources_for_markets(
+    declared: &[PrivateSource],
+    markets: &[v1::MarketType],
+) -> Result<Vec<PrivateSource>, PrivateServiceError> {
+    let sources = declared
+        .iter()
+        .copied()
+        .filter(|source| source.markets.iter().any(|market| markets.contains(market)))
+        .collect::<Vec<_>>();
+    if sources.is_empty() {
+        return Err(PrivateServiceError::ConnectorConstruction);
+    }
+    Ok(sources)
+}
+
+struct PrivateSubscriberSpan;
+
+impl Drop for PrivateSubscriberSpan {
+    fn drop(&mut self) {
+        tracing::debug!("private subscriber disconnected");
+    }
+}
+
+fn store_unanswered(shared: &SourceShared) -> Option<v1::Problem> {
+    shared.state.lock().store_unanswered.clone()
+}
+
+/// The problem of a failed store call; one the store did not answer marks the
+/// source so its worker makes no further store call this round.
+fn note_store_error(shared: &SourceShared, error: &FactStoreError) -> v1::Problem {
+    let problem = error.problem();
+    if !error.is_deterministic() {
+        shared
+            .state
+            .lock()
+            .store_unanswered
+            .get_or_insert_with(|| problem.clone());
+    }
+    problem
+}
+
+fn correction_fact(
+    scope: v1::ExecutionAccountScope,
+    market_type: i32,
+    payload: v1::private_event_payload::Payload,
+    source_timestamp: Option<v1::Timestamp>,
+) -> SourceFact {
+    SourceFact {
+        scope,
+        market_type,
+        payload: v1::PrivateEventPayload {
+            payload: Some(payload),
+        },
+        source_timestamp,
+        source_sequence: None,
+        venue_event_id: None,
+        received_at_ms: epoch_ms(),
+    }
+}
+
+pub(crate) fn attribute_order(
+    record: &mut v1::OrderRecord,
+    namespaces: &Namespaces,
+) -> Result<(), v1::Problem> {
+    let reference = record
+        .order
+        .as_ref()
+        .ok_or_else(|| dependency_problem("venue order lacks identity"))?;
+    let venue = reference
+        .instrument
+        .as_ref()
+        .ok_or_else(|| dependency_problem("venue order lacks instrument"))?
+        .venue;
+    record.namespace =
+        Some(namespaces.owner(venue, reference.client_order_id.as_deref().unwrap_or("")));
+    Ok(())
+}
+
+/// Attribute one private payload to its owning namespace, which the event
+/// envelope carries.
+fn attribute_payload(
+    account: &v1::AccountIdentity,
+    payload: &mut v1::PrivateEventPayload,
+    namespaces: &Namespaces,
+) -> Result<Option<String>, v1::Problem> {
+    use v1::private_event_payload::Payload;
+    let Some(payload) = payload.payload.as_mut() else {
+        return Ok(None);
+    };
+    match payload {
+        Payload::ConditionalOrder(record) => {
+            let client_id = record.parent_client_conditional_id.as_deref().unwrap_or("");
+            Ok(Some(namespaces.owner(account.venue, client_id)))
+        }
+        Payload::Order(record) => {
+            attribute_order(record, namespaces)?;
+            Ok(record.namespace.clone())
+        }
+        Payload::NativeExecutionEntry(entry) => {
+            entry.namespace = Some(namespaces.owner(
+                account.venue,
+                entry.client_order_id.as_deref().unwrap_or(""),
+            ));
+            Ok(entry.namespace.clone())
+        }
+        Payload::Fill(fill) => {
+            fill.namespace = Some(namespaces.owner(account.venue, &fill.client_order_id));
+            Ok(fill.namespace.clone())
+        }
+        Payload::TransferUpdate(update) => Ok(update.transfer.as_mut().and_then(|transfer| {
+            transfer
+                .namespace
+                .get_or_insert_with(|| "foreign".to_owned());
+            transfer.namespace.clone()
+        })),
+        Payload::OrderAbsent(absent) => {
+            let Some(selector) = &absent.order else {
+                return Ok(None);
+            };
+            let client_id = match &selector.order_id {
+                Some(v1::order_selector::OrderId::ClientOrderId(id)) => id.as_str(),
+                _ => "",
+            };
+            Ok(Some(namespaces.owner(account.venue, client_id)))
+        }
+        _ => Ok(None),
+    }
+}

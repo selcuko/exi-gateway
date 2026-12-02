@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/contract.proto";
+
+// Removed with discovery negotiation in contract 20.0.0, never reused: enum
+// `ServiceFeature` with every number it declared or reserved, 0 to 14. A
+// deleted enum reserves nothing on the wire, so the range is recorded here and
+// in the changelog.
+
+message BuildIdentity {
+  ContractVersion contract_version = 1;
+  string source_git_sha = 2;
+  string target_triple = 3;
+  Timestamp built_at = 4;
+}
+
+// Removed with discovery negotiation in contract 20.0.0, never reused:
+// `ContractHandshakeRequest` (`consumer_contract = 1`, `required_features = 2`),
+// `ContractHandshakeAccepted` (`exi_identity = 1`, `enabled_features = 2`),
+// `ContractHandshakeRejected` (`reason = 1`, `problem = 2`),
+// `ContractHandshakeResult` (`accepted = 1`, `rejected = 2`) and enum
+// `ContractHandshakeRejectionReason` with all five of its values.
+// `DescribeRequest`, `DescribeResponse` (`identity = 1`, `features = 3`,
+// `configured_capabilities = 4`, `public_capabilities = 5`, `reserved 2, 6`,
+// `adapter_support = 7`) and `HealthRequest` were removed with it.
+//
+// Removed with readiness in contract 21.0.0, never reused: `ReadinessRequest`,
+// `ReadinessResponse` (fields 1 to
+// 12), `ReadinessState` (values 0 to 6), `ServiceConnectionState` (0 to 6),
+// `CapabilityScope`, `ConnectionHealth`, `QueuePressure`, `GapHealth`,
+// `CapabilityHealth`, `ExecutionReadiness`, `PublishedMarketEventEvidence`,
+// `AuthenticatedTransportCircuitState` (0 to 3),
+// `AuthenticatedTransportFailurePhase` (0 to 5),
+// `AuthenticatedTransportWorkClass` (0 to 7), `AuthenticatedTransportWorkCount`,
+// `AuthenticatedTransportCircuit`, `VenueCredentialClass` (0 to 2),
+// `VenueReadiness`, `VenueDeferralScope` (0 to 3), `VenueDeferralObservation`,
+// `ConfiguredCapability`, `VenueAdapterSupport`, `KlineIntervalBoundaryKind`
+// (0 to 2), `KlineIntervalSupport`, `ExchangeClockEvidence` and
+// `RateLimitEvidence`. EXI reports no service-wide or venue-wide state: every
+// call and stream reports its own scope, and a consumer learns what EXI serves
+// from a typed refusal. GetPreflight, Health and Describe were deleted earlier.
+
+message IdentityRequest {}
+
+// The running EXI build. It carries no health, venue or capability state.
+message IdentityResponse {
+  BuildIdentity identity = 1;
+}

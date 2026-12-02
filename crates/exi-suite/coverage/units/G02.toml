@@ -1,0 +1,90 @@
+# G02: Contract messages. The coverage checker checks this inventory against EXI's source; docs/operations/test-suite.md states what each tier judges.
+title = "Contract messages"
+
+[[unit]]
+id = "G02.account_configuration"
+name = "Contract account configuration messages"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_contract::account_configuration::*"]
+
+[[unit]]
+id = "G02.account_history"
+name = "Bounded private history and passive account inventory"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_contract::account_history::*"]
+
+[[unit]]
+id = "G02.book"
+name = "Contract book messages"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_contract::book::*"]
+
+[[unit]]
+id = "G02.conditional_orders"
+name = "Native batches and conditional forms; no native execution is emulated"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_contract::conditional_orders::*"]
+
+[[unit]]
+id = "G02.history"
+name = "Additive historical queries, identities and continuation validation"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_contract::history::*"]
+
+[[unit]]
+id = "G02.market_data"
+name = "Contract market data messages"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_contract::market_data::*"]
+
+[[unit]]
+id = "G02.market_stream"
+name = "Contract market stream messages"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_contract::market_stream::*"]
+
+[[unit]]
+id = "G02.private_stream"
+name = "Contract private stream messages"
+category = "mapping-encoding"
+hot = false
+risk = "medium"
+members = ["exi_contract::private_stream::*"]
+
+[[unit]]
+id = "G02.public_catalog"
+name = "Contract catalog messages"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_contract::public_catalog::*"]
+
+[[unit]]
+id = "G02.public_feed_support"
+name = "Pure public-feed parameter admission shared by EXI and its consumers"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_contract::public_feed_support::*"]
+
+[[unit]]
+id = "G02.trading"
+name = "Contract trading message validation"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_contract::trading::*"]

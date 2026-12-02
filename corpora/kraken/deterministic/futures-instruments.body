@@ -1,0 +1,1 @@
+{"result":"success","instruments":[{"symbol":"PF_ETHUSD","type":"flexible_futures","base":"ETH","quote":"USD","pair":"ETH:USD","tickSize":0.5,"contractSize":1,"contractValueTradePrecision":2,"fundingRateCoefficient":8,"tradeable":true,"postOnly":false,"isExpired":false}]}

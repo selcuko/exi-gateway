@@ -1,0 +1,29 @@
+# The agreement tier's scenario and its claims on EXI's units. A retained
+# WebSocket candle is compared with an independent REST statement of the same
+# minute; docs/operations/test-suite.md states what the tier judges.
+
+[[scenario]]
+name = "all"
+
+[[scenario.claim]]
+unit = "exi_venues::clock::timestamp_scalar"
+grade = "partial"
+judges = "The agreement tier converts the REST statement's observation time through EXI's clock scalar before it reads the paired WebSocket candle; the candle's open time is compared in milliseconds directly, and the six candle fields are compared value by value."
+oracle = "docs/operations/test-suite.md#tiers-and-commands"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Only OKX, Binance and Bybit 1m closed candles are paired",
+    "Four retained pairs are printed not judged; the reason is kept",
+    "The clock scalar places the REST observation only; candle open times are compared in milliseconds, not through it",
+    "The candle control defects the suite's own REST parser, not this conversion",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::clock::timestamp_scalar"
+grade = "smoke"
+judges = "Control: candle-price (agreement). The planted defect is applied to the suite's parsed candle and must be reported as a difference; it does not reach the clock conversion, so this claim records the control and grades only the conversion."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["The control exercises the suite's REST parser and the agreement comparison, not EXI production code"]

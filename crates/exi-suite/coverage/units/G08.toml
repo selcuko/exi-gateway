@@ -1,0 +1,257 @@
+# G08: Runtime and execution. The coverage checker checks this inventory against EXI's source; docs/operations/test-suite.md states what each tier judges.
+title = "Runtime and execution"
+
+[[unit]]
+id = "G08.process.root"
+name = "Process entry points and binary roots"
+category = "lifecycle"
+hot = false
+risk = "medium"
+members = ["exi::main", "exi::profiler_url", "exi::runtime_verbosity_toggle"]
+
+[[unit]]
+id = "G08.acquisition"
+name = "EXI public acquisition supervision"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::acquisition::*"]
+
+[[unit]]
+id = "G08.acquisition_queue"
+name = "EXI acquisition queue"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::acquisition_queue::*"]
+
+[[unit]]
+id = "G08.administration"
+name = "EXI account administration service"
+category = "lifecycle"
+hot = false
+risk = "medium"
+members = ["exi_gateway::administration::*"]
+
+[[unit]]
+id = "G08.binding"
+name = "EXI operator binding"
+category = "state-machine"
+hot = false
+risk = "high"
+members = ["exi_gateway::binding::*"]
+
+[[unit]]
+id = "G08.boot"
+name = "Ordered EXI startup"
+category = "lifecycle"
+hot = false
+risk = "medium"
+members = ["exi_gateway::boot::*"]
+
+[[unit]]
+id = "G08.cli"
+name = "EXI process arguments"
+category = "lifecycle"
+hot = false
+risk = "low"
+members = ["exi_gateway::cli::*"]
+
+[[unit]]
+id = "G08.client"
+name = "EXI consumer client"
+category = "lifecycle"
+hot = false
+risk = "medium"
+members = ["exi_gateway::client::*"]
+
+[[unit]]
+id = "G08.config"
+name = "EXI configuration"
+category = "lifecycle"
+hot = false
+risk = "medium"
+members = ["exi_gateway::config::*"]
+
+[[unit]]
+id = "G08.credentials"
+name = "Credential stores"
+category = "lifecycle"
+hot = false
+risk = "high"
+members = ["exi_gateway::credentials::*"]
+
+[[unit]]
+id = "G08.execution"
+name = "EXI execution runtime"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::execution::*"]
+
+[[unit]]
+id = "G08.execution_constraints"
+name = "EXI's in-memory copy of each instrument's venue-published execution rules"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_gateway::execution_constraints::*"]
+
+[[unit]]
+id = "G08.fact_store"
+name = "The durable Postgres fact store for EXI orders, executions and movements"
+category = "postgres-statement"
+hot = true
+risk = "high"
+no_budget = "A statement inside its caller's transaction; no scenario counts its rows or allocations."
+members = ["exi_gateway::fact_store::*"]
+
+[[unit]]
+id = "G08.fact_store.rows"
+name = "Fact-store row mapping"
+category = "postgres-statement"
+hot = true
+risk = "high"
+no_budget = "A statement inside its caller's transaction; no scenario counts its rows or allocations."
+members = ["exi_gateway::fact_store::rows::*"]
+
+[[unit]]
+id = "G08.grpc"
+name = "EXI gRPC services"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::grpc::*"]
+
+[[unit]]
+id = "G08.identity"
+name = "EXI process identity"
+category = "lifecycle"
+hot = false
+risk = "high"
+members = ["exi_gateway::identity::*"]
+
+[[unit]]
+id = "G08.log_writer"
+name = "EXI non-blocking log writer"
+category = "lifecycle"
+hot = false
+risk = "low"
+members = ["exi::log_writer::*"]
+
+[[unit]]
+id = "G08.namespaces"
+name = "Namespace registration: load, register and remove under the store's lock"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_gateway::namespaces::*"]
+
+[[unit]]
+id = "G08.private_service"
+name = "The private stream of one account, scoped per venue private source"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::private_service::*"]
+
+[[unit]]
+id = "G08.private_service.picture"
+name = "Private stream service picture"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::private_service::picture::*"]
+
+[[unit]]
+id = "G08.private_service.publisher"
+name = "Publisher for private service"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::private_service::publisher::*"]
+
+[[unit]]
+id = "G08.private_service.round"
+name = "Round for private service"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::private_service::round::*"]
+
+[[unit]]
+id = "G08.private_service.source"
+name = "Source for private service"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::private_service::source::*"]
+
+[[unit]]
+id = "G08.private_stream"
+name = "Private-stream continuity of one venue private source"
+category = "state-machine"
+hot = true
+risk = "high"
+no_budget = "A state transition inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_gateway::private_stream::*"]
+
+[[unit]]
+id = "G08.rollout_handshake"
+name = "EXI's rollout handshake transfers public feeds through bounded overlap"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::rollout_handshake::*"]
+
+[[unit]]
+id = "G08.runtime"
+name = "EXI runtime services"
+category = "lifecycle"
+hot = false
+risk = "medium"
+members = ["exi_gateway::runtime::*"]
+
+[[unit]]
+id = "G08.service"
+name = "EXI service lifecycle"
+category = "lifecycle"
+hot = false
+risk = "medium"
+members = ["exi_gateway::service::*"]
+
+[[unit]]
+id = "G08.transport_fact_stream"
+name = "The operator's transport-fact stream and the consumer-stream facts it"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::transport_fact_stream::*"]
+
+[[unit]]
+id = "G08.venue_execution"
+name = "EXI venue execution routing"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::venue_execution::*"]
+
+[[unit]]
+id = "G08.healthcheck"
+name = "Healthcheck binary"
+category = "lifecycle"
+hot = false
+risk = "low"
+members = ["exi_healthcheck::main", "exi_healthcheck::print_report", "exi_healthcheck::probe", "exi_healthcheck::probe_runtime", "exi_healthcheck::probe_channel", "exi_healthcheck::print_catalog_state", "exi_healthcheck::probe_grpc", "exi_healthcheck::probe_address"]

@@ -1,0 +1,116 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/trading.proto";
+import "exi/v1/transport_facts.proto";
+
+// One native batch; same account/wallet/namespace and unique item IDs; no emulation.
+message PlaceBatchOrdersRequest {
+  MutationIdentity mutation = 1;
+  ExecutionAccountScope account_scope = 2;
+  repeated BatchPlaceItem items = 3;
+}
+
+message BatchPlaceItem {
+  string client_item_id = 1;
+  PlaceOrderRequest request = 2;
+}
+
+message BatchPlaceItemResult {
+  string client_item_id = 1;
+  oneof outcome {
+    PlaceOrderResult result = 2;
+    BatchItemTransportRefusal transport_refusal = 3;
+  }
+}
+
+message BatchPlaceSuccess {
+  ExecutionAccountScope account_scope = 1;
+  repeated BatchPlaceItemResult item_results = 2;
+  optional string native_batch_id = 3;
+  Timestamp observed_at = 4;
+}
+
+message PlaceBatchOrdersResult {
+  oneof outcome {
+    BatchPlaceSuccess batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+// One native batch; same account/wallet/namespace and unique item IDs; no emulation.
+message CancelBatchOrdersRequest {
+  MutationIdentity mutation = 1;
+  ExecutionAccountScope account_scope = 2;
+  repeated BatchCancelItem items = 3;
+}
+
+message BatchCancelItem {
+  string client_item_id = 1;
+  CancelOrderRequest request = 2;
+}
+
+message BatchCancelItemResult {
+  string client_item_id = 1;
+  oneof outcome {
+    CancelOrderResult result = 2;
+    BatchItemTransportRefusal transport_refusal = 3;
+  }
+}
+
+message BatchCancelSuccess {
+  ExecutionAccountScope account_scope = 1;
+  repeated BatchCancelItemResult item_results = 2;
+  optional string native_batch_id = 3;
+  Timestamp observed_at = 4;
+}
+
+message CancelBatchOrdersResult {
+  oneof outcome {
+    BatchCancelSuccess batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+// One native batch; same account/wallet/namespace and unique item IDs; no emulation.
+message EditBatchOrdersRequest {
+  MutationIdentity mutation = 1;
+  ExecutionAccountScope account_scope = 2;
+  repeated BatchEditItem items = 3;
+}
+
+message BatchEditItem {
+  string client_item_id = 1;
+  EditOrderRequest request = 2;
+}
+
+message BatchEditItemResult {
+  string client_item_id = 1;
+  oneof outcome {
+    EditOrderResult result = 2;
+    BatchItemTransportRefusal transport_refusal = 3;
+  }
+}
+
+message BatchEditSuccess {
+  ExecutionAccountScope account_scope = 1;
+  repeated BatchEditItemResult item_results = 2;
+  optional string native_batch_id = 3;
+  Timestamp observed_at = 4;
+}
+
+message EditBatchOrdersResult {
+  oneof outcome {
+    BatchEditSuccess batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+// Unanswered leg and observed phase; establishes no order state.
+message BatchItemTransportRefusal {
+  Problem problem = 1;
+  TransportFailurePhase phase = 2;
+}
+

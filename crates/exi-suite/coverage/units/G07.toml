@@ -1,0 +1,302 @@
+# G07: Market hub and book. The coverage checker checks this inventory against EXI's source; docs/operations/test-suite.md states what each tier judges.
+title = "Market hub and book"
+
+[[unit]]
+id = "G07.book"
+name = "Explicit book interests and their views"
+category = "state-machine"
+hot = true
+risk = "high"
+no_budget = "A state transition inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_gateway::book::*"]
+
+[[unit]]
+id = "G07.book_delivery"
+name = "Per-view book delivery"
+category = "state-machine"
+hot = true
+risk = "high"
+no_budget = "A state transition inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_gateway::book_delivery::*"]
+
+[[unit]]
+id = "G07.book_source"
+name = "Exact reconstruction and coverage for sources whose decoder does not"
+category = "state-machine"
+hot = true
+risk = "high"
+no_budget = "A state transition inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_gateway::book_source::*"]
+
+[[unit]]
+id = "G07.catalog"
+name = "EXI's copy of each venue catalog, in memory only"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_gateway::catalog::*"]
+
+[[unit]]
+id = "G07.demand"
+name = "EXI subscription demand"
+category = "state-machine"
+hot = true
+risk = "high"
+no_budget = "A state transition inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_gateway::demand::*"]
+
+[[unit]]
+id = "G07.depth_sequence"
+name = "How a venue's depth deltas chain, read by the relay's gap check and by the"
+category = "state-machine"
+hot = true
+risk = "high"
+no_budget = "A state transition inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_gateway::depth_sequence::*"]
+
+[[unit]]
+id = "G07.historical"
+name = "EXI history service"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_gateway::historical::*"]
+
+[[unit]]
+id = "G07.market_hub"
+name = "EXI market stream hub"
+category = "state-machine"
+hot = true
+risk = "high"
+no_budget = "A state transition inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_gateway::market_hub::*"]
+
+[[unit]]
+id = "G07.market_stream"
+name = "EXI market stream service"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_gateway::market_stream::*"]
+
+[[unit]]
+id = "G07.measurements"
+name = "EXI's measurement-only `/metrics`"
+category = "lifecycle"
+hot = false
+risk = "low"
+members = ["exi_gateway::measurements::*"]
+
+[[unit]]
+id = "G07.public_pipeline"
+name = "EXI public frame pipeline"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::public_pipeline::*"]
+
+[[unit]]
+id = "G07.subscriber_delivery"
+name = "One subscriber's bounded delivery queue"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_gateway::subscriber_delivery::*"]
+
+[[unit]]
+id = "G07.subscription"
+name = "EXI subscription state"
+category = "state-machine"
+hot = true
+risk = "high"
+no_budget = "A state transition inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_gateway::subscription::*"]
+
+[[unit]]
+id = "G07.supplement"
+name = "EXI public REST supplements"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_gateway::supplement::*"]
+[[unit]]
+id = "G07.market_stream_wire"
+name = "Wire frames for the market stream"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "A frame read inside its decoder's work; no scenario counts its allocations apart from the decoder's."
+members = ["exi_gateway::market_stream_wire::*"]
+
+[[unit]]
+id = "G07.orderbook.book_value"
+name = "Exact book value trait, the fixed-point instantiation and update-error text"
+category = "pure-decision"
+hot = true
+risk = "low"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_contract::orderbook::BookValue"]
+
+[[unit]]
+id = "G07.orderbook.validate_level"
+name = "Book level validity rule"
+category = "pure-decision"
+hot = true
+risk = "high"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = [
+    "exi_contract::orderbook::i128::compare_zero",
+    "exi_contract::orderbook::i128::format_price",
+    "exi_contract::orderbook::i128::format_quantity",
+    "exi_contract::orderbook::BookSnapshot::bids",
+    "exi_contract::orderbook::BookSnapshot::asks",
+    "exi_contract::orderbook::validate_level",
+]
+
+[[unit]]
+id = "G07.orderbook.truncate_side"
+name = "Subscribed-depth truncation of one side (truncate_side)"
+category = "pure-decision"
+hot = true
+risk = "medium"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_contract::orderbook::truncate_side"]
+
+[[unit]]
+id = "G07.orderbook.apply_delta"
+name = "Unvalidated level insert, update or removal"
+category = "pure-decision"
+hot = true
+risk = "medium"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_contract::orderbook::OrderBook::apply_delta"]
+
+[[unit]]
+id = "G07.orderbook.apply_snapshot"
+name = "Unvalidated whole-book replacement"
+category = "pure-decision"
+hot = true
+risk = "medium"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = [
+    "exi_contract::orderbook::OrderBook::apply_snapshot",
+    "exi_contract::orderbook::OrderBook::clear",
+]
+
+[[unit]]
+id = "G07.orderbook.try_apply_snapshot"
+name = "Validated atomic book replacement"
+category = "pure-decision"
+hot = true
+risk = "high"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = [
+    "exi_contract::orderbook::OrderBook::try_apply_snapshot",
+    "exi_contract::orderbook::OrderBook::truncate",
+    "exi_contract::orderbook::OrderBook::level_qty",
+    "exi_contract::orderbook::OrderBook::prices_in_range",
+    "exi_contract::orderbook::OrderBook::snapshot",
+    "exi_contract::orderbook::OrderBook::ask_depth",
+]
+
+[[unit]]
+id = "G07.orderbook.try_apply_deltas"
+name = "Atomic delta batch with rollback (try_apply_deltas, restore, validate_uncrossed)"
+category = "pure-decision"
+hot = true
+risk = "high"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = [
+    "exi_contract::orderbook::OrderBook::try_apply_deltas",
+    "exi_contract::orderbook::OrderBook::restore",
+    "exi_contract::orderbook::OrderBook::validate_uncrossed",
+]
+
+[[unit]]
+id = "G07.orderbook.require_sides"
+name = "Both-sides validator"
+category = "pure-decision"
+hot = true
+risk = "high"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = ["exi_contract::orderbook::OrderBook::require_sides"]
+
+[[unit]]
+id = "G07.orderbook.levels"
+name = "Level iteration and depth counts"
+category = "pure-decision"
+hot = true
+risk = "low"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = [
+    "exi_contract::orderbook::OrderBook::levels",
+    "exi_contract::orderbook::OrderBook::bid_depth",
+]
+
+[[unit]]
+id = "G07.orderbook.best_bid"
+name = "Best bid and best ask"
+category = "pure-decision"
+hot = true
+risk = "medium"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = [
+    "exi_contract::orderbook::OrderBook::best_bid",
+    "exi_contract::orderbook::OrderBook::best_ask",
+]
+
+[[unit]]
+id = "G07.orderbook.top_levels"
+name = "Top-N views and owned snapshots (top_n_bids, top_n_asks, top_levels, snapshot, BookSnapshot)"
+category = "pure-decision"
+hot = true
+risk = "medium"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = [
+    "exi_contract::orderbook::OrderBook::top_n_bids",
+    "exi_contract::orderbook::OrderBook::top_n_asks",
+    "exi_contract::orderbook::OrderBook::top_bid_levels",
+    "exi_contract::orderbook::OrderBook::top_ask_levels",
+    "exi_contract::orderbook::OrderBook::top_levels",
+]
+
+[[unit]]
+id = "G07.orderbook.nth_level"
+name = "Point lookup nth_level"
+category = "pure-decision"
+hot = false
+risk = "medium"
+members = ["exi_contract::orderbook::OrderBook::nth_level"]
+
+[[unit]]
+id = "G07.wire_decimal.try_from"
+name = "Wire decimal to book value conversion"
+category = "mapping-encoding"
+hot = true
+risk = "medium"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = [
+    "exi_contract::wire_decimal::WireDecimal::try_from",
+    "exi_contract::wire_decimal::WireDecimal::as_wire",
+    "exi_contract::wire_decimal::WireDecimal::compare_zero",
+    "exi_contract::wire_decimal::WireDecimal::format_price",
+    "exi_contract::wire_decimal::WireDecimal::format_quantity",
+]
+
+[[unit]]
+id = "G07.wire_decimal.cmp"
+name = "Wire decimal ordering and equality"
+category = "pure-decision"
+hot = true
+risk = "medium"
+no_budget = "A decision inside its caller's work; no scenario counts its allocations apart from the caller's."
+members = [
+    "exi_contract::wire_decimal::WireDecimal::partial_cmp",
+    "exi_contract::wire_decimal::WireDecimal::eq",
+    "exi_contract::wire_decimal::WireDecimal::cmp",
+]

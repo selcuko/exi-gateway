@@ -1,0 +1,837 @@
+# G05: Private venue paths. The coverage checker checks this inventory against EXI's source; docs/operations/test-suite.md states what each tier judges.
+title = "Private venue paths"
+
+[[unit]]
+id = "G05.venue.administration_seam"
+name = "The account-configuration extension exposed by the served contract"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_venues::venue::administration_seam::*"]
+
+[[unit]]
+id = "G05.venue.authenticated_projection"
+name = "Authenticated venue documents pass the shared lossless syntax authority"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue::authenticated_projection::*"]
+
+[[unit]]
+id = "G05.venue.authenticated_transport"
+name = "Shared venue authenticated transport"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue::authenticated_transport::*"]
+
+[[unit]]
+id = "G05.venue.capture_privacy"
+name = "The account-identifier rule for retained private venue bodies"
+category = "pure-decision"
+hot = false
+risk = "high"
+members = ["exi_venues::venue::capture_privacy::*"]
+
+[[unit]]
+id = "G05.venue.dispatch"
+name = "The dispatch support every venue's execution shares"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_venues::venue::dispatch::*"]
+
+[[unit]]
+id = "G05.venue.execution_seam"
+name = "The seam between the core's execution runtime and one venue's execution"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_venues::venue::execution_seam::*"]
+
+[[unit]]
+id = "G05.venue.hmac"
+name = "Shared venue HMAC signing"
+category = "wire-protocol"
+hot = true
+risk = "medium"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue::hmac::*"]
+
+[[unit]]
+id = "G05.venue.order_fact"
+name = "Shared venue order facts"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue::order_fact::*"]
+
+[[unit]]
+id = "G05.venue.private_runner"
+name = "The language a venue's private-stream runner speaks to the core"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue::private_runner::*"]
+
+[[unit]]
+id = "G05.venue.private_seam"
+name = "The private connector and decoder each venue supplies to the account worker"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue::private_seam::*"]
+
+[[unit]]
+id = "G05.venue.signing"
+name = "ES256 JWT signing"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue::signing::*"]
+
+[[unit]]
+id = "G05.venue.wire_token"
+name = "One venue scalar kept as its verbatim source token"
+category = "wire-protocol"
+hot = true
+risk = "medium"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue::wire_token::*"]
+
+[[unit]]
+id = "G05.binance.account_history"
+name = "Bounded native account histories and passive key/wallet reads"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::binance::account_history::*"]
+
+[[unit]]
+id = "G05.binance.administration"
+name = "USD-M account configuration under the selected account's key and shared REST authority"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::binance::administration::*"]
+
+[[unit]]
+id = "G05.binance.authenticated"
+name = "Binance authenticated REST transport"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::binance::authenticated::*"]
+
+[[unit]]
+id = "G05.binance.dispatch"
+name = "Binance's execution orchestration: what each call sends, how the reply"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_venues::venue_registry::binance::dispatch::*"]
+
+[[unit]]
+id = "G05.binance.execution"
+name = "Binance execution codec"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::binance::execution::*"]
+
+[[unit]]
+id = "G05.binance.order_commands"
+name = "Native USD-M amendments/batches and Spot lists/USD-M conditional orders"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::binance::order_commands::*"]
+
+[[unit]]
+id = "G05.binance.private_session"
+name = "Binance private session lifecycle"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::binance::private_session::*"]
+
+[[unit]]
+id = "G05.binance.private_stream"
+name = "Binance private stream decoding"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::binance::private_stream::*"]
+
+[[unit]]
+id = "G05.binance.private_worker"
+name = "Binance's private-stream worker, one per session kind: the listen key it"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::binance::private_worker::*"]
+
+[[unit]]
+id = "G05.binance.response"
+name = "Binance execution response decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::binance::response::*"]
+
+[[unit]]
+id = "G05.bybit.account_history"
+name = "Bounded account reads; account-wide facts require explicit whole-account scope"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::bybit::account_history::*"]
+
+[[unit]]
+id = "G05.bybit.administration"
+name = "Linear configuration at Bybit's declared account or symbol scope"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::bybit::administration::*"]
+
+[[unit]]
+id = "G05.bybit.authenticated"
+name = "Bybit authenticated REST transport"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::authenticated::*"]
+
+[[unit]]
+id = "G05.bybit.dispatch"
+name = "Bybit's execution orchestration: what each call sends, how the reply is"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_venues::venue_registry::bybit::dispatch::*"]
+
+[[unit]]
+id = "G05.bybit.execution"
+name = "Bybit execution codec"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::execution::*"]
+
+[[unit]]
+id = "G05.bybit.order_commands"
+name = "Native amend, batch and price-trigger commands on the existing account lanes"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::order_commands::*"]
+
+[[unit]]
+id = "G05.bybit.private_session"
+name = "Bybit private session lifecycle"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::private_session::*"]
+
+[[unit]]
+id = "G05.bybit.private_stream"
+name = "Bybit private stream decoding"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::private_stream::*"]
+
+[[unit]]
+id = "G05.bybit.private_worker"
+name = "Bybit's private-stream worker: the session it keeps alive, the frames it"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::private_worker::*"]
+
+[[unit]]
+id = "G05.bybit.response"
+name = "Bybit execution response decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::bybit::response::*"]
+
+[[unit]]
+id = "G05.bybit.risk_limit"
+name = "Bybit's public risk-limit tiers for one linear symbol"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::bybit::risk_limit::*"]
+
+[[unit]]
+id = "G05.coinbase.account_history"
+name = "Coinbase account history reads"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::coinbase::account_history::*"]
+
+[[unit]]
+id = "G05.coinbase.authentication"
+name = "Coinbase authentication"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::authentication::*"]
+
+[[unit]]
+id = "G05.coinbase.execution"
+name = "Coinbase execution codec"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::execution::*"]
+
+[[unit]]
+id = "G05.coinbase.global_execution"
+name = "Coinbase global execution codec"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::global_execution::*"]
+
+[[unit]]
+id = "G05.coinbase.global_private"
+name = "Coinbase global private transport"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::global_private::*"]
+
+[[unit]]
+id = "G05.coinbase.global_response"
+name = "Coinbase global response decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::global_response::*"]
+
+[[unit]]
+id = "G05.coinbase.native_orders"
+name = "Coinbase native order requests"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::native_orders::*"]
+
+[[unit]]
+id = "G05.coinbase.private"
+name = "Coinbase private"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::private::*"]
+
+[[unit]]
+id = "G05.coinbase.response"
+name = "Coinbase execution response decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::coinbase::response::*"]
+
+[[unit]]
+id = "G05.gateio.account"
+name = "Gate account reads"
+category = "io-orchestration"
+hot = false
+risk = "low"
+members = ["exi_venues::venue_registry::gateio::account::*"]
+
+[[unit]]
+id = "G05.gateio.batch"
+name = "Gate batch order requests"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::batch::*"]
+
+[[unit]]
+id = "G05.gateio.conditional"
+name = "Gate conditional order requests"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::conditional::*"]
+
+[[unit]]
+id = "G05.gateio.execution"
+name = "Gate execution codec"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::execution::*"]
+
+[[unit]]
+id = "G05.gateio.inventory"
+name = "Gate account inventory"
+category = "io-orchestration"
+hot = false
+risk = "low"
+members = ["exi_venues::venue_registry::gateio::inventory::*"]
+
+[[unit]]
+id = "G05.gateio.private"
+name = "Gate private"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::private::*"]
+
+[[unit]]
+id = "G05.gateio.response"
+name = "Gate execution response decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::gateio::response::*"]
+
+[[unit]]
+id = "G05.gateio.risk_limit"
+name = "Gate's public futures and delivery risk tiers:"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::gateio::risk_limit::*"]
+
+[[unit]]
+id = "G05.kraken.account_history"
+name = "Native account history queries and source-stated records"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::kraken::account_history::*"]
+
+[[unit]]
+id = "G05.kraken.authenticated"
+name = "Kraken authenticated REST transport"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::authenticated::*"]
+
+[[unit]]
+id = "G05.kraken.dispatch"
+name = "Kraken's execution orchestration: what each call sends, how the reply is"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_venues::venue_registry::kraken::dispatch::*"]
+
+[[unit]]
+id = "G05.kraken.execution"
+name = "Kraken execution codec"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::execution::*"]
+
+[[unit]]
+id = "G05.kraken.orders"
+name = "Native REST amend, batch and conditional order requests"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::orders::*"]
+
+[[unit]]
+id = "G05.kraken.private_session"
+name = "Kraken private session lifecycle"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::private_session::*"]
+
+[[unit]]
+id = "G05.kraken.private_stream"
+name = "Kraken private stream decoding"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::private_stream::*"]
+
+[[unit]]
+id = "G05.kraken.private_worker"
+name = "Kraken's private-stream workers, one per market: the sessions they keep"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::private_worker::*"]
+
+[[unit]]
+id = "G05.kraken.response"
+name = "Kraken execution response decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kraken::response::*"]
+
+[[unit]]
+id = "G05.kraken.risk_limit"
+name = "Professional futures margin schedules from `GET /derivatives/api/v3/instruments`"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::kraken::risk_limit::*"]
+
+[[unit]]
+id = "G05.kucoin.authenticated"
+name = "KuCoin authenticated REST transport"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::authenticated::*"]
+
+[[unit]]
+id = "G05.kucoin.dispatch"
+name = "KuCoin's execution orchestration: what each call sends, how the reply is"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_venues::venue_registry::kucoin::dispatch::*"]
+
+[[unit]]
+id = "G05.kucoin.execution"
+name = "KuCoin execution codec"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::execution::*"]
+
+[[unit]]
+id = "G05.kucoin.orders"
+name = "Native Classic order additions"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::orders::*"]
+
+[[unit]]
+id = "G05.kucoin.private_history"
+name = "Bounded Classic account reads"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::private_history::*"]
+
+[[unit]]
+id = "G05.kucoin.private_session"
+name = "KuCoin's spot private-stream lifecycle: the topics it subscribes, the"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::private_session::*"]
+
+[[unit]]
+id = "G05.kucoin.private_stream"
+name = "KuCoin private stream decoding"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::private_stream::*"]
+
+[[unit]]
+id = "G05.kucoin.private_worker"
+name = "KuCoin's spot private-stream worker: the session it keeps alive, the"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::private_worker::*"]
+
+[[unit]]
+id = "G05.kucoin.response"
+name = "KuCoin execution response decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::kucoin::response::*"]
+
+[[unit]]
+id = "G05.kucoin.risk_limit"
+name = "KuCoin's public isolated-margin risk tiers, in settlement-currency notional"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::kucoin::risk_limit::*"]
+
+[[unit]]
+id = "G05.mexc.administration"
+name = "MEXC's account-wide position mode and per-contract margin mode and leverage"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::mexc::administration::*"]
+
+[[unit]]
+id = "G05.mexc.authenticated"
+name = "MEXC authenticated REST transport"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::authenticated::*"]
+
+[[unit]]
+id = "G05.mexc.dispatch"
+name = "MEXC's execution orchestration, spot and futures: what each call sends,"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_venues::venue_registry::mexc::dispatch::*"]
+
+[[unit]]
+id = "G05.mexc.facts"
+name = "Exact scalar projection of MEXC's public and private JSON"
+category = "mapping-encoding"
+hot = true
+risk = "medium"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::facts::*"]
+
+[[unit]]
+id = "G05.mexc.futures_execution"
+name = "MEXC futures execution codec"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::futures_execution::*"]
+
+[[unit]]
+id = "G05.mexc.futures_private_session"
+name = "MEXC futures private session lifecycle"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::futures_private_session::*"]
+
+[[unit]]
+id = "G05.mexc.futures_private_stream"
+name = "MEXC futures private stream decoding"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::futures_private_stream::*"]
+
+[[unit]]
+id = "G05.mexc.futures_response"
+name = "MEXC futures response decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::futures_response::*"]
+
+[[unit]]
+id = "G05.mexc.private_session"
+name = "MEXC private session lifecycle"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::private_session::*"]
+
+[[unit]]
+id = "G05.mexc.private_stream"
+name = "MEXC private stream decoding"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::private_stream::*"]
+
+[[unit]]
+id = "G05.mexc.private_worker"
+name = "MEXC's private-stream workers, spot and futures: the sessions they keep"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::private_worker::*"]
+
+[[unit]]
+id = "G05.mexc.risk_limit"
+name = "MEXC contract-count and position-value schedules from contract detail"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::mexc::risk_limit::*"]
+
+[[unit]]
+id = "G05.mexc.spot_execution"
+name = "MEXC spot execution codec"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::spot_execution::*"]
+
+[[unit]]
+id = "G05.mexc.spot_response"
+name = "MEXC spot response decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::mexc::spot_response::*"]
+
+[[unit]]
+id = "G05.okx.account_history"
+name = "One bounded native page per account history call; no account-product substitution"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::okx::account_history::*"]
+
+[[unit]]
+id = "G05.okx.administration"
+name = "OKX account administration: the reads and mutations of account mode,"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::okx::administration::*"]
+
+[[unit]]
+id = "G05.okx.authenticated"
+name = "OKX authenticated REST transport"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::okx::authenticated::*"]
+
+[[unit]]
+id = "G05.okx.dispatch"
+name = "OKX's execution calls, native replies and failure classification"
+category = "io-orchestration"
+hot = true
+risk = "high"
+no_budget = "I/O orchestration; no scenario counts its requests, allocations or wall time."
+members = ["exi_venues::venue_registry::okx::dispatch::*"]
+
+[[unit]]
+id = "G05.okx.execution"
+name = "OKX execution codec"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::okx::execution::*"]
+
+[[unit]]
+id = "G05.okx.orders"
+name = "Native order amendments, batches and conditional submissions"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::okx::orders::*"]
+
+[[unit]]
+id = "G05.okx.private_session"
+name = "OKX private session lifecycle"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::okx::private_session::*"]
+
+[[unit]]
+id = "G05.okx.private_stream"
+name = "OKX private stream decoding"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::okx::private_stream::*"]
+
+[[unit]]
+id = "G05.okx.private_worker"
+name = "OKX's private-stream worker: the session it keeps alive, the frames it"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
+members = ["exi_venues::venue_registry::okx::private_worker::*"]
+
+[[unit]]
+id = "G05.okx.response"
+name = "OKX execution response decoding"
+category = "mapping-encoding"
+hot = true
+risk = "high"
+no_budget = "Mapping or encoding inside its caller's work; no scenario counts its allocations or bytes apart from the caller's."
+members = ["exi_venues::venue_registry::okx::response::*"]
+
+[[unit]]
+id = "G05.okx.risk_limit"
+name = "OKX's isolated swap tiers, in contracts, for one instrument family"
+category = "mapping-encoding"
+hot = false
+risk = "high"
+members = ["exi_venues::venue_registry::okx::risk_limit::*"]

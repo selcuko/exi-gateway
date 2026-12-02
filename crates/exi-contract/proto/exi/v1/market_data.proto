@@ -1,0 +1,272 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+
+enum EventFamily {
+  EVENT_FAMILY_UNSPECIFIED = 0;
+  EVENT_FAMILY_TRADE = 1;
+  EVENT_FAMILY_BBO = 2;
+  EVENT_FAMILY_DEPTH_DELTA = 3;
+  EVENT_FAMILY_DEPTH_SNAPSHOT = 4;
+  EVENT_FAMILY_MARK_PRICE = 5;
+  EVENT_FAMILY_INDEX_PRICE = 6;
+  EVENT_FAMILY_FUNDING_RATE = 7;
+  EVENT_FAMILY_OPEN_INTEREST = 8;
+  EVENT_FAMILY_LIQUIDATION = 9;
+  EVENT_FAMILY_TAKER_VOLUME = 10;
+  EVENT_FAMILY_LONG_SHORT_RATIO = 11;
+  EVENT_FAMILY_TICKER_STATS = 12;
+  EVENT_FAMILY_OI_HISTORY = 13;
+  EVENT_FAMILY_TOP_TRADER_RATIO = 14;
+  EVENT_FAMILY_KLINE = 15;
+}
+
+enum MarketSide {
+  MARKET_SIDE_UNSPECIFIED = 0;
+  MARKET_SIDE_BUY = 1;
+  MARKET_SIDE_SELL = 2;
+  MARKET_SIDE_BID = 3;
+  MARKET_SIDE_ASK = 4;
+}
+
+enum SourceKind {
+  SOURCE_KIND_UNSPECIFIED = 0;
+  SOURCE_KIND_WEBSOCKET = 1;
+  SOURCE_KIND_REST_POLL = 2;
+  SOURCE_KIND_REST_BACKFILL = 3;
+}
+
+enum SourceChannel {
+  SOURCE_CHANNEL_UNSPECIFIED = 0;
+  SOURCE_CHANNEL_AGG_TRADE = 1;
+  SOURCE_CHANNEL_TRADE = 2;
+  SOURCE_CHANNEL_BOOK_TICKER = 4;
+  SOURCE_CHANNEL_KLINE = 5;
+  SOURCE_CHANNEL_BYBIT_TICKERS = 6;
+  SOURCE_CHANNEL_BYBIT_PUBLIC_TRADE = 7;
+  SOURCE_CHANNEL_MEXC_FUTURES_TICKER = 8;
+  SOURCE_CHANNEL_MEXC_FUTURES_DEAL = 9;
+  SOURCE_CHANNEL_MEXC_SPOT_BOOK_TICKER = 10;
+  SOURCE_CHANNEL_MEXC_SPOT_DEALS = 11;
+  SOURCE_CHANNEL_BYBIT_ORDERBOOK = 12;
+  SOURCE_CHANNEL_OKX_TICKERS = 13;
+  SOURCE_CHANNEL_OKX_TRADES = 14;
+  SOURCE_CHANNEL_OKX_BOOKS = 15;
+  SOURCE_CHANNEL_OKX_CANDLES = 16;
+  SOURCE_CHANNEL_OKX_MARK_PRICE = 17;
+  SOURCE_CHANNEL_OKX_INDEX_TICKERS = 18;
+  SOURCE_CHANNEL_OKX_FUNDING_RATE = 19;
+  SOURCE_CHANNEL_OKX_OPEN_INTEREST = 20;
+  SOURCE_CHANNEL_OKX_LIQUIDATION_ORDERS = 21;
+  SOURCE_CHANNEL_KRAKEN_SPOT_TICKER = 22;
+  SOURCE_CHANNEL_KRAKEN_SPOT_TRADE = 23;
+  SOURCE_CHANNEL_KRAKEN_SPOT_BOOK = 24;
+  SOURCE_CHANNEL_KRAKEN_SPOT_OHLC = 25;
+  SOURCE_CHANNEL_KRAKEN_FUTURES_TICKER = 26;
+  SOURCE_CHANNEL_KRAKEN_FUTURES_TRADE = 27;
+  SOURCE_CHANNEL_KRAKEN_FUTURES_BOOK = 28;
+  SOURCE_CHANNEL_KUCOIN_TICKER = 29;
+  SOURCE_CHANNEL_KUCOIN_TRADES = 30;
+  SOURCE_CHANNEL_KUCOIN_BOOKS = 31;
+  SOURCE_CHANNEL_KUCOIN_CANDLES = 32;
+  SOURCE_CHANNEL_KUCOIN_INSTRUMENT = 33;
+  SOURCE_CHANNEL_COINBASE_LEVEL2 = 34;
+  SOURCE_CHANNEL_COINBASE_TICKER = 35;
+  SOURCE_CHANNEL_COINBASE_MARKET_TRADES = 36;
+  SOURCE_CHANNEL_COINBASE_CANDLES = 37;
+  SOURCE_CHANNEL_COINBASE_GLOBAL_BOOK = 38;
+  SOURCE_CHANNEL_COINBASE_GLOBAL_TICKER = 39;
+  SOURCE_CHANNEL_COINBASE_GLOBAL_TRADES = 40;
+  SOURCE_CHANNEL_COINBASE_GLOBAL_CHART = 41;
+  SOURCE_CHANNEL_GATE_TICKERS = 42;
+  SOURCE_CHANNEL_GATE_TRADES = 43;
+  SOURCE_CHANNEL_GATE_BOOKS = 44;
+  SOURCE_CHANNEL_GATE_CANDLES = 45;
+}
+
+// A native complete book has no numeric levels-per-side limit.
+enum DepthExtent {
+  DEPTH_EXTENT_UNSPECIFIED = 0;
+  DEPTH_EXTENT_NATIVE_FULL = 1;
+}
+
+message FeedParameters {
+  // Finite native product; mutually exclusive with depth_extent.
+  optional uint32 depth_levels = 1;
+  optional string interval = 2;
+  optional Duration aggregation_cadence = 3;
+  optional Duration snapshot_cadence = 4;
+  optional DepthExtent depth_extent = 5;
+}
+
+message FeedKey {
+  InstrumentIdentity instrument = 1;
+  EventFamily family = 2;
+  FeedParameters parameters = 3;
+}
+
+message FeedSequenceRange {
+  uint64 first = 1;
+  uint64 last = 2;
+}
+
+message FeedConflation {
+  FeedSequenceRange superseded_feed_sequences = 1;
+}
+
+message DepthLevel {
+  ExactDecimal price = 1;
+  ExactDecimal quantity = 2;
+}
+
+message TradePayload {
+  ExactDecimal price = 1;
+  ExactDecimal quantity = 2;
+  MarketSide side = 3;
+  optional string trade_id = 4;
+}
+
+message BboPayload {
+  ExactDecimal bid_price = 1;
+  ExactDecimal bid_quantity = 2;
+  ExactDecimal ask_price = 3;
+  ExactDecimal ask_quantity = 4;
+}
+
+message DepthDeltaPayload {
+  repeated DepthLevel bid_levels = 1;
+  repeated DepthLevel ask_levels = 2;
+}
+
+message DepthSnapshotPayload {
+  repeated DepthLevel bid_levels = 1;
+  repeated DepthLevel ask_levels = 2;
+}
+
+message MarkPricePayload {
+  ExactDecimal mark_price = 1;
+  optional ExactDecimal index_price = 2;
+  optional ExactDecimal funding_rate = 3;
+  optional Timestamp next_funding_time = 4;
+}
+
+message IndexPricePayload {
+  ExactDecimal index_price = 1;
+}
+
+message FundingRatePayload {
+  ExactDecimal rate = 1;
+  optional ExactDecimal predicted_rate = 2;
+  optional Timestamp funding_time = 3;
+}
+
+message OpenInterestPayload {
+  ExactDecimal open_interest = 1;
+  optional ExactDecimal open_interest_quote = 2;
+  // Open interest in USD, independent of the instrument's quote asset.
+  optional ExactDecimal open_interest_usd = 3;
+}
+
+message LiquidationPayload {
+  MarketSide side = 1;
+  ExactDecimal price = 2;
+  ExactDecimal quantity = 3;
+}
+
+message TakerVolumePayload {
+  ExactDecimal buy_volume = 1;
+  ExactDecimal sell_volume = 2;
+}
+
+message LongShortRatioPayload {
+  ExactDecimal ratio = 1;
+  ExactDecimal long_account_percentage = 2;
+  ExactDecimal short_account_percentage = 3;
+  // Absent when the venue states the value. DERIVED marks EXI's exact
+  // arithmetic: the ratio as long / short, or both shares from a stated ratio
+  // as r / (1 + r) and 1 / (1 + r).
+  optional ValueOrigin ratio_origin = 4;
+  optional ValueOrigin shares_origin = 5;
+}
+
+message TickerStatsPayload {
+  optional ExactDecimal last_price = 1;
+  optional ExactDecimal price_change_percentage = 2;
+  optional ExactDecimal high_24h = 3;
+  optional ExactDecimal low_24h = 4;
+  optional ExactDecimal volume_24h = 5;
+  optional ExactDecimal quote_volume_24h = 6;
+}
+
+message OiHistoryPayload {
+  string interval = 1;
+  ExactDecimal open_interest = 2;
+  optional ExactDecimal open_interest_quote = 3;
+  // Absent when no quote value is present or the venue states it. DERIVED marks open interest
+  // times the venue's mark price at the bucket time.
+  optional ValueOrigin open_interest_quote_origin = 4;
+  // Open interest in USD, independent of the instrument's quote asset.
+  optional ExactDecimal open_interest_usd = 5;
+}
+
+message TopTraderRatioPayload {
+  ExactDecimal ratio = 1;
+  ExactDecimal long_account_percentage = 2;
+  ExactDecimal short_account_percentage = 3;
+  // As on LongShortRatioPayload.
+  optional ValueOrigin ratio_origin = 4;
+  optional ValueOrigin shares_origin = 5;
+}
+
+message KlinePayload {
+  string interval = 1;
+  ExactDecimal open = 2;
+  ExactDecimal high = 3;
+  ExactDecimal low = 4;
+  ExactDecimal close = 5;
+  ExactDecimal volume = 6;
+  optional ExactDecimal quote_volume = 7;
+  optional uint32 trade_count = 8;
+  optional bool is_final = 9;
+  Timestamp open_time = 10;
+  // The venue's close time as a source time, or the next open minus one
+  // millisecond as a derived time when the venue states none.
+  Timestamp close_time = 11;
+}
+
+message NormalizedEventPayload {
+  oneof payload {
+    TradePayload trade = 1;
+    BboPayload bbo = 2;
+    DepthDeltaPayload depth_delta = 3;
+    DepthSnapshotPayload depth_snapshot = 4;
+    MarkPricePayload mark_price = 5;
+    IndexPricePayload index_price = 6;
+    FundingRatePayload funding_rate = 7;
+    OpenInterestPayload open_interest = 8;
+    LiquidationPayload liquidation = 9;
+    TakerVolumePayload taker_volume = 10;
+    LongShortRatioPayload long_short_ratio = 11;
+    TickerStatsPayload ticker_stats = 12;
+    OiHistoryPayload oi_history = 13;
+    TopTraderRatioPayload top_trader_ratio = 14;
+    KlinePayload kline = 15;
+  }
+}
+
+message NormalizedMarketEvent {
+  EventIdentity identity = 1;
+  FeedKey feed_key = 2;
+  optional FeedConflation conflation = 3;
+  SourceKind source_kind = 4;
+  optional SourceChannel source_channel = 5;
+  uint64 connection_epoch = 6;
+  optional uint64 source_sequence_first = 7;
+  optional uint64 source_sequence_last = 8;
+  optional uint64 source_sequence_previous = 9;
+  repeated Timestamp source_timestamps = 10;
+  Timestamp receive_timestamp = 11;
+  NormalizedEventPayload payload = 12;
+}

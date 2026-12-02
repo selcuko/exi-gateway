@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package exi.v1;
+
+// Semantic version carried by the EXI contract and build identity.
+message ContractVersion {
+  uint32 major = 1;
+  uint32 minor = 2;
+  uint32 patch = 3;
+}

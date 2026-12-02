@@ -1,0 +1,1170 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/market_data.proto";
+import "exi/v1/trading.proto";
+
+message CatalogScope {
+  ExiVenue venue = 1;
+  MarketType market_type = 2;
+}
+
+// Observes the catalog registry only; it creates no venue demand.
+message GetCatalogStateRequest {}
+
+// One scope's stored catalog observation, independent of every other scope.
+message CatalogScopeObservation {
+  CatalogScope scope = 1;
+  // True when EXI holds a contract-validated snapshot, including one with rejected rows.
+  bool validated = 2;
+  // The snapshot's venue-read time; absent until a snapshot has been validated.
+  optional Timestamp observed_at = 3;
+  // The last refresh failure, or the existing not-discovered reason when no read completed.
+  optional Problem problem = 4;
+}
+
+// Every scope in EXI's in-memory registry. This is no aggregate service readiness.
+message GetCatalogStateResponse {
+  repeated CatalogScopeObservation scopes = 1;
+}
+
+enum InstrumentStatus {
+  INSTRUMENT_STATUS_UNSPECIFIED = 0;
+  INSTRUMENT_STATUS_TRADING = 1;
+  INSTRUMENT_STATUS_PRE_TRADING = 2;
+  INSTRUMENT_STATUS_HALTED = 3;
+  INSTRUMENT_STATUS_DELISTED = 4;
+}
+
+message InstrumentTradingFilters {
+  ExactDecimal tick_size = 1;
+  // Absent when the venue states no quantity increment for this product.
+  optional ExactDecimal step_size = 2;
+  optional ExactDecimal min_price = 3;
+  optional ExactDecimal max_price = 4;
+  optional ExactDecimal min_quantity = 5;
+  optional ExactDecimal max_quantity = 6;
+  optional ExactDecimal min_notional = 7;
+  optional ExactDecimal market_min_quantity = 8;
+  optional ExactDecimal market_max_quantity = 9;
+  optional ExactDecimal market_step_size = 10;
+  optional ExactDecimal percent_price_multiplier_down = 11;
+  optional ExactDecimal percent_price_multiplier_up = 12;
+  repeated PriceTickStep price_tick_steps = 13;
+  // A venue-stated maximum market-order price difference from mark, as a
+  // fraction. Distinct from the resting limit-order percent-price filter.
+  optional ExactDecimal market_take_bound = 14;
+}
+
+enum InstrumentQuantityUnit {
+  INSTRUMENT_QUANTITY_UNIT_UNSPECIFIED = 0;
+  INSTRUMENT_QUANTITY_UNIT_BASE_ASSET = 1;
+  INSTRUMENT_QUANTITY_UNIT_CONTRACT = 2;
+}
+
+message InstrumentMetadataProvenance {
+  string source_endpoint = 1;
+  string native_symbol = 2;
+  optional string alternate_symbol = 3;
+  optional string websocket_symbol = 4;
+  InstrumentQuantityUnit quantity_unit = 5;
+  optional ExactDecimal contract_size = 6;
+  optional sint32 quantity_precision = 7;
+  optional string native_base_asset = 8;
+  optional string native_quote_asset = 9;
+  // A native alias target, not permission to relabel its public feed facts.
+  optional string public_data_alias_native_symbol = 10;
+  optional string settlement_asset = 11;
+  optional string instrument_type = 12;
+  // Native dated-contract expiry, when the catalog states it.
+  optional Timestamp expiry_time = 100;
+}
+
+message AdmittedDepthLevels {
+  EventFamily family = 1;
+  repeated uint32 levels_per_side = 2;
+  // In addition to any finite products, this family publishes all native levels.
+  bool native_full = 3;
+}
+
+// Ordinary spot commission assets, without discount-token payment. Each field
+// names the asset charged for that order side; fee rates remain separate.
+message SpotCommissionAssets {
+  string buy_asset = 1;
+  string sell_asset = 2;
+}
+
+// Linear: quantity is in the base asset (or contracts of a base amount) and
+// profit and loss is in the quote asset. Inverse: contracts are a quote amount
+// and profit and loss is in the base asset.
+enum FuturesContractKind {
+  FUTURES_CONTRACT_KIND_UNSPECIFIED = 0;
+  FUTURES_CONTRACT_KIND_LINEAR_PERPETUAL = 1;
+  FUTURES_CONTRACT_KIND_INVERSE_PERPETUAL = 2;
+  FUTURES_CONTRACT_KIND_LINEAR_DATED = 3;
+  FUTURES_CONTRACT_KIND_INVERSE_DATED = 4;
+}
+
+// What a futures contract is, in canonical terms. Venue spellings stay in
+// provenance.
+message FuturesContract {
+  FuturesContractKind kind = 1;
+  // The canonical asset the contract margins and settles in.
+  string settlement_asset = 2;
+}
+
+// Venue-published instrument metadata. A filter the venue does not publish is
+// absent.
+message InstrumentCatalogRecord {
+  InstrumentIdentity instrument = 1;
+  // Absent when the venue states no status EXI can map.
+  optional InstrumentStatus status = 2;
+  string base_asset = 3;
+  string quote_asset = 4;
+  InstrumentTradingFilters filters = 5;
+  repeated EventFamily supported_families = 6;
+  optional InstrumentMetadataProvenance provenance = 7;
+  repeated AdmittedDepthLevels admitted_depth_levels = 8;
+  optional InstrumentTradingRestrictions restrictions = 9;
+  // Absent for futures or when the venue documents no definite spot rule.
+  optional SpotCommissionAssets spot_commission_assets = 10;
+  // Required on every futures record and absent on spot: a futures row EXI
+  // cannot classify is rejected, never served without it.
+  optional FuturesContract futures_contract = 11;
+}
+
+// Native restrictions; absence is not an unrestricted assertion.
+message InstrumentTradingRestrictions {
+  optional bool cancel_only = 1;
+  optional bool limit_only = 2;
+  optional bool post_only = 3;
+  optional bool view_only = 4;
+  optional bool trading_disabled = 5;
+  optional bool is_disabled = 6;
+}
+
+enum CatalogScopeState {
+  CATALOG_SCOPE_STATE_UNSPECIFIED = 0;
+  CATALOG_SCOPE_STATE_READY = 1;
+  CATALOG_SCOPE_STATE_DEGRADED = 2;
+  CATALOG_SCOPE_STATE_UNREADY = 3;
+  CATALOG_SCOPE_STATE_DISCONNECTED = 4;
+}
+
+enum CatalogRejectionReason {
+  CATALOG_REJECTION_REASON_UNSPECIFIED = 0;
+  CATALOG_REJECTION_REASON_INVALID_IDENTITY = 1;
+  CATALOG_REJECTION_REASON_INVALID_SYMBOL = 2;
+  CATALOG_REJECTION_REASON_MISSING_METADATA = 3;
+  CATALOG_REJECTION_REASON_INVALID_DECIMAL = 4;
+  CATALOG_REJECTION_REASON_UNSUPPORTED_MARKET = 5;
+}
+
+message CatalogInstrumentRejection {
+  optional string venue_symbol = 1;
+  CatalogRejectionReason reason = 2;
+  Problem problem = 3;
+}
+
+// EXI keeps the last catalog it read for each scope in memory; nothing is kept
+// on disk across restarts.
+message CatalogSnapshot {
+  CatalogScope scope = 1;
+  // Judged from the rows in this answer only.
+  CatalogScopeState state = 2;
+  // When EXI read the venue catalog these rows come from.
+  Timestamp observed_at = 3;
+  repeated InstrumentCatalogRecord instruments = 4;
+  repeated CatalogInstrumentRejection rejections = 5;
+  // Set when EXI's last refresh of this scope failed. The rows above remain the
+  // copy read at `observed_at`.
+  optional Problem refresh_problem = 6;
+  // How many of the most recent candles of each interval the venue's history
+  // serves; an older open cannot be read. Absent when EXI declares no limit.
+  optional uint32 historical_kline_retention_candles = 7;
+}
+
+// Removed with readiness in contract 21.0.0, never reused: enum
+// `PublicCapabilityState` (values 0 to 6) and `PublicCapabilityCell`
+// (`scope = 1` to `observed_at = 6`).
+
+message ListCatalogRequest {
+  CatalogScope scope = 1;
+  optional string venue_symbol = 2;
+  // Also selects public COIN-M/delivery products; enables no execution or feed.
+  bool include_additional_futures_products = 100;
+}
+
+message ListCatalogResult {
+  oneof outcome {
+    CatalogSnapshot snapshot = 1;
+    Problem problem = 2;
+  }
+}
+
+// The last value any EXI stream carried for the instrument. EXI makes no venue
+// read for it and never expires it; the consumer judges its age.
+message FundingRateSnapshot {
+  FundingRatePayload value = 1;
+  // The venue's event time; absent when the venue states none.
+  optional Timestamp source_timestamp = 2;
+  // When EXI received the value from the venue.
+  Timestamp receive_timestamp = 3;
+  optional Duration settlement_interval = 4;
+}
+
+// No EXI stream has carried a value for the instrument since EXI started.
+message NotObserved {}
+
+message FundingRateQueryItem {
+  InstrumentIdentity instrument = 1;
+  oneof outcome {
+    FundingRateSnapshot snapshot = 2;
+    Problem problem = 3;
+    NotObserved not_observed = 4;
+  }
+}
+
+message FundingRateBatch {
+  repeated FundingRateQueryItem items = 1;
+}
+
+message GetFundingRatesRequest {
+  repeated InstrumentIdentity instruments = 1;
+}
+
+message GetFundingRatesResult {
+  oneof outcome {
+    FundingRateBatch batch = 1;
+    Problem problem = 2;
+  }
+}
+
+// The last value any EXI stream carried for the instrument, on the same terms
+// as `FundingRateSnapshot`.
+message OpenInterestSnapshot {
+  OpenInterestPayload value = 1;
+  // The venue's event time; absent when the venue states none.
+  optional Timestamp source_timestamp = 2;
+  // When EXI received the value from the venue.
+  Timestamp receive_timestamp = 3;
+}
+
+message OpenInterestQueryItem {
+  InstrumentIdentity instrument = 1;
+  oneof outcome {
+    OpenInterestSnapshot snapshot = 2;
+    Problem problem = 3;
+    NotObserved not_observed = 4;
+  }
+}
+
+message OpenInterestBatch {
+  repeated OpenInterestQueryItem items = 1;
+}
+
+message GetOpenInterestRequest {
+  repeated InstrumentIdentity instruments = 1;
+}
+
+message GetOpenInterestResult {
+  oneof outcome {
+    OpenInterestBatch batch = 1;
+    Problem problem = 2;
+  }
+}
+
+message SignedDuration {
+  sint64 duration_value = 1;
+  TimeUnit unit = 2;
+}
+
+enum ExchangeClockSafety {
+  EXCHANGE_CLOCK_SAFETY_UNSPECIFIED = 0;
+  EXCHANGE_CLOCK_SAFETY_SAFE = 1;
+  EXCHANGE_CLOCK_SAFETY_UNSAFE = 2;
+  // Value 3 is retired without reuse: EXI reports SAFE or UNSAFE from an
+  // observation and never an unclassified clock.
+  reserved 3;
+  reserved "EXCHANGE_CLOCK_SAFETY_UNKNOWN";
+}
+
+message GetExchangeTimeRequest {
+  CatalogScope scope = 1;
+}
+
+message ExchangeTimeSnapshot {
+  CatalogScope scope = 1;
+  Timestamp server_time = 2;
+  Timestamp receive_timestamp = 3;
+  SignedDuration clock_offset = 4;
+  Duration round_trip_time = 5;
+  Duration freshness = 6;
+  ExchangeClockSafety safety = 7;
+}
+
+message GetExchangeTimeResult {
+  oneof outcome {
+    ExchangeTimeSnapshot snapshot = 1;
+    Problem problem = 2;
+  }
+}
+
+enum RateLimitScopeKind {
+  RATE_LIMIT_SCOPE_KIND_UNSPECIFIED = 0;
+  RATE_LIMIT_SCOPE_KIND_VENUE = 1;
+  RATE_LIMIT_SCOPE_KIND_IP = 2;
+  RATE_LIMIT_SCOPE_KIND_UID = 3;
+  RATE_LIMIT_SCOPE_KIND_ACCOUNT = 4;
+}
+
+enum RateLimitOperationClass {
+  RATE_LIMIT_OPERATION_CLASS_UNSPECIFIED = 0;
+  RATE_LIMIT_OPERATION_CLASS_PRIVATE_SESSION = 1;
+  RATE_LIMIT_OPERATION_CLASS_CLOCK_MAINTENANCE = 2;
+  RATE_LIMIT_OPERATION_CLASS_RISK_REDUCTION = 3;
+  RATE_LIMIT_OPERATION_CLASS_RECONCILIATION = 4;
+  RATE_LIMIT_OPERATION_CLASS_ORDER_ENTRY = 5;
+  RATE_LIMIT_OPERATION_CLASS_ACCOUNT_QUERY = 6;
+  RATE_LIMIT_OPERATION_CLASS_PUBLIC_SUPPLEMENT = 7;
+  RATE_LIMIT_OPERATION_CLASS_HISTORICAL_KLINE = 8;
+  RATE_LIMIT_OPERATION_CLASS_TRANSFER = 9;
+}
+
+enum RateLimitWindowKind {
+  RATE_LIMIT_WINDOW_KIND_UNSPECIFIED = 0;
+  RATE_LIMIT_WINDOW_KIND_REQUEST_WEIGHT = 1;
+  RATE_LIMIT_WINDOW_KIND_ORDER_COUNT = 2;
+  RATE_LIMIT_WINDOW_KIND_RAW_REQUEST_COUNT = 3;
+  RATE_LIMIT_WINDOW_KIND_CONNECTION_COUNT = 4;
+}
+
+enum RateLimitAvailability {
+  RATE_LIMIT_AVAILABILITY_UNSPECIFIED = 0;
+  RATE_LIMIT_AVAILABILITY_AVAILABLE = 1;
+  RATE_LIMIT_AVAILABILITY_RESERVED_ONLY = 2;
+  RATE_LIMIT_AVAILABILITY_THROTTLED = 3;
+  RATE_LIMIT_AVAILABILITY_EXHAUSTED = 4;
+  // Value 5 is retired without reuse: availability comes from the venue's
+  // limits or headers, or from EXI's own count.
+  reserved 5;
+  reserved "RATE_LIMIT_AVAILABILITY_UNKNOWN";
+}
+
+// Whose count `used` is.
+enum RateCountSource {
+  RATE_COUNT_SOURCE_UNSPECIFIED = 0;
+  // The venue's own count, from its answer.
+  RATE_COUNT_SOURCE_VENUE = 1;
+  // EXI's count of the requests it sent.
+  RATE_COUNT_SOURCE_EXI = 2;
+}
+
+message RateLimitWindow {
+  RateLimitWindowKind kind = 1;
+  Duration window = 2;
+  // Absent when the selected API states no native quota. EXI's local dispatch
+  // budget is not a venue-published limit.
+  optional uint64 limit = 3;
+  uint64 used = 4;
+  uint64 reserved = 5;
+  optional Timestamp resets_at = 6;
+  optional Duration retry_after = 7;
+  RateCountSource used_source = 8;
+}
+
+message RateLimitState {
+  CatalogScope scope = 1;
+  RateLimitScopeKind scope_kind = 2;
+  optional AccountIdentity account = 3;
+  RateLimitOperationClass operation_class = 4;
+  repeated RateLimitWindow windows = 5;
+  RateLimitAvailability availability = 6;
+  Timestamp observed_at = 7;
+}
+
+message GetRateLimitStateRequest {
+  CatalogScope scope = 1;
+  optional RateLimitOperationClass operation_class = 2;
+}
+
+message RateLimitStateBatch {
+  repeated RateLimitState states = 1;
+}
+
+message GetRateLimitStateResult {
+  oneof outcome {
+    RateLimitStateBatch batch = 1;
+    Problem problem = 2;
+  }
+}
+
+// Reads one futures instrument's current risk tiers where the venue publishes
+// them without an account.
+message GetRiskTiersRequest {
+  InstrumentIdentity instrument = 1;
+  DemandClass demand_class = 2;
+}
+
+message GetRiskTiersResult {
+  oneof outcome {
+    RiskTierTable table = 1;
+    Problem problem = 2;
+  }
+}
+
+enum HistoricalKlineBound {
+  HISTORICAL_KLINE_BOUND_UNSPECIFIED = 0;
+  HISTORICAL_KLINE_BOUND_MAX_PAGE_SIZE = 1000;
+}
+
+// `Problem.error_id` values of a historical-Kline answer that a consumer may act
+// on. These enum values are schema constants and are never carried as payload
+// data.
+enum HistoricalKlineProblemId {
+  HISTORICAL_KLINE_PROBLEM_ID_UNSPECIFIED = 0;
+  // The window opens before the oldest candle the venue still serves. The
+  // problem is terminal: no retry can read that window.
+  HISTORICAL_KLINE_PROBLEM_ID_OUTSIDE_VENUE_RETENTION = 7651;
+}
+
+message HistoricalKlineContinuation {
+  Timestamp next_open_time = 1;
+  bytes query_fingerprint_sha256 = 2;
+}
+
+message HistoricalKlineRequest {
+  InstrumentIdentity instrument = 1;
+  string interval = 2;
+  Timestamp start_time = 3;
+  Timestamp end_time_exclusive = 4;
+  uint32 page_size = 5;
+  optional HistoricalKlineContinuation continuation = 6;
+  // Trading work, such as a model warm-up, is served before ordinary backfill.
+  DemandClass demand_class = 7;
+}
+
+message HistoricalKline {
+  Timestamp open_time = 1;
+  // The venue's close time as a source time, or a derived time; see KlinePayload.
+  Timestamp close_time = 2;
+  KlinePayload value = 3;
+}
+
+// Closed candles as the venue last answered them. EXI keeps the candles it read
+// in memory and may answer from them; a later venue page replaces them.
+message HistoricalKlinePage {
+  InstrumentIdentity instrument = 1;
+  repeated HistoricalKline klines = 2;
+  optional HistoricalKlineContinuation continuation = 3;
+  // When EXI read these candles from the venue: the earliest read among them
+  // when the page comes from memory, or the read that found none. Absent when
+  // EXI read no candle page for this answer.
+  optional Timestamp observed_at = 4;
+}
+
+message HistoricalKlineResult {
+  oneof outcome {
+    HistoricalKlinePage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One closed mark-price candle as the venue states it. A mark candle carries
+// prices only: no volume, quote volume or trade count.
+message HistoricalMarkPriceKline {
+  Timestamp open_time = 1;
+  // The venue's close time as a source time, or the next open minus one
+  // millisecond as a derived time when the venue states none.
+  Timestamp close_time = 2;
+  ExactDecimal open = 3;
+  ExactDecimal high = 4;
+  ExactDecimal low = 5;
+  ExactDecimal close = 6;
+}
+
+message HistoricalMarkPriceKlineRequest {
+  InstrumentIdentity instrument = 1;
+  string interval = 2;
+  Timestamp start_time = 3;
+  Timestamp end_time_exclusive = 4;
+  uint32 page_size = 5;
+  optional HistoricalKlineContinuation continuation = 6;
+  DemandClass demand_class = 7;
+}
+
+// Closed mark-price candles from one venue read. EXI keeps none of them.
+message HistoricalMarkPriceKlinePage {
+  InstrumentIdentity instrument = 1;
+  repeated HistoricalMarkPriceKline klines = 2;
+  optional HistoricalKlineContinuation continuation = 3;
+  // When EXI received the venue's answer. Absent when the window holds no
+  // closed candle and EXI read nothing.
+  optional Timestamp observed_at = 4;
+}
+
+message HistoricalMarkPriceKlineResult {
+  oneof outcome {
+    HistoricalMarkPriceKlinePage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One settled funding rate as the venue states it.
+message HistoricalFundingRate {
+  // The venue's settlement time.
+  Timestamp funding_time = 1;
+  ExactDecimal rate = 2;
+  // Only when this settlement row states its mark price.
+  optional ExactDecimal mark_price = 3;
+  // Only when the venue states these on the historical row.
+  optional string rate_type = 4;
+  optional uint64 interval_ms = 5;
+}
+
+// The part of the requested window a page did not read. A venue that answers
+// newest first narrows the end; one that answers oldest first advances the
+// start.
+message HistoricalFundingRateIdentity {
+  Timestamp funding_time = 1;
+  optional string rate_type = 2;
+}
+
+message HistoricalFundingRateContinuation {
+  Timestamp start_time = 1;
+  Timestamp end_time_exclusive = 2;
+  bytes query_fingerprint_sha256 = 3;
+  // Rows already delivered at the inclusive boundary. The next read retains
+  // that instant and excludes these identities, preserving same-time types.
+  repeated HistoricalFundingRateIdentity boundary_rows = 4;
+}
+
+message HistoricalFundingRateRequest {
+  InstrumentIdentity instrument = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalFundingRateContinuation continuation = 5;
+  DemandClass demand_class = 6;
+}
+
+// Settled funding rates from one venue read, oldest first. A page without a
+// continuation read the rest of the window; it does not claim the venue
+// settled at any instant it does not list.
+message HistoricalFundingRatePage {
+  InstrumentIdentity instrument = 1;
+  repeated HistoricalFundingRate rates = 2;
+  optional HistoricalFundingRateContinuation continuation = 3;
+  Timestamp observed_at = 4;
+}
+
+message HistoricalFundingRateResult {
+  oneof outcome {
+    HistoricalFundingRatePage page = 1;
+    Problem problem = 2;
+  }
+}
+
+enum HistoricalTradeKind {
+  HISTORICAL_TRADE_KIND_UNSPECIFIED = 0;
+  HISTORICAL_TRADE_KIND_INDIVIDUAL = 1;
+  HISTORICAL_TRADE_KIND_BLOCK = 2;
+  HISTORICAL_TRADE_KIND_AGGREGATE = 3;
+}
+
+enum HistoricalValueUnit {
+  HISTORICAL_VALUE_UNIT_UNSPECIFIED = 0;
+  HISTORICAL_VALUE_UNIT_BASE_ASSET = 1;
+  HISTORICAL_VALUE_UNIT_QUOTE_ASSET = 2;
+  HISTORICAL_VALUE_UNIT_CONTRACTS = 3;
+  HISTORICAL_VALUE_UNIT_RATIO = 4;
+  HISTORICAL_VALUE_UNIT_FRACTION = 5;
+  HISTORICAL_VALUE_UNIT_PERCENT = 6;
+}
+
+enum HistoricalRatioKind {
+  HISTORICAL_RATIO_KIND_UNSPECIFIED = 0;
+  HISTORICAL_RATIO_KIND_ACCOUNTS = 1;
+  HISTORICAL_RATIO_KIND_POSITIONS = 2;
+  HISTORICAL_RATIO_KIND_MARGIN_LOANS = 3;
+}
+
+enum HistoricalLiquidationKind {
+  HISTORICAL_LIQUIDATION_KIND_UNSPECIFIED = 0;
+  HISTORICAL_LIQUIDATION_KIND_ORDER = 1;
+}
+
+enum HistoricalRateKind {
+  HISTORICAL_RATE_KIND_UNSPECIFIED = 0;
+  HISTORICAL_RATE_KIND_PREMIUM_INDEX = 1;
+}
+
+enum ContractPeriod {
+  CONTRACT_PERIOD_UNSPECIFIED = 0;
+  CONTRACT_PERIOD_PERPETUAL = 1;
+  CONTRACT_PERIOD_CURRENT_QUARTER = 2;
+  CONTRACT_PERIOD_NEXT_QUARTER = 3;
+  CONTRACT_PERIOD_ALL = 4;
+}
+
+enum HistoricalPageProblemId {
+  HISTORICAL_PAGE_PROBLEM_ID_UNSPECIFIED = 0;
+  HISTORICAL_PAGE_PROBLEM_ID_OUTSIDE_VENUE_RETENTION = 7901;
+  HISTORICAL_PAGE_PROBLEM_ID_NO_CURSOR_PROGRESS = 7902;
+  HISTORICAL_PAGE_PROBLEM_ID_ACQUISITION_BOUND_EXCEEDED = 7903;
+  HISTORICAL_PAGE_PROBLEM_ID_SOURCE_MAPPING_UNAVAILABLE = 7904;
+}
+
+message IndexIdentity {
+  ExiVenue venue = 1;
+  MarketType market_type = 2;
+  string native_index_symbol = 3;
+  string quote_asset = 4;
+}
+
+message CurrencyStatisticsIdentity {
+  ExiVenue venue = 1;
+  MarketType market_type = 2;
+  string currency = 3;
+}
+
+message ContractGroupIdentity {
+  ExiVenue venue = 1;
+  MarketType market_type = 2;
+  string native_pair = 3;
+  ContractPeriod contract_period = 4;
+  string settlement_asset = 5;
+}
+
+message HistoricalStatisticsScope {
+  oneof scope {
+    InstrumentIdentity instrument = 1;
+    CurrencyStatisticsIdentity currency = 2;
+    ContractGroupIdentity contract_group = 3;
+  }
+}
+
+// At least one native ID, source time or sequence, within the page kind/scope.
+message HistoricalRecordIdentity {
+  string native_id = 1;
+  optional Timestamp source_time = 2;
+  optional string native_sequence = 3;
+}
+
+// Remaining half-open window and delivered identities at an inclusive boundary.
+// Fingerprint binds the complete original query; absence means query exhausted,
+// never complete market history.
+message HistoricalPageContinuation {
+  Timestamp start_time = 1;
+  Timestamp end_time_exclusive = 2;
+  bytes query_fingerprint_sha256 = 3;
+  bytes native_cursor = 4;
+  repeated HistoricalRecordIdentity boundary_rows = 5;
+}
+
+// Asset is required for asset-valued units; native contracts remain contracts.
+message HistoricalQuantity {
+  ExactDecimal value = 1;
+  HistoricalValueUnit unit = 2;
+  optional string asset = 3;
+}
+
+message HistoricalTrade {
+  HistoricalRecordIdentity identity = 1;
+  HistoricalTradeKind kind = 2;
+  ExactDecimal price = 3;
+  HistoricalQuantity quantity = 4;
+  optional OrderSide taker_side = 5;
+  optional string first_trade_id = 6;
+  optional string last_trade_id = 7;
+  optional HistoricalQuantity quote_quantity = 8;
+  Timestamp receive_time = 9;
+}
+
+message HistoricalBbo {
+  HistoricalRecordIdentity identity = 1;
+  ExactDecimal bid_price = 2;
+  ExactDecimal ask_price = 3;
+  optional HistoricalQuantity bid_quantity = 4;
+  optional HistoricalQuantity ask_quantity = 5;
+}
+
+message HistoricalMarkPrice {
+  HistoricalRecordIdentity identity = 1;
+  ExactDecimal price = 2;
+}
+
+message HistoricalIndexPrice {
+  HistoricalRecordIdentity identity = 1;
+  ExactDecimal price = 2;
+  optional Duration source_granularity = 3;
+}
+
+message HistoricalPriceCandle {
+  Timestamp open_time = 1;
+  Timestamp close_time = 2;
+  ExactDecimal open = 3;
+  ExactDecimal high = 4;
+  ExactDecimal low = 5;
+  ExactDecimal close = 6;
+}
+
+message HistoricalOpenInterest {
+  HistoricalRecordIdentity identity = 1;
+  string interval = 2;
+  HistoricalQuantity open_interest = 3;
+  repeated HistoricalQuantity additional_values = 4;
+}
+
+message HistoricalRatio {
+  HistoricalRecordIdentity identity = 1;
+  string interval = 2;
+  HistoricalRatioKind kind = 3;
+  ExactDecimal ratio = 4;
+  optional ExactDecimal long_proportion = 5;
+  optional ExactDecimal short_proportion = 6;
+  string native_population = 7;
+  optional HistoricalValueUnit proportion_unit = 8;
+}
+
+message TakerBuySellVolumes {
+  HistoricalQuantity buy_volume = 1;
+  HistoricalQuantity sell_volume = 2;
+}
+
+message TakerLongShortVolumes {
+  HistoricalQuantity long_volume = 1;
+  HistoricalQuantity short_volume = 2;
+}
+
+message HistoricalTakerVolume {
+  HistoricalRecordIdentity identity = 1;
+  string interval = 2;
+  oneof volumes {
+    TakerBuySellVolumes buy_sell = 3;
+    TakerLongShortVolumes long_short = 4;
+  }
+}
+
+message HistoricalLiquidationOrder {
+  HistoricalRecordIdentity identity = 1;
+  HistoricalLiquidationKind kind = 2;
+  OrderSide side = 3;
+  ExactDecimal price = 4;
+  HistoricalQuantity order_quantity = 5;
+  optional HistoricalQuantity executed_quantity = 6;
+  optional string native_status = 7;
+}
+
+message HistoricalContinuousKline {
+  HistoricalPriceCandle prices = 1;
+  HistoricalQuantity volume = 2;
+  optional HistoricalQuantity quote_or_base_volume = 3;
+  optional uint64 trade_count = 4;
+}
+
+message HistoricalRateCandle {
+  Timestamp open_time = 1;
+  Timestamp close_time = 2;
+  ExactDecimal open = 3;
+  ExactDecimal high = 4;
+  ExactDecimal low = 5;
+  ExactDecimal close = 6;
+  HistoricalRateKind kind = 7;
+}
+
+message HistoricalDepthLevel {
+  ExactDecimal price = 1;
+  HistoricalQuantity quantity = 2;
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalTradeRequest {
+  InstrumentIdentity instrument = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+  HistoricalTradeKind kind = 9;
+  optional string native_start_id = 10;
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalTradePage {
+  InstrumentIdentity instrument = 1;
+  repeated HistoricalTrade records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalTradeResult {
+  oneof outcome {
+    HistoricalTradePage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalBboRequest {
+  InstrumentIdentity instrument = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalBboPage {
+  InstrumentIdentity instrument = 1;
+  repeated HistoricalBbo records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalBboResult {
+  oneof outcome {
+    HistoricalBboPage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalMarkPriceRequest {
+  InstrumentIdentity instrument = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalMarkPricePage {
+  InstrumentIdentity instrument = 1;
+  repeated HistoricalMarkPrice records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalMarkPriceResult {
+  oneof outcome {
+    HistoricalMarkPricePage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalIndexPriceRequest {
+  IndexIdentity index = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalIndexPricePage {
+  IndexIdentity index = 1;
+  repeated HistoricalIndexPrice records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalIndexPriceResult {
+  oneof outcome {
+    HistoricalIndexPricePage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalIndexPriceKlineRequest {
+  IndexIdentity index = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+  string interval = 8;
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalIndexPriceKlinePage {
+  IndexIdentity index = 1;
+  repeated HistoricalPriceCandle records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalIndexPriceKlineResult {
+  oneof outcome {
+    HistoricalIndexPriceKlinePage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalOpenInterestRequest {
+  HistoricalStatisticsScope scope = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+  string interval = 8;
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalOpenInterestPage {
+  HistoricalStatisticsScope scope = 1;
+  repeated HistoricalOpenInterest records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalOpenInterestResult {
+  oneof outcome {
+    HistoricalOpenInterestPage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalLongShortRatioRequest {
+  HistoricalStatisticsScope scope = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+  string interval = 8;
+  HistoricalRatioKind kind = 9;
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalLongShortRatioPage {
+  HistoricalStatisticsScope scope = 1;
+  repeated HistoricalRatio records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalLongShortRatioResult {
+  oneof outcome {
+    HistoricalLongShortRatioPage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalTopTraderRatioRequest {
+  HistoricalStatisticsScope scope = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+  string interval = 8;
+  HistoricalRatioKind kind = 9;
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalTopTraderRatioPage {
+  HistoricalStatisticsScope scope = 1;
+  repeated HistoricalRatio records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalTopTraderRatioResult {
+  oneof outcome {
+    HistoricalTopTraderRatioPage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalTakerVolumeRequest {
+  HistoricalStatisticsScope scope = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+  string interval = 8;
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalTakerVolumePage {
+  HistoricalStatisticsScope scope = 1;
+  repeated HistoricalTakerVolume records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalTakerVolumeResult {
+  oneof outcome {
+    HistoricalTakerVolumePage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalLiquidationRequest {
+  InstrumentIdentity instrument = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+  HistoricalLiquidationKind kind = 9;
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalLiquidationPage {
+  InstrumentIdentity instrument = 1;
+  repeated HistoricalLiquidationOrder records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalLiquidationResult {
+  oneof outcome {
+    HistoricalLiquidationPage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalContinuousKlineRequest {
+  ContractGroupIdentity contract_group = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+  string interval = 8;
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalContinuousKlinePage {
+  ContractGroupIdentity contract_group = 1;
+  repeated HistoricalContinuousKline records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalContinuousKlineResult {
+  oneof outcome {
+    HistoricalContinuousKlinePage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// One bounded half-open query; account selects a configured key only where required.
+message HistoricalRateKlineRequest {
+  InstrumentIdentity instrument = 1;
+  Timestamp start_time = 2;
+  Timestamp end_time_exclusive = 3;
+  uint32 page_size = 4;
+  optional HistoricalPageContinuation continuation = 5;
+  DemandClass demand_class = 6;
+  optional AccountIdentity credential_account = 7;
+  string interval = 8;
+  HistoricalRateKind kind = 9;
+}
+
+// Records ordered by source time then native identity; refusals remain visible.
+message HistoricalRateKlinePage {
+  InstrumentIdentity instrument = 1;
+  repeated HistoricalRateCandle records = 2;
+  optional HistoricalPageContinuation continuation = 3;
+  Timestamp observed_at = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message HistoricalRateKlineResult {
+  oneof outcome {
+    HistoricalRateKlinePage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// Count 1–1,000; no historical window or continuation.
+message RecentDepthCommitRequest {
+  InstrumentIdentity instrument = 1;
+  uint32 count = 2;
+  DemandClass demand_class = 3;
+}
+
+// Complete native versioned change frame, never a full book; source time may be absent.
+message RecentDepthCommit {
+  string native_version = 1;
+  repeated HistoricalDepthLevel bids = 2;
+  repeated HistoricalDepthLevel asks = 3;
+  optional Timestamp source_time = 4;
+  Timestamp receive_time = 5;
+}
+
+message RecentDepthCommitPage {
+  InstrumentIdentity instrument = 1;
+  repeated RecentDepthCommit commits = 2;
+  Timestamp observed_at = 3;
+}
+
+message RecentDepthCommitResult {
+  oneof outcome {
+    RecentDepthCommitPage page = 1;
+    Problem problem = 2;
+  }
+}
+
+// Only the native one-hour chart; no all range or historical cursor.
+message RecentIndexPriceRequest {
+  IndexIdentity index = 1;
+  DemandClass demand_class = 2;
+}
+
+message RecentIndexPricePage {
+  IndexIdentity index = 1;
+  repeated HistoricalIndexPrice records = 2;
+  Duration native_range = 3;
+  Timestamp observed_at = 4;
+}
+
+message RecentIndexPriceResult {
+  oneof outcome {
+    RecentIndexPricePage page = 1;
+    Problem problem = 2;
+  }
+}

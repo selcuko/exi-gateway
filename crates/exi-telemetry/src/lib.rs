@@ -1,0 +1,174 @@
+//! EXI's request tracing and its optional CPU profiling.
+//!
+//! [`provider`] starts the OTLP trace exporter and, given a Pyroscope receiver,
+//! a CPU profiler. [`layer`] exports the spans whose target the process
+//! accepts, under the instrumentation scope it names. [`server_span`] opens a
+//! request span under an incoming W3C trace context, and [`PostgresTraceExt`]
+//! traces a Postgres driver call inside a traced operation.
+
+mod cpu_backend;
+
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use opentelemetry::global;
+use opentelemetry::trace::{TraceContextExt, TracerProvider};
+use opentelemetry_sdk::propagation::TraceContextPropagator;
+use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider};
+use opentelemetry_sdk::Resource;
+use pyroscope::pyroscope::{PyroscopeAgent, PyroscopeAgentRunning};
+use pyroscope::session::Session;
+use tracing::{field, Instrument, Span, Subscriber};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::Layer;
+
+const PROFILE_SAMPLE_RATE_HZ: u32 = 100;
+
+pub struct Telemetry {
+    traces: SdkTracerProvider,
+    profiles: Option<CpuProfiler>,
+}
+
+pub struct CpuProfiler {
+    agent: PyroscopeAgent<PyroscopeAgentRunning>,
+}
+
+impl CpuProfiler {
+    /// Send the samples taken since the agent's last 10-second upload, as the
+    /// agent's own stop does, and leave its threads to the process exit. The
+    /// agent's shutdown would join a timer thread that wakes only at the next
+    /// 10-second wall-clock mark. The send is a loopback POST bounded by the
+    /// SDK's 10-second request timeout.
+    pub fn shutdown(mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let reports = self.agent.backend.report()?;
+        Session::new(now / 10 * 10 + 10, self.agent.config.clone(), reports)?.send()?;
+        Ok(())
+    }
+}
+
+impl Telemetry {
+    pub fn shutdown(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(profiles) = self.profiles {
+            profiles.shutdown()?;
+        }
+        self.traces.shutdown()?;
+        Ok(())
+    }
+}
+
+/// Start sampling this process's CPU and sending the profiles to the Pyroscope
+/// receiver at `url`.
+pub fn profiler(
+    service: &'static str,
+    url: &str,
+) -> Result<CpuProfiler, Box<dyn std::error::Error + Send + Sync>> {
+    let agent = PyroscopeAgent::builder(url, service)
+        .backend(cpu_backend::backend(PROFILE_SAMPLE_RATE_HZ))
+        .build()?
+        .start()?;
+    Ok(CpuProfiler { agent })
+}
+
+/// Trace this process, and profile it when `profiler_url` names a Pyroscope
+/// receiver. Without one the process sends no profiles.
+pub fn provider(
+    service: &'static str,
+    profiler_url: Option<&str>,
+) -> Result<Telemetry, Box<dyn std::error::Error + Send + Sync>> {
+    global::set_text_map_propagator(TraceContextPropagator::new());
+    let exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_http()
+        .build()?;
+    let traces = SdkTracerProvider::builder()
+        .with_resource(Resource::builder().with_service_name(service).build())
+        .with_sampler(Sampler::AlwaysOn)
+        .with_batch_exporter(exporter)
+        .build();
+    let profiles = profiler_url.map(|url| profiler(service, url)).transpose()?;
+    Ok(Telemetry { traces, profiles })
+}
+
+/// Export the spans whose target `exported_target` accepts, under the
+/// instrumentation scope `scope`.
+pub fn layer<S>(
+    telemetry: &Telemetry,
+    scope: &'static str,
+    exported_target: fn(&str) -> bool,
+) -> impl Layer<S> + Send + Sync + 'static
+where
+    S: Subscriber + for<'a> LookupSpan<'a> + Send + Sync + 'static,
+{
+    tracing_opentelemetry::layer()
+        .with_tracer(telemetry.traces.tracer(scope))
+        .with_filter(filter_fn(move |metadata| {
+            metadata.is_span() && exported_target(metadata.target())
+        }))
+}
+
+/// Whether a span target is EXI's: the `exi` binary's or an `exi_*` crate's.
+pub fn exi_target(target: &str) -> bool {
+    target == "exi" || target.starts_with("exi::") || target.starts_with("exi_")
+}
+
+pub fn server_span<'a>(
+    method: &str,
+    path: &str,
+    headers: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Span {
+    let carrier: HashMap<_, _> = headers
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    let parent = global::get_text_map_propagator(|propagator| propagator.extract(&carrier));
+    let span = tracing::info_span!("request", otel.name = %format!("{method} {path}"), otel.kind = "server", http.request.method = method, url.path = path, trace_id = field::Empty, http.response.status_code = field::Empty, otel.status_code = field::Empty);
+    span.set_parent(parent);
+    record_trace_id(&span);
+    span
+}
+
+pub fn record_trace_id(span: &Span) {
+    let context = span.context();
+    span.record(
+        "trace_id",
+        context.span().span_context().trace_id().to_string(),
+    );
+}
+
+/// Trace a Postgres driver's future without recording its bind values, inside
+/// a traced operation only: a background loop's statements would each start a
+/// trace of one span.
+pub trait PostgresTraceExt<T, E>:
+    std::future::Future<Output = Result<T, E>> + Send + Sized
+{
+    fn trace_postgres(
+        self,
+        operation: &'static str,
+    ) -> impl std::future::Future<Output = Result<T, E>> + Send {
+        async move {
+            let traced = Span::current().context().span().span_context().is_valid();
+            if !traced {
+                return self.await;
+            }
+            let span = tracing::info_span!(
+                "postgres",
+                otel.name = %format!("postgres.{operation}"),
+                otel.kind = "client",
+                db.system.name = "postgresql",
+                db.operation.name = operation,
+                trace_id = field::Empty,
+                otel.status_code = field::Empty,
+            );
+            record_trace_id(&span);
+            let result = self.instrument(span.clone()).await;
+            if result.is_err() {
+                span.record("otel.status_code", "ERROR");
+            }
+            result
+        }
+    }
+}
+
+impl<F, T, E> PostgresTraceExt<T, E> for F where F: std::future::Future<Output = Result<T, E>> + Send
+{}

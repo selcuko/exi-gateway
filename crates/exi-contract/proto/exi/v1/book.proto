@@ -1,0 +1,87 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/market_data.proto";
+
+enum BookState {
+  BOOK_STATE_UNSPECIFIED = 0;
+  BOOK_STATE_STARTING = 1;
+  BOOK_STATE_CURRENT = 2;
+  BOOK_STATE_STALE = 3;
+}
+
+// Every native level EXI holds; this does not claim the venue published every
+// resting level. BookCoverage states the proved region on each side.
+message FullBookDepth {}
+
+// The RPC lifetime owns this view's interest. Existing BBO and raw-depth
+// subscriptions do not create book-service interest.
+// Current updates coalesce while rate limited. A subscriber that cannot drain
+// continuity-loss transitions is terminated with RESOURCE_EXHAUSTED; EXI does
+// not silently discard a stale transition or retain an unbounded event queue.
+message BookSubscriptionRequest {
+  InstrumentIdentity instrument = 1;
+  oneof depth {
+    uint32 levels_per_side = 2;
+    FullBookDepth full_depth = 3;
+  }
+  // Positive minimum time between current pushes, including recovery.
+  // A transition into stale state is sent immediately and bypasses this cap.
+  Duration minimum_publish_interval = 4;
+  // Trading while any trading view remains; an informational name grants none.
+  DemandClass demand_class = 5;
+}
+
+// Coverage comes from the selected native source and its seed/update protocol.
+// A complete side has no price boundary. Otherwise the boundary is inclusive:
+// bids at or above bid_floor, and asks at or below ask_ceiling, are covered.
+// Known levels beyond a boundary do not establish complete depth there.
+message BookCoverage {
+  bool bids_complete = 1;
+  bool asks_complete = 2;
+  optional ExactDecimal bid_floor = 3;
+  optional ExactDecimal ask_ceiling = 4;
+}
+
+// A complete snapshot of this subscriber's native-level view, best first.
+// CURRENT means source continuity is proved; coverage is a separate claim.
+message BookSnapshot {
+  InstrumentIdentity instrument = 1;
+  // Only CURRENT or STALE is valid on a snapshot with a proved source point.
+  BookState state = 2;
+  repeated DepthLevel bid_levels = 3;
+  repeated DepthLevel ask_levels = 4;
+  // Only times the venue supplied, with their native timestamp kinds.
+  repeated Timestamp venue_timestamps = 5;
+  // Absent when the native protocol supplies no sequence; never synthesized.
+  optional uint64 venue_sequence = 6;
+  // EXI's receive time for the last applied source event, including on STALE.
+  Timestamp source_received_at = 7;
+  BookCoverage coverage = 8;
+  // Required for STALE and absent for CURRENT.
+  optional Problem problem = 9;
+  // EXI's observation time for this current/stale state.
+  Timestamp observed_at = 10;
+  // Recovery attempts after loss of a proved book since this book was first
+  // held; initial bootstrap is not a resync, and repeated symptoms during one
+  // recovery add no count.
+  uint64 resync_count = 11;
+}
+
+// No proved snapshot exists yet, or the native source reports no available
+// book. This is distinct from a venue-proved empty side in a snapshot.
+message BookUnavailable {
+  InstrumentIdentity instrument = 1;
+  Problem problem = 2;
+  Timestamp observed_at = 3;
+}
+
+message BookStreamItem {
+  oneof item {
+    BookSnapshot snapshot = 1;
+    BookUnavailable unavailable = 2;
+  }
+}
+

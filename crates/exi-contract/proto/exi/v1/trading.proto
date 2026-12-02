@@ -1,0 +1,1542 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+
+enum WalletKind {
+  WALLET_KIND_UNSPECIFIED = 0;
+  WALLET_KIND_SPOT = 1;
+  WALLET_KIND_FUTURES = 2;
+  WALLET_KIND_CROSS_MARGIN = 3;
+  // Value 4 (PORTFOLIO_MARGIN) is retired without reuse in contract 21.0.0:
+  // no venue serves a portfolio-margin wallet.
+  reserved 4;
+  reserved "WALLET_KIND_PORTFOLIO_MARGIN";
+  WALLET_KIND_UNIFIED = 5;
+  WALLET_KIND_FUNDING = 6;
+}
+
+message ExecutionAccountScope {
+  AccountIdentity account = 1;
+  WalletKind wallet = 2;
+}
+
+// Retired without reuse: ExecutionAccountDomain and its account field 1.
+
+enum ExecutionOperation {
+  EXECUTION_OPERATION_UNSPECIFIED = 0;
+  EXECUTION_OPERATION_PLACE_ORDER = 1;
+  EXECUTION_OPERATION_CANCEL_ORDER = 2;
+  EXECUTION_OPERATION_CANCEL_ALL_ORDERS = 3;
+  EXECUTION_OPERATION_QUERY_ORDER = 4;
+  EXECUTION_OPERATION_LIST_OPEN_ORDERS = 5;
+  EXECUTION_OPERATION_ACCOUNT_SNAPSHOT = 6;
+  EXECUTION_OPERATION_BALANCES = 7;
+  EXECUTION_OPERATION_POSITIONS = 8;
+  EXECUTION_OPERATION_FILLS = 9;
+  EXECUTION_OPERATION_TRANSFER = 10;
+  EXECUTION_OPERATION_TRANSFER_QUERY = 11;
+  EXECUTION_OPERATION_LOAN_MUTATION = 12;
+  EXECUTION_OPERATION_BORROW_CAPACITY = 13;
+  EXECUTION_OPERATION_BORROW_INTEREST = 14;
+  EXECUTION_OPERATION_FUNDING_INCOME = 15;
+  EXECUTION_OPERATION_CANCEL_REPLACE_ORDER = 16;
+  EXECUTION_OPERATION_FEE_RATES = 17;
+  EXECUTION_OPERATION_EXTERNAL_TRANSFER_HISTORY = 18;
+  // Retired without reuse: the execution-evidence read and its message family
+  // are deleted, and a deleted wire identity never changes meaning.
+  reserved 20;
+
+  EXECUTION_OPERATION_EXECUTION_CONSTRAINTS = 21;
+  EXECUTION_OPERATION_EDIT_ORDER = 22;
+  EXECUTION_OPERATION_DERIVATIVES_CONFIGURATION = 23;
+  EXECUTION_OPERATION_SET_LEVERAGE = 24;
+  EXECUTION_OPERATION_SET_MARGIN_MODEL = 25;
+  EXECUTION_OPERATION_LEVERAGE_BRACKETS = 26;
+  EXECUTION_OPERATION_PLACE_BATCH_ORDERS = 100;
+  EXECUTION_OPERATION_CANCEL_BATCH_ORDERS = 101;
+  EXECUTION_OPERATION_EDIT_BATCH_ORDERS = 102;
+  EXECUTION_OPERATION_PLACE_CONDITIONAL_ORDER = 103;
+  EXECUTION_OPERATION_EDIT_CONDITIONAL_ORDER = 104;
+  EXECUTION_OPERATION_CANCEL_CONDITIONAL_ORDER = 105;
+  EXECUTION_OPERATION_CONDITIONAL_ORDERS = 106;
+  EXECUTION_OPERATION_ORDER_HISTORY = 107;
+  EXECUTION_OPERATION_POSITION_HISTORY = 108;
+  EXECUTION_OPERATION_ACCOUNT_LEDGER = 109;
+  EXECUTION_OPERATION_TRANSFER_HISTORY = 110;
+  EXECUTION_OPERATION_TRANSFER_LIMITS = 111;
+  EXECUTION_OPERATION_API_KEY_INFORMATION = 112;
+  EXECUTION_OPERATION_SUB_ACCOUNTS = 113;
+
+}
+
+// Removed with readiness in contract 21.0.0, never reused:
+// `MarketExecutionSupport` (`market_type = 1`, `operations = 2`).
+
+// Removed with the retained execution session in contract 20.0.0, never
+// reused: `OpenExecutionSessionRequest` (`account_domain = 1`,
+// `requested_execution = 4`, `reserved 2, 3`) and `ExecutionSessionBinding`
+// (`session_id = 1`, `account_domain = 2`, `credential_generation_epoch = 5`,
+// `issued_at = 6`, `expires_at = 7`, `allowed_execution = 8`,
+// `reserved 3, 4`). `ExecutionContext` is their replacement and is validated
+// against the current account configuration at call time.
+// Consumer identity for every authenticated request, carried by `ReadContext`
+// and `MutationIdentity`. Validation is against the current account
+// configuration at call time. Credentials stay inside the configured runtime.
+message ExecutionContext {
+  reserved 1, 2;
+  reserved "account_domain", "requested_execution";
+  AccountIdentity account = 4;
+  // Required consumer ownership; the same value every authenticated call uses.
+  string namespace = 3;
+}
+
+// One client-order-ID prefix on one venue. A namespace owns every client order
+// ID on that venue that starts with one of its prefixes.
+message NamespacePrefix {
+  ExiVenue venue = 1;
+  string prefix = 2;
+}
+
+// Adds prefixes to a namespace. A prefix the namespace already holds is not
+// changed, so a consumer sends the same request at every start and connect.
+message RegisterNamespaceRequest {
+  string namespace = 1;
+  repeated NamespacePrefix prefixes = 2;
+}
+
+// Every prefix a namespace holds after the call, on every venue, ordered by
+// venue and prefix.
+message NamespaceRegistration {
+  string namespace = 1;
+  repeated NamespacePrefix prefixes = 2;
+}
+
+message RegisterNamespaceResult {
+  oneof outcome {
+    NamespaceRegistration registration = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+// Removes one prefix. A prefix that is not registered is not changed and the
+// call succeeds.
+message RemoveNamespacePrefixRequest {
+  string namespace = 1;
+  NamespacePrefix prefix = 2;
+}
+
+message RemoveNamespacePrefixResult {
+  oneof outcome {
+    NamespaceRegistration registration = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message ReadContext {
+  // Field 1 and its name are retired without reuse: the explicit
+  // `ExecutionContext` replaces the retained session.
+  reserved 1;
+  reserved "session_id";
+
+  // Select this owner or whole_account=true. Balances and positions are account-wide.
+  optional string namespace = 2;
+  // Correct the account or requested history window from the venue before answering.
+  optional bool venue_fresh = 3;
+  // Explicitly read every owner's orders and fills; mutually exclusive with namespace.
+  bool whole_account = 4;
+  // Explicit session-free context. A request carries this or `session_id`; a
+  // request that carries both must name the same account in each.
+  optional ExecutionContext context = 5;
+}
+
+// Correlation and provenance for one mutation request. It is not a durable
+// entity: `command_id` correlates order actions and identifies a locally
+// initiated movement until a venue reference exists, and `session_id` is
+// request provenance.
+message MutationIdentity {
+  string command_id = 1;
+  // Field 2 and its name are retired without reuse: the explicit
+  // `ExecutionContext` replaces the retained session.
+  reserved 2;
+  reserved "session_id";
+
+  // Required consumer ownership, independent of session admission.
+  optional string namespace = 3;
+  // Explicit session-free context. A request carries this or `session_id`; a
+  // request that carries both must name the same account in each.
+  optional ExecutionContext context = 4;
+}
+
+message TerminalFailure {
+  Problem problem = 1;
+}
+
+message RetryableFailure {
+  Problem problem = 1;
+  optional Duration retry_after = 2;
+}
+
+message UnsupportedFailure {
+  ExecutionOperation operation = 1;
+  Problem problem = 2;
+}
+
+message AuthenticationFailure {
+  Problem problem = 1;
+}
+
+message ThrottledFailure {
+  Problem problem = 1;
+  Duration retry_after = 2;
+}
+
+message NotFoundFailure {
+  Problem problem = 1;
+  // When EXI observed the venue state that the requested identity was absent.
+  optional Timestamp observed_at = 2;
+}
+
+message OperationFailure {
+  // Field 7 and its name are retired without reuse: an outcome that names no
+  // determinate fact is the fabrication this contract removes. An unreachable
+  // venue is a transport refusal; it does not create an order row.
+  reserved 7;
+  reserved "indeterminate";
+
+  oneof failure {
+    TerminalFailure terminal = 1;
+    RetryableFailure retryable = 2;
+    UnsupportedFailure unsupported = 3;
+    AuthenticationFailure authentication = 4;
+    ThrottledFailure throttled = 5;
+    NotFoundFailure not_found = 6;
+  }
+}
+
+// Removed with the retained execution session in contract 20.0.0, never
+// reused: `OpenExecutionSessionResult` (`binding = 1`, `failure = 2`).
+enum OrderSide {
+  ORDER_SIDE_UNSPECIFIED = 0;
+  ORDER_SIDE_BUY = 1;
+  ORDER_SIDE_SELL = 2;
+}
+
+enum OrderType {
+  ORDER_TYPE_UNSPECIFIED = 0;
+  ORDER_TYPE_LIMIT = 1;
+  ORDER_TYPE_MARKET = 2;
+  ORDER_TYPE_OPTIMAL_LIMIT_IOC = 3;
+}
+
+enum OrderExecutionConstraint {
+  ORDER_EXECUTION_CONSTRAINT_UNSPECIFIED = 0;
+  ORDER_EXECUTION_CONSTRAINT_GTC = 1;
+  ORDER_EXECUTION_CONSTRAINT_IOC = 2;
+  ORDER_EXECUTION_CONSTRAINT_FOK = 3;
+  ORDER_EXECUTION_CONSTRAINT_POST_ONLY = 4;
+}
+
+enum PositionSide {
+  POSITION_SIDE_UNSPECIFIED = 0;
+  POSITION_SIDE_ONE_WAY = 1;
+  POSITION_SIDE_LONG = 2;
+  POSITION_SIDE_SHORT = 3;
+}
+
+enum MarginSideEffect {
+  MARGIN_SIDE_EFFECT_UNSPECIFIED = 0;
+  MARGIN_SIDE_EFFECT_NONE = 1;
+  MARGIN_SIDE_EFFECT_MARGIN_BUY = 2;
+  MARGIN_SIDE_EFFECT_AUTO_REPAY = 3;
+  MARGIN_SIDE_EFFECT_AUTO_BORROW_REPAY = 4;
+}
+
+message OrderSize {
+  oneof size {
+    ExactDecimal base_quantity = 1;
+    ExactDecimal quote_quantity = 2;
+  }
+}
+
+message RiskReducingExitIntent {
+  string intent_id = 1;
+}
+
+message PlaceOrderRequest {
+  MutationIdentity mutation = 1;
+  ExecutionAccountScope account_scope = 2;
+  InstrumentIdentity instrument = 3;
+  OrderSide side = 4;
+  OrderType order_type = 5;
+  OrderSize size = 6;
+  optional ExactDecimal price = 7;
+  optional OrderExecutionConstraint execution_constraint = 8;
+  bool reduce_only = 9;
+  PositionSide position_side = 10;
+  MarginSideEffect margin_side_effect = 11;
+  string client_order_id = 12;
+  optional RiskReducingExitIntent risk_reducing_exit = 13;
+  MarginMode margin_mode = 14;
+  // When the venue's acceptance states only the order's ids, EXI reads the
+  // order once and answers with the order the venue then states.
+  bool read_back = 15;
+}
+
+// Natural identity of one order. A foreign order that EXI did not place may
+// carry only the venue's own id, so a row is identified by whichever scopes it
+// holds; validation requires at least the caller id or the venue id.
+message OrderReference {
+  ExecutionAccountScope account_scope = 1;
+  InstrumentIdentity instrument = 2;
+  optional string client_order_id = 3;
+  optional string exchange_order_id = 4;
+}
+
+// Stored order state. It is deliberately small and never mirrors a venue's own
+// status vocabulary: a venue status is provenance, not EXI's state.
+enum OrderState {
+  ORDER_STATE_UNSPECIFIED = 0;
+  reserved 1;
+  reserved "ORDER_STATE_REQUESTED";
+  ORDER_STATE_LIVE = 2;
+  ORDER_STATE_TERMINAL = 3;
+}
+
+enum TerminalOrderReason {
+  TERMINAL_ORDER_REASON_UNSPECIFIED = 0;
+  TERMINAL_ORDER_REASON_FILLED = 1;
+  TERMINAL_ORDER_REASON_CANCELED = 2;
+  TERMINAL_ORDER_REASON_REJECTED = 3;
+  TERMINAL_ORDER_REASON_EXPIRED = 4;
+}
+
+// A venue's acceptance that states only the order's identity. The venue
+// stated no state and no quantities, so none is reported; the order's state
+// arrives as the venue states it, on the private stream or from an order read.
+message OrderAcknowledgement {
+  OrderReference order = 1;
+  // Raw venue status text, when the venue sent one.
+  optional string venue_status = 2;
+  // When EXI observed the acceptance.
+  Timestamp observed_at = 3;
+  // The venue's own time for the acceptance, when the venue reports one.
+  optional Timestamp source_time = 4;
+}
+
+message PlaceOrderResult {
+  oneof outcome {
+    OrderRecord accepted = 1;
+    OperationFailure failure = 2;
+    OrderAcknowledgement acknowledged = 5;
+  }
+  // The authoritative reply remains available when its durable record is unavailable.
+  optional Problem record_problem = 3;
+  // Venue identity answers after a lost reply, independent of command success.
+  repeated GetOrderResult identity_reads = 4;
+  // Ordinary fills the venue returned in the same placement response.
+  repeated FillRecord fills = 6;
+  repeated RowRefusal refused_rows = 7;
+}
+
+message OrderSelector {
+  ExecutionAccountScope account_scope = 1;
+  InstrumentIdentity instrument = 2;
+  oneof order_id {
+    string client_order_id = 3;
+    string exchange_order_id = 4;
+  }
+}
+
+message CancelOrderRequest {
+  MutationIdentity mutation = 1;
+  OrderSelector order = 2;
+}
+
+// Changes the price and base quantity of an existing order, preserving its
+// native identity, side and client label. It does not cancel and place anew.
+message EditOrderRequest {
+  MutationIdentity mutation = 1;
+  OrderSelector order = 2;
+  ExactDecimal price = 3;
+  ExactDecimal quantity = 4;
+  // Read the identity once after a submission acknowledgement.
+  bool read_back = 5;
+}
+
+message EditOrderResult {
+  oneof outcome {
+    // The order fact returned by the native edit operation.
+    OrderRecord observed_order = 1;
+    OperationFailure failure = 2;
+    // The venue accepted the edit request without stating its resulting order.
+    OrderAcknowledgement submitted = 3;
+  }
+  optional Problem record_problem = 4;
+  repeated GetOrderResult identity_reads = 5;
+  repeated FillRecord fills = 6;
+  repeated RowRefusal refused_rows = 7;
+}
+
+message CancelOrderSuccess {
+  OrderRecord order = 1;
+}
+
+// The venue accepted cancellation submission, not a terminal order state.
+message CancelSubmissionAcknowledgement {
+  OrderSelector order = 1;
+  optional string venue_status = 2;
+  Timestamp observed_at = 3;
+  optional Timestamp source_time = 4;
+}
+
+message CancelOrderResult {
+  oneof outcome {
+    CancelOrderSuccess canceled = 1;
+    OperationFailure failure = 2;
+    CancelSubmissionAcknowledgement submitted = 5;
+  }
+  // The authoritative reply remains available when its durable record is unavailable.
+  optional Problem record_problem = 3;
+  // Venue identity answers after a lost reply, independent of command success.
+  repeated GetOrderResult identity_reads = 4;
+}
+
+message CancelAllOrdersRequest {
+  MutationIdentity mutation = 1;
+  ExecutionAccountScope account_scope = 2;
+  InstrumentIdentity instrument = 3;
+  // A named namespace is the default; true explicitly selects the whole account.
+  optional bool whole_account = 4;
+}
+
+message CancelAllOrdersSuccess {
+  // Field 1 and its name are retired without reuse: a bare count stood in for
+  // the per-order answers and was zero when the venue stated none.
+  reserved 1;
+  reserved "canceled_count";
+
+  Timestamp observed_at = 2;
+  // One per order the command covered: each cancel EXI sent, with the venue's
+  // answer, or each order the venue reports it cancelled.
+  repeated CancelOrderResult results = 3;
+  // Set only when the venue states a count and no list of orders.
+  optional uint32 venue_canceled_count = 4;
+  // For a namespace cancel-all, the freshness of the account picture the
+  // orders were selected from; a current gap shows here.
+  optional AccountFreshness freshness = 5;
+}
+
+message CancelAllOrdersResult {
+  oneof outcome {
+    CancelAllOrdersSuccess canceled = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message CancelReplaceOrderRequest {
+  MutationIdentity mutation = 1;
+  OrderSelector canceled_order = 2;
+  OrderSide replacement_side = 3;
+  OrderSize replacement_size = 4;
+  ExactDecimal replacement_price = 5;
+  string replacement_client_order_id = 6;
+  // When the venue's acceptance of the replacement states only its ids, EXI
+  // reads the replacement once and answers with the order the venue states.
+  bool read_back = 7;
+}
+
+enum CancelReplaceLegStatus {
+  CANCEL_REPLACE_LEG_STATUS_UNSPECIFIED = 0;
+  CANCEL_REPLACE_LEG_STATUS_SUCCESS = 1;
+  CANCEL_REPLACE_LEG_STATUS_FAILURE = 2;
+  CANCEL_REPLACE_LEG_STATUS_NOT_ATTEMPTED = 3;
+  // Cancellation was submitted; no terminal cancellation fact was returned.
+  CANCEL_REPLACE_LEG_STATUS_SUBMITTED = 5;
+  // Value 4 (UNKNOWN) is retired without reuse: an unknown leg outcome is the
+  // fabricated ambiguity this contract removes. A leg that produced no order
+  // fact is reported as not attempted or failed, and its request is a log line.
+  reserved 4;
+}
+
+message CancelReplaceOrderSuccess {
+  reserved 1, 6;
+  reserved "command", "replacement_exchange_status";
+
+  optional OrderRecord canceled_order = 2;
+  CancelReplaceLegStatus cancel_status = 3;
+  optional OrderRecord replacement_order = 4;
+  CancelReplaceLegStatus replacement_status = 5;
+  // A replacement the venue accepted while stating only its ids. A successful
+  // replacement leg carries this or replacement_order, never both.
+  optional OrderAcknowledgement replacement_acknowledgement = 7;
+  optional CancelSubmissionAcknowledgement cancel_submission_acknowledgement = 8;
+  optional OperationFailure replacement_failure = 9;
+}
+
+message CancelReplaceOrderResult {
+  oneof outcome {
+    CancelReplaceOrderSuccess replaced = 1;
+    OperationFailure failure = 2;
+  }
+  // The authoritative reply remains available when its durable record is unavailable.
+  optional Problem record_problem = 3;
+  // Venue identity answers after a lost reply, independent of command success.
+  repeated GetOrderResult identity_reads = 4;
+  repeated FillRecord fills = 6;
+  repeated RowRefusal refused_rows = 7;
+}
+
+message GetOrderRequest {
+  ReadContext context = 1;
+  OrderSelector order = 2;
+}
+
+// One durable order fact. Caller request fields are absent for a foreign order
+// that EXI did not place. Executed quantity and quote quantity derive from this
+// order's execution facts; the row stores state and venue provenance only.
+message OrderRecord {
+  OrderReference order = 1;
+  optional OrderSide side = 2;
+  optional OrderType order_type = 3;
+  optional OrderSize original_size = 4;
+  optional ExactDecimal price = 5;
+  optional OrderExecutionConstraint execution_constraint = 6;
+  // Absent when this fact does not state the executed quantity.
+  optional ExactDecimal executed_quantity = 7;
+  // Absent when this fact states no executed quantity.
+  optional ExactDecimal cumulative_quote_quantity = 8;
+  OrderState state = 9;
+  optional PositionSide position_side = 10;
+  optional bool reduce_only = 11;
+  // Fields 12 to 18 are retired without reuse. Commission, rebate and realized
+  // PnL are per-execution economics and belong to the execution facts; the
+  // venue status enum and the copied cumulative quantity were replaced by the
+  // provenance fields below.
+  reserved 12 to 18;
+  reserved "commission", "commission_asset", "update_time", "rebate",
+      "rebate_asset", "realized_pnl", "realized_pnl_asset";
+
+  // Raw venue status text exactly as the venue reported it.
+  optional string venue_status = 19;
+  optional TerminalOrderReason terminal_reason = 20;
+  optional Timestamp terminal_at = 21;
+  optional ExactDecimal venue_cumulative_filled_quantity = 22;
+  // When EXI observed this fact.
+  Timestamp observed_at = 23;
+  // The venue's own time for the source event, when the venue reports one.
+  optional Timestamp source_time = 24;
+  // Retired caller-command provenance; an order is a venue fact.
+  reserved 25;
+  reserved "placement_mutation";
+  // Registered consumer ownership; unmatched ownership is explicitly foreign.
+  optional string namespace = 26;
+  // Applied venue time, correction time and any current gap or record outage.
+  optional AccountFreshness freshness = 27;
+  // Set exactly when `cumulative_quote_quantity` is present.
+  optional ValueOrigin cumulative_quote_quantity_origin = 28;
+  // Set exactly when `position_side` is present. A spot order's one-way side is
+  // the market's structure, so it is derived.
+  optional ValueOrigin position_side_origin = 29;
+  // Exactly one of terminal_at and this typed absence is required for terminal
+  // facts. Observation time never substitutes for a terminal source time.
+  optional TerminalTimeAbsence terminal_time_absence = 30;
+}
+
+// The selected API's client identity semantics, not an EXI retry promise.
+enum PlacementIdentitySemantics {
+  PLACEMENT_IDENTITY_SEMANTICS_UNSPECIFIED = 0;
+  PLACEMENT_IDENTITY_SEMANTICS_UNIQUE_CLIENT_ID = 1;
+  PLACEMENT_IDENTITY_SEMANTICS_NONUNIQUE_LABEL = 2;
+}
+
+enum TerminalTimeAbsence {
+  TERMINAL_TIME_ABSENCE_UNSPECIFIED = 0;
+  TERMINAL_TIME_ABSENCE_NATIVE_NOT_PROVIDED = 1;
+}
+
+message OrderAbsent {
+  OrderSelector order = 1;
+  Timestamp observed_at = 2;
+  // Record evidence beside the venue absence; absent when the record cannot answer.
+  optional bool acceptance_observed = 3;
+  optional bool execution_observed = 4;
+}
+
+message GetOrderResult {
+  oneof outcome {
+    OrderRecord order = 1;
+    OperationFailure failure = 2;
+    OrderAbsent absent = 3;
+  }
+  // The authoritative reply remains available when its durable record is unavailable.
+  optional Problem record_problem = 4;
+}
+
+message GetOpenOrdersRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  optional InstrumentIdentity instrument = 3;
+}
+
+message OrderRecordBatch {
+  repeated OrderRecord orders = 1;
+  Timestamp observed_at = 2;
+  // Applied venue time, correction time and any current gap or record outage.
+  optional AccountFreshness freshness = 3;
+  repeated RowRefusal refused_rows = 4;
+}
+
+message GetOpenOrdersResult {
+  oneof outcome {
+    OrderRecordBatch batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message SpotBalance {
+  ExactDecimal free = 1;
+  ExactDecimal locked = 2;
+  // A native total can change independently of reported availability and holds.
+  optional ExactDecimal total_balance = 3;
+}
+
+// Each value is absent when the venue states none for the asset.
+message FuturesBalance {
+  optional ExactDecimal wallet_balance = 1;
+  optional ExactDecimal available_balance = 2;
+  optional ExactDecimal margin_balance = 3;
+  optional ExactDecimal unrealized_profit = 4;
+}
+
+message CrossMarginBalance {
+  ExactDecimal free = 1;
+  ExactDecimal locked = 2;
+  ExactDecimal borrowed = 3;
+  ExactDecimal interest = 4;
+  ExactDecimal net_asset = 5;
+}
+
+message UnifiedBalance {
+  ExactDecimal wallet_balance = 1;
+  ExactDecimal equity = 2;
+  // Absent when the venue states no per-asset available balance.
+  optional ExactDecimal available_balance = 3;
+  optional ExactDecimal borrowed = 4;
+  optional ExactDecimal unrealized_profit = 5;
+  optional ExactDecimal locked = 6;
+  optional ExactDecimal interest = 7;
+  optional ExactDecimal net_asset = 8;
+  // Venue-stated spot liability in the unified account. Wallet balance is
+  // gross of it, so a logical Spot free balance nets it and locked.
+  optional ExactDecimal spot_borrow = 9;
+}
+
+message FundingBalance {
+  ExactDecimal available_balance = 1;
+  ExactDecimal frozen_balance = 2;
+}
+
+message BalanceRecord {
+  string asset = 1;
+  oneof balance {
+    SpotBalance spot = 2;
+    FuturesBalance futures = 3;
+    CrossMarginBalance cross_margin = 4;
+    UnifiedBalance unified = 5;
+    FundingBalance funding = 6;
+  }
+  // Applied venue time, correction time and any current gap or record outage.
+  optional AccountFreshness freshness = 7;
+}
+
+enum MarginMode {
+  MARGIN_MODE_UNSPECIFIED = 0;
+  MARGIN_MODE_CROSS = 1;
+  MARGIN_MODE_ISOLATED = 2;
+  // Values 3 (PORTFOLIO, with the portfolio-margin wallet) and 4
+  // (UNIFIED) are retired without reuse in contract 21.0.0: no venue states
+  // either as a margin mode.
+  reserved 3, 4;
+  reserved "MARGIN_MODE_PORTFOLIO", "MARGIN_MODE_UNIFIED";
+}
+
+message PositionRecord {
+  InstrumentIdentity instrument = 1;
+  PositionSide position_side = 2;
+  ExactDecimal quantity = 3;
+  // Absent when the venue states none.
+  optional ExactDecimal entry_price = 4;
+  // Absent when the venue states none.
+  optional ExactDecimal mark_price = 5;
+  // Absent when the venue states none and EXI cannot derive it exactly.
+  optional ExactDecimal notional = 6;
+  // Absent when the venue states none; EXI never computes it.
+  optional ExactDecimal unrealized_pnl = 7;
+  // Legacy integer projection; maintained consumers read leverage_value.
+  optional uint32 leverage = 8;
+  // Absent when the venue states none for the position.
+  optional MarginMode margin_mode = 9;
+  // Native position-update time. Absent when the venue supplies none; the
+  // enclosing batch/snapshot carries EXI's separate observation time.
+  optional Timestamp update_time = 10;
+  // Applied venue time, correction time and any current gap or record outage.
+  optional AccountFreshness freshness = 11;
+  // Set exactly when `notional` is present.
+  optional ValueOrigin notional_origin = 12;
+  // Venue-stated liquidation price; absent when the venue states none.
+  optional ExactDecimal liquidation_price = 13;
+  // Exact venue leverage. The legacy integer field 8 is present only when
+  // this value is integral; maintained consumers use this field.
+  optional ExactDecimal leverage_value = 14;
+}
+
+message AccountTotals {
+  optional ExactDecimal wallet_balance = 1;
+  optional ExactDecimal available_balance = 2;
+  optional ExactDecimal unrealized_profit = 3;
+  optional ExactDecimal margin_balance = 4;
+  optional ExactDecimal initial_margin = 5;
+  optional ExactDecimal maintenance_margin = 6;
+  // Maintenance margin divided by margin balance, as the venue states it; 1 is
+  // liquidation. Absent when the venue states no ratio with this meaning.
+  optional ExactDecimal margin_ratio = 7;
+  // Denomination of these totals when the venue states one. This does not
+  // relabel an asset balance or imply an FX conversion by EXI.
+  optional string asset = 8;
+  // The venue's stated account collateral mode; absence is not single-asset.
+  optional bool multi_assets_margin = 9;
+}
+
+// Each permission is absent when EXI did not read it from the venue.
+message AccountPermissions {
+  optional bool trading_enabled = 1;
+  optional bool borrowing_enabled = 2;
+  optional bool transfer_in_enabled = 3;
+  optional bool transfer_out_enabled = 4;
+}
+
+message AccountSnapshot {
+  ExecutionAccountScope account_scope = 1;
+  Timestamp observed_at = 2;
+  AccountPermissions permissions = 3;
+  optional AccountTotals totals = 4;
+  repeated BalanceRecord balances = 5;
+  repeated PositionRecord positions = 6;
+  optional Timestamp source_update_time = 7;
+  // Applied venue time, correction time and any current gap or record outage.
+  optional AccountFreshness freshness = 8;
+  // Time of the venue's snapshot response, when explicitly supplied.
+  optional Timestamp snapshot_time = 9;
+  repeated RowRefusal refused_rows = 10;
+}
+
+message GetAccountSnapshotRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+}
+
+message GetAccountSnapshotResult {
+  oneof outcome {
+    AccountSnapshot snapshot = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetBalancesRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  repeated string assets = 3;
+}
+
+message BalanceBatch {
+  ExecutionAccountScope account_scope = 1;
+  Timestamp observed_at = 2;
+  repeated BalanceRecord balances = 3;
+  // Applied venue time, correction time and any current gap or record outage.
+  optional AccountFreshness freshness = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message GetBalancesResult {
+  oneof outcome {
+    BalanceBatch batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetPositionsRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  optional InstrumentIdentity instrument = 3;
+}
+
+message PositionBatch {
+  ExecutionAccountScope account_scope = 1;
+  Timestamp observed_at = 2;
+  repeated PositionRecord positions = 3;
+  // Applied venue time, correction time and any current gap or record outage.
+  optional AccountFreshness freshness = 4;
+  repeated RowRefusal refused_rows = 5;
+}
+
+message GetPositionsResult {
+  oneof outcome {
+    PositionBatch batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+enum ForcedExecutionCause {
+  FORCED_EXECUTION_CAUSE_UNSPECIFIED = 0;
+  FORCED_EXECUTION_CAUSE_LIQUIDATION = 1;
+  FORCED_EXECUTION_CAUSE_ADL = 2;
+}
+
+message FillRecord {
+  InstrumentIdentity instrument = 1;
+  // Empty only for explicitly foreign ownership when the venue states no
+  // client label. A later recorded ownership fact may supply the native label.
+  string client_order_id = 2;
+  string exchange_order_id = 3;
+  string trade_id = 4;
+  OrderSide side = 5;
+  ExactDecimal price = 6;
+  ExactDecimal quantity = 7;
+  ExactDecimal quote_quantity = 8;
+  ExactDecimal commission = 9;
+  string commission_asset = 10;
+  // Absent when the venue does not state which side of the book the fill took.
+  optional bool is_maker = 11;
+  Timestamp transact_time = 12;
+  optional ExactDecimal rebate = 13;
+  optional string rebate_asset = 14;
+  // A venue-stated amount is retained even when that observation omits its
+  // currency. Consumers must prove the currency before monetary booking.
+  optional ExactDecimal realized_pnl = 15;
+  optional string realized_pnl_asset = 16;
+  // Registered consumer ownership; unmatched ownership is explicitly foreign.
+  optional string namespace = 17;
+  ValueOrigin quote_quantity_origin = 18;
+  // Set exactly when `is_maker` is present. A market order's fills are
+  // derived taker and a post-only order's fills derived maker.
+  optional ValueOrigin is_maker_origin = 19;
+  // Native execution token, copied verbatim where the venue states it.
+  optional string native_execution_type = 20;
+  // Present only when the venue states or identifies this forced cause.
+  // An unclassified forced/native execution is not labelled liquidation.
+  optional ForcedExecutionCause forced_cause = 21;
+  // The position side the execution or its same-order venue fact states.
+  // Absent when neither states it; order Buy/Sell does not fill this field.
+  optional PositionSide position_side = 22;
+}
+
+// A native execution-ledger entry, not an ordinary positive FillRecord. Kind,
+// identities and optional economics are source statements, with no inferred
+// reversal/correction algebra or asset. Deduplicate by entry_id, never trade_id.
+message NativeExecutionEntry {
+  InstrumentIdentity instrument = 1;
+  string entry_id = 2;
+  string native_kind = 3;
+  optional string trade_id = 4;
+  optional string exchange_order_id = 5;
+  optional string client_order_id = 6;
+  optional string namespace = 7;
+  optional OrderSide side = 8;
+  optional ExactDecimal price = 9;
+  optional ExactDecimal size = 10;
+  optional bool size_in_quote = 11;
+  optional ExactDecimal commission = 12;
+  optional string price_asset = 13;
+  optional string size_asset = 14;
+  optional string commission_asset = 15;
+  optional Timestamp trade_time = 16;
+  optional Timestamp sequence_time = 17;
+  Timestamp observed_at = 18;
+  repeated NativeEntryAmount components = 19;
+  optional string native_account_id = 20;
+  optional string native_portfolio_id = 21;
+}
+
+// One source-stated economic component, not a derived sum or accounting leg.
+message NativeEntryAmount {
+  string native_field = 1;
+  ExactDecimal value = 2;
+  optional string asset = 3;
+}
+
+message GetFillsRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  InstrumentIdentity instrument = 3;
+  optional string client_order_id = 4;
+  optional string exchange_order_id = 5;
+  optional Timestamp start_time = 6;
+  uint32 limit = 7;
+  reserved 8;
+  reserved "inclusive_trade_id";
+  // Optional exclusive upper time bound; requires start_time.
+  // Venue pages may include this boundary; EXI filters the record answer.
+  optional Timestamp end_time_exclusive = 9;
+
+}
+
+message FillBatch {
+  ExecutionAccountScope account_scope = 1;
+  repeated FillRecord fills = 2;
+  // Applied venue time, correction time and any current gap or record outage.
+  optional AccountFreshness freshness = 3;
+  repeated RowRefusal refused_rows = 4;
+  // Source entries do not claim ordinary-fill completeness or economics.
+  repeated NativeExecutionEntry native_entries = 5;
+  // Source-entry coverage is not ordinary-fill completeness or account algebra.
+  bool native_entries_only = 6;
+}
+
+message GetFillsResult {
+  reserved 3;
+  reserved "truncated";
+  oneof outcome {
+    FillBatch batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetFundingIncomeRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  InstrumentIdentity instrument = 3;
+  Timestamp start_time = 4;
+  Timestamp end_time_inclusive = 5;
+}
+
+message FundingIncomeRecord {
+  InstrumentIdentity instrument = 1;
+  string income_type = 2;
+  ExactDecimal income = 3;
+  string asset = 4;
+  Timestamp transact_time = 5;
+  string transaction_id = 6;
+  // Registered consumer ownership; unmatched ownership is explicitly foreign.
+  optional string namespace = 9;
+  // A venue-stated position direction, or exact direction derived from the
+  // signed position size the settlement row states. Never from income sign.
+  optional PositionSide position_side = 10;
+  optional ValueOrigin position_side_origin = 11;
+  optional ExactDecimal settlement_position_quantity = 12;
+  // Venue-native settlement-side rate; it can differ in sign from the public rate.
+  optional ExactDecimal settlement_side_rate = 13;
+  optional ExactDecimal native_trade_price = 14;
+  optional string native_side = 15;
+}
+
+message FundingIncomeChunk {
+  repeated FundingIncomeRecord records = 1;
+  repeated RowRefusal refused_rows = 2;
+}
+message FundingIncomeCompletion {
+  ExecutionAccountScope account_scope = 1;
+  InstrumentIdentity instrument = 2;
+  Timestamp start_time = 3;
+  Timestamp end_time_inclusive = 4;
+}
+message FundingIncomeItem {
+  oneof item {
+    FundingIncomeChunk chunk = 1;
+    FundingIncomeCompletion completion = 2;
+    OperationFailure failure = 3;
+  }
+}
+
+message FundingIncomeBatch {
+  ExecutionAccountScope account_scope = 1;
+  repeated FundingIncomeRecord records = 2;
+  repeated RowRefusal refused_rows = 3;
+}
+
+message GetFundingIncomeResult {
+  oneof outcome {
+    FundingIncomeBatch batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetFeeRatesRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  InstrumentIdentity instrument = 3;
+}
+
+message FeeRateSnapshot {
+  ExecutionAccountScope account_scope = 1;
+  InstrumentIdentity instrument = 2;
+  ExactDecimal maker_fee_bps = 3;
+  ExactDecimal taker_fee_bps = 4;
+  Timestamp observed_at = 5;
+  optional ExactDecimal maker_rebate_bps = 6;
+  optional ExactDecimal taker_rebate_bps = 7;
+}
+
+message GetFeeRatesResult {
+  oneof outcome {
+    FeeRateSnapshot snapshot = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+// Reads one instrument's current risk tiers for this account. It has no time
+// selector and changes no account setting.
+message GetLeverageBracketsRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  InstrumentIdentity instrument = 3;
+}
+
+message LeverageBracketSnapshot {
+  // The account the venue answered for.
+  ExecutionAccountScope account_scope = 1;
+  RiskTierTable table = 2;
+  // The account's multiplier when its tiers differ from the venue's standard
+  // (Binance `notionalCoef`). EXI does not apply it to the tiers. Absent when
+  // the venue states none.
+  optional ExactDecimal notional_coefficient = 3;
+}
+
+message GetLeverageBracketsResult {
+  oneof outcome {
+    LeverageBracketSnapshot snapshot = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+enum DerivativesMarginModel {
+  DERIVATIVES_MARGIN_MODEL_UNSPECIFIED = 0;
+  DERIVATIVES_MARGIN_MODEL_CROSS_STANDARD = 1;
+  DERIVATIVES_MARGIN_MODEL_CROSS_PORTFOLIO = 2;
+  DERIVATIVES_MARGIN_MODEL_SEGREGATED_STANDARD = 3;
+  DERIVATIVES_MARGIN_MODEL_SEGREGATED_PORTFOLIO = 4;
+}
+
+message GetDerivativesConfigurationRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  optional InstrumentIdentity instrument = 3;
+}
+
+// Current native account and instrument settings, with no valuation or
+// substitution of effective maximum leverage for an absent custom setting.
+message DerivativesConfiguration {
+  ExecutionAccountScope account_scope = 1;
+  optional DerivativesMarginModel margin_model = 2;
+  optional InstrumentIdentity instrument = 3;
+  optional ExactDecimal custom_leverage = 4;
+  optional ExactDecimal maximum_leverage = 5;
+  Timestamp observed_at = 6;
+}
+
+message SetLeverageRequest {
+  MutationIdentity mutation = 1;
+  ExecutionAccountScope account_scope = 2;
+  InstrumentIdentity instrument = 3;
+  oneof setting {
+    ExactDecimal custom_leverage = 4;
+    // Must be true; removes the native custom override.
+    bool use_default = 5;
+  }
+}
+
+message SetMarginModelRequest {
+  MutationIdentity mutation = 1;
+  ExecutionAccountScope account_scope = 2;
+  DerivativesMarginModel margin_model = 3;
+}
+
+message DerivativesConfigurationResult {
+  oneof outcome {
+    // A native read after the setting acknowledgement, or the requested read.
+    DerivativesConfiguration configuration = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+enum PositionMode {
+  POSITION_MODE_UNSPECIFIED = 0;
+  POSITION_MODE_ONE_WAY = 1;
+  POSITION_MODE_HEDGE = 2;
+}
+
+// READ keeps the venue's account-wide and instrument settings separate.
+message GetAccountConfigurationRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  optional InstrumentIdentity instrument = 3;
+}
+
+message AccountConfiguration {
+  ExecutionAccountScope account_scope = 1;
+  optional InstrumentIdentity instrument = 2;
+  // Scope of this setting: absent instrument means account-wide.
+  optional PositionMode position_mode = 3;
+  optional MarginMode margin_mode = 4;
+  optional ExactDecimal long_leverage = 5;
+  optional ExactDecimal short_leverage = 6;
+  Timestamp observed_at = 7;
+  string source = 8;
+  // The native account margin mode, also retained when the neutral margin
+  // enum cannot express it (for example portfolio margin).
+  optional string native_margin_mode = 9;
+  // Scope as the endpoint declares it; present exactly when the corresponding
+  // setting is present. An instrument READ does not widen a symbol setting.
+  optional bool position_mode_is_account_wide = 10;
+  optional bool margin_mode_is_account_wide = 11;
+  // Observed collateral mode only; this contract exposes no setting to change it.
+  optional bool multi_assets_margin = 12;
+}
+
+message GetAccountConfigurationResult {
+  oneof outcome {
+    AccountConfiguration configuration = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message AccountLeverageSetting {
+  InstrumentIdentity instrument = 1;
+  ExactDecimal long_leverage = 2;
+  ExactDecimal short_leverage = 3;
+}
+
+message AccountMarginModeSetting {
+  // Required by a venue whose setting is per instrument, forbidden by a
+  // venue whose setting is account-wide. EXI never widens this scope.
+  optional InstrumentIdentity instrument = 1;
+  MarginMode margin_mode = 2;
+}
+
+message AccountPositionModeSetting {
+  // Required for a symbol setting, forbidden for an account-wide setting.
+  optional InstrumentIdentity instrument = 1;
+  PositionMode position_mode = 2;
+}
+
+message ApplyAccountConfigurationRequest {
+  MutationIdentity mutation = 1;
+  ExecutionAccountScope account_scope = 2;
+  oneof setting {
+    AccountLeverageSetting leverage = 3;
+    AccountMarginModeSetting margin_mode = 4;
+    AccountPositionModeSetting position_mode = 5;
+  }
+}
+
+// A successful setting operation is an acknowledgement. It does not prove
+// the resulting configuration; a subsequent READ is its own venue fact.
+message AccountConfigurationAcknowledgement {
+  ExecutionAccountScope account_scope = 1;
+  optional InstrumentIdentity instrument = 2;
+  Timestamp observed_at = 3;
+  optional string venue_code = 4;
+  optional string venue_message = 5;
+}
+
+message ApplyAccountConfigurationResult {
+  oneof outcome {
+    AccountConfigurationAcknowledgement acknowledged = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+enum OkxAccountAdminAction {
+  OKX_ACCOUNT_ADMIN_ACTION_UNSPECIFIED = 0;
+  OKX_ACCOUNT_ADMIN_ACTION_SET_FUTURES_MODE = 1;
+  OKX_ACCOUNT_ADMIN_ACTION_SET_NET_POSITION_MODE = 2;
+  OKX_ACCOUNT_ADMIN_ACTION_SET_LEVERAGE = 3;
+}
+
+message OkxLeverageTarget {
+  InstrumentIdentity instrument = 1;
+  MarginMode margin_mode = 2;
+}
+
+message GetOkxAccountConfigurationRequest {
+  ReadContext context = 1;
+  AccountIdentity account = 2;
+  optional OkxLeverageTarget leverage_target = 3;
+}
+
+message ApplyOkxAccountConfigurationRequest {
+  MutationIdentity mutation = 1;
+  AccountIdentity account = 2;
+  OkxAccountAdminAction action = 3;
+  optional OkxLeverageTarget leverage_target = 4;
+  optional uint32 leverage = 5;
+}
+
+// Removed in contract 20.0.0, never reused: `OkxAccountConfigurationIndeterminate`
+// (`request = 1`, `problem = 2`). The reply reports transmission and response
+// evidence, or the venue's own answer to the later same-identity read.
+message OkxAccountConfiguration {
+  AccountIdentity account = 1;
+  bool futures_mode = 2;
+  bool net_position_mode = 3;
+  optional OkxLeverageTarget leverage_target = 4;
+  optional uint32 leverage = 5;
+  Timestamp observed_at = 6;
+}
+
+message GetOkxAccountConfigurationResult {
+  oneof outcome {
+    OkxAccountConfiguration configuration = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message ApplyOkxAccountConfigurationResult {
+  // Field 3 and its name are retired without reuse: an indeterminate outcome is
+  // the fabricated ambiguity this contract removes.
+  reserved 3;
+  reserved "indeterminate";
+
+  oneof outcome {
+    OkxAccountConfiguration configuration = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message TransferRequest {
+  MutationIdentity mutation = 1;
+  AccountIdentity account = 2;
+  WalletKind source_wallet = 3;
+  WalletKind destination_wallet = 4;
+  string asset = 5;
+  ExactDecimal amount = 6;
+}
+
+enum TransferStatus {
+  TRANSFER_STATUS_UNSPECIFIED = 0;
+  TRANSFER_STATUS_PENDING = 1;
+  TRANSFER_STATUS_COMPLETED = 2;
+  TRANSFER_STATUS_FAILED = 3;
+  // Values 4 and 5 are retired without reuse: an indeterminate transfer was the
+  // fabricated ambiguity this contract removes, and a reconciled transfer named
+  // a command-reconciliation outcome that no longer exists.
+  reserved 4, 5;
+}
+
+message TransferRecord {
+  reserved 1;
+  reserved "command";
+
+  AccountIdentity account = 2;
+  WalletKind source_wallet = 3;
+  WalletKind destination_wallet = 4;
+  string asset = 5;
+  ExactDecimal amount = 6;
+  optional string exchange_transfer_id = 7;
+  // The venue's stated status; absent when the venue states none.
+  optional TransferStatus status = 8;
+  Timestamp update_time = 9;
+  // Caller movement identity, present until a venue reference exists.
+  optional MutationIdentity mutation = 10;
+  // Registered consumer ownership; unmatched ownership is explicitly foreign.
+  optional string namespace = 11;
+}
+
+message TransferResult {
+  oneof outcome {
+    TransferRecord transfer = 1;
+    OperationFailure failure = 2;
+  }
+  // The authoritative reply remains available when its durable record is unavailable.
+  optional Problem record_problem = 3;
+}
+
+message GetTransferRequest {
+  reserved 3;
+  reserved "command_id";
+  ReadContext context = 1;
+  AccountIdentity account = 2;
+  oneof transfer_id {
+    string exchange_transfer_id = 4;
+  }
+  optional string asset = 5;
+}
+
+message GetTransferResult {
+  oneof outcome {
+    TransferRecord transfer = 1;
+    OperationFailure failure = 2;
+  }
+  // The authoritative reply remains available when its durable record is unavailable.
+  optional Problem record_problem = 3;
+}
+
+enum ExternalTransferKind {
+  EXTERNAL_TRANSFER_KIND_UNSPECIFIED = 0;
+  EXTERNAL_TRANSFER_KIND_DEPOSIT = 1;
+  EXTERNAL_TRANSFER_KIND_WITHDRAWAL = 2;
+}
+
+enum ExternalTransferStatus {
+  EXTERNAL_TRANSFER_STATUS_UNSPECIFIED = 0;
+  EXTERNAL_TRANSFER_STATUS_PENDING = 1;
+  EXTERNAL_TRANSFER_STATUS_COMPLETED = 2;
+  EXTERNAL_TRANSFER_STATUS_FAILED = 3;
+  EXTERNAL_TRANSFER_STATUS_CANCELED = 4;
+  // Value 5 (UNKNOWN) is retired without reuse in contract 21.0.0: a venue
+  // status EXI cannot map leaves `ExternalTransferRecord.status` absent, and
+  // `source_status` carries the venue's text.
+  reserved 5;
+  reserved "EXTERNAL_TRANSFER_STATUS_UNKNOWN";
+}
+
+message GetExternalTransfersRequest {
+  ReadContext context = 1;
+  AccountIdentity account = 2;
+  optional ExternalTransferKind kind = 3;
+  uint32 limit = 4;
+  repeated string assets = 5;
+}
+
+message ExternalTransferRecord {
+  AccountIdentity account = 1;
+  ExternalTransferKind kind = 2;
+  string asset = 3;
+  ExactDecimal amount = 4;
+  // The venue's stated status; absent when the venue states none EXI can map.
+  optional ExternalTransferStatus status = 5;
+  // The venue's status text unchanged.
+  string source_status = 6;
+  optional string transaction_id = 7;
+  optional string network = 8;
+  optional string address = 9;
+  Timestamp update_time = 10;
+  optional string exchange_transfer_id = 11;
+  optional ExactDecimal fee = 12;
+  optional string fee_asset = 13;
+  // Registered consumer ownership; unmatched ownership is explicitly foreign.
+  optional string namespace = 14;
+}
+
+message ExternalTransferBatch {
+  AccountIdentity account = 1;
+  repeated ExternalTransferRecord transfers = 2;
+  repeated RowRefusal refused_rows = 3;
+}
+
+message GetExternalTransfersResult {
+  oneof outcome {
+    ExternalTransferBatch batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+enum LoanAction {
+  LOAN_ACTION_UNSPECIFIED = 0;
+  LOAN_ACTION_BORROW = 1;
+  LOAN_ACTION_REPAY = 2;
+}
+
+message LoanMutationRequest {
+  MutationIdentity mutation = 1;
+  ExecutionAccountScope account_scope = 2;
+  LoanAction action = 3;
+  string asset = 4;
+  ExactDecimal amount = 5;
+}
+
+message LoanMutationSuccess {
+  reserved 1;
+  reserved "command";
+
+  LoanAction action = 2;
+  string asset = 3;
+  ExactDecimal amount = 4;
+  optional string exchange_transaction_id = 5;
+  Timestamp transact_time = 6;
+  // Caller movement identity, present until a venue reference exists.
+  optional MutationIdentity mutation = 7;
+  // Registered consumer ownership; unmatched ownership is explicitly foreign.
+  optional string namespace = 8;
+}
+
+message LoanMutationResult {
+  oneof outcome {
+    LoanMutationSuccess success = 1;
+    OperationFailure failure = 2;
+  }
+  // The authoritative reply remains available when its durable record is unavailable.
+  optional Problem record_problem = 3;
+}
+
+message GetBorrowCapacityRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  string asset = 3;
+}
+
+message BorrowCapacity {
+  string asset = 1;
+  ExactDecimal maximum_borrowable = 2;
+  Timestamp observed_at = 3;
+}
+
+message GetBorrowCapacityResult {
+  oneof outcome {
+    BorrowCapacity capacity = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetBorrowInterestRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  string asset = 3;
+  Timestamp start_time = 4;
+  Timestamp end_time_exclusive = 5;
+}
+
+message BorrowInterestRecord {
+  string asset = 1;
+  ExactDecimal interest = 2;
+  ExactDecimal principal = 3;
+  optional ExactDecimal interest_rate = 4;
+  optional string isolated_venue_symbol = 5;
+  Timestamp timestamp = 6;
+  // Registered consumer ownership; unmatched ownership is explicitly foreign.
+  optional string namespace = 7;
+}
+
+message BorrowInterestBatch {
+  repeated BorrowInterestRecord records = 1;
+  repeated RowRefusal refused_rows = 2;
+}
+
+message GetBorrowInterestResult {
+  oneof outcome {
+    BorrowInterestBatch batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+message GetNextBorrowRateRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  string asset = 3;
+}
+
+message NextBorrowRate {
+  string asset = 1;
+  optional ExactDecimal hourly_rate = 2;
+  Timestamp observed_at = 3;
+}
+
+message GetNextBorrowRateResult {
+  oneof outcome {
+    NextBorrowRate rate = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+// Times retain their clock kinds. A missing venue time means the venue supplied none.
+// Freshness describes the scope of the read or event that carries it: the
+// private sources covering that wallet and market, and the facts in it.
+message AccountFreshness {
+  optional Timestamp last_applied_venue_time = 1;
+  Timestamp last_observed_at = 2;
+  optional Timestamp last_corrected_at = 3;
+  // A private source covering this scope has an open gap.
+  bool gap = 4;
+  // A fact in this scope could not be recorded; it names that fact.
+  optional Problem record_problem = 5;
+  // Start of the last complete fills correction, in EXI's observation time;
+  // this does not claim earlier coverage.
+  optional Timestamp correction_start_time = 6;
+  // The exact declared instrument set covered by automatic fills correction.
+  repeated InstrumentIdentity correction_instruments = 7;
+  // True only when the venue read completed an account-wide execution window.
+  bool fills_account_wide = 8;
+  // Partial updates retain the time of every unchanged value.
+  repeated ValueFreshness values = 9;
+  // End of the last complete fills correction, in EXI's observation time.
+  optional Timestamp correction_end_time_exclusive = 10;
+  // Wallet and instrument pairs actually covered; a market alone does not identify a wallet.
+  repeated FillsCorrectionScope correction_scopes = 11;
+  // The account this freshness describes. A reply that nests freshness inside
+  // one account's record may leave it empty.
+  optional AccountIdentity account = 12;
+  // Correction covers native entries only; ordinary-fill completeness is unproved.
+  bool native_entries_only = 13;
+}
+
+message FillsCorrectionScope {
+  ExecutionAccountScope account_scope = 1;
+  InstrumentIdentity instrument = 2;
+}
+
+// Read every execution in a half-open transaction-time window without a
+// consumer delivery cursor or a record-count budget. Source failures remain
+// explicit; a partial window does not establish complete coverage.
+message GetFillsWindowRequest {
+  ReadContext context = 1;
+  ExecutionAccountScope account_scope = 2;
+  InstrumentIdentity instrument = 3;
+  Timestamp start_time = 4;
+  Timestamp end_time_exclusive = 5;
+  reserved 6;
+  reserved "limit";
+}
+
+// One bounded part of a fills window. Fills arrive in (transaction time,
+// trade id) order across chunks; native entries follow the last fill.
+message FillsWindowChunk {
+  repeated FillRecord fills = 1;
+  repeated NativeExecutionEntry native_entries = 2;
+  repeated RowRefusal refused_rows = 3;
+}
+// The last item of a complete window. A stream that ends without it
+// delivered an incomplete window.
+message FillsWindowCompletion {
+  ExecutionAccountScope account_scope = 1;
+  InstrumentIdentity instrument = 2;
+  Timestamp start_time = 3;
+  Timestamp end_time_exclusive = 4;
+  AccountFreshness freshness = 5;
+  bool native_entries_only = 6;
+}
+message FillsWindowItem {
+  oneof item {
+    FillsWindowChunk chunk = 1;
+    FillsWindowCompletion completion = 2;
+    // Ends the stream; the window is incomplete.
+    OperationFailure failure = 3;
+  }
+}
+
+message FillsWindowBatch {
+  ExecutionAccountScope account_scope = 1;
+  InstrumentIdentity instrument = 2;
+  Timestamp start_time = 3;
+  Timestamp end_time_exclusive = 4;
+  repeated FillRecord fills = 5;
+  AccountFreshness freshness = 6;
+  repeated RowRefusal refused_rows = 7;
+  repeated NativeExecutionEntry native_entries = 8;
+  bool native_entries_only = 9;
+}
+
+message GetFillsWindowResult {
+  oneof outcome {
+    FillsWindowBatch batch = 1;
+    OperationFailure failure = 2;
+  }
+}
+
+// The timestamps of one named value inside a balance or position record.
+message ValueFreshness {
+  string field = 1;
+  optional Timestamp last_applied_venue_time = 2;
+  Timestamp last_observed_at = 3;
+  optional Timestamp last_corrected_at = 4;
+}

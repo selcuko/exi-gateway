@@ -1,0 +1,163 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/credentials.proto";
+import "exi/v1/market_stream.proto";
+import "exi/v1/private_stream.proto";
+
+// EXI's transport facts, pushed for an operator's display. No consumer reads
+// this stream to decide anything. Each fact names
+// its own scope and observation time. Nothing here summarizes a venue or EXI.
+
+message StreamTransportFactsRequest {}
+
+enum PublicSessionState {
+  PUBLIC_SESSION_STATE_UNSPECIFIED = 0;
+  // Started and not yet connected.
+  PUBLIC_SESSION_STATE_CONNECTING = 1;
+  PUBLIC_SESSION_STATE_CONNECTED = 2;
+  // Lost its connection and is connecting again under the same session.
+  PUBLIC_SESSION_STATE_RECONNECTING = 3;
+  // Ended. A replacement, if any, is a new session.
+  PUBLIC_SESSION_STATE_CLOSED = 4;
+}
+
+// One public WebSocket session of one venue market.
+message PublicSessionFact {
+  ExiVenue venue = 1;
+  MarketType market_type = 2;
+  // Unique per venue within one EXI process.
+  uint64 session_id = 3;
+  // The venue route the session connects to, as EXI names it.
+  string route = 4;
+  uint64 connection_epoch = 5;
+  PublicSessionState state = 6;
+  // Topics the session carried when `observed_at` was taken. A fact is sent
+  // when the state changes, not when a topic is added or removed.
+  uint32 topic_count = 7;
+  Timestamp observed_at = 8;
+  // Why the session is not connected, or a subscription the venue refused on
+  // a connected session.
+  optional Problem problem = 9;
+}
+
+enum TransportContainmentState {
+  TRANSPORT_CONTAINMENT_STATE_UNSPECIFIED = 0;
+  // Failures contained the origin; EXI's recovery work waits for a probe.
+  TRANSPORT_CONTAINMENT_STATE_OPEN = 1;
+  // A recovery probe is in flight.
+  TRANSPORT_CONTAINMENT_STATE_PROBING = 2;
+  // A reply was decoded; the incident is over.
+  TRANSPORT_CONTAINMENT_STATE_RECOVERED = 3;
+}
+
+enum TransportFailurePhase {
+  TRANSPORT_FAILURE_PHASE_UNSPECIFIED = 0;
+  TRANSPORT_FAILURE_PHASE_PRE_DISPATCH_BUILD = 1;
+  TRANSPORT_FAILURE_PHASE_PRE_WRITE_CONNECT = 2;
+  TRANSPORT_FAILURE_PHASE_WRITE_OR_RESPONSE = 3;
+  TRANSPORT_FAILURE_PHASE_RESPONSE_BODY = 4;
+  TRANSPORT_FAILURE_PHASE_UNDECODABLE_RESPONSE = 5;
+}
+
+// One contained authenticated REST origin, identified by its incident.
+message TransportContainmentFact {
+  string origin = 1;
+  string incident_id = 2;
+  TransportContainmentState state = 3;
+  Timestamp opened_at = 4;
+  // Present while the incident is open or probing.
+  optional Timestamp next_probe_at = 5;
+  // The phase of the latest failure.
+  TransportFailurePhase last_failure_phase = 6;
+  uint64 failed_count = 7;
+  // EXI's own recovery work that waited for the probe lane.
+  uint64 suppressed_count = 8;
+  // Consumer calls attempted through the containment.
+  uint64 consumer_attempt_count = 9;
+  Timestamp observed_at = 10;
+}
+
+enum VenueDeferralScope {
+  VENUE_DEFERRAL_SCOPE_UNSPECIFIED = 0;
+  // Every authenticated call on one origin.
+  VENUE_DEFERRAL_SCOPE_ORIGIN = 1;
+  // New orders of one account on one market.
+  VENUE_DEFERRAL_SCOPE_ORDER_COUNT = 2;
+  // Credential-free reads of one venue market.
+  VENUE_DEFERRAL_SCOPE_PUBLIC = 3;
+}
+
+// A venue's own statement not to send until a stated time. The fact ends at
+// `expires_at`; no later item announces the expiry.
+message VenueDeferralFact {
+  ExiVenue venue = 1;
+  MarketType market_type = 2;
+  VenueDeferralScope scope = 3;
+  optional string origin = 4;
+  optional AccountIdentity account = 5;
+  // The venue's code, kind or text for the refusal, verbatim.
+  string venue_evidence = 6;
+  Timestamp observed_at = 7;
+  Timestamp expires_at = 8;
+}
+
+enum ConsumerStreamKind {
+  CONSUMER_STREAM_KIND_UNSPECIFIED = 0;
+  CONSUMER_STREAM_KIND_MARKET_DATA = 1;
+  CONSUMER_STREAM_KIND_BOOK = 2;
+  CONSUMER_STREAM_KIND_PRIVATE_EVENTS = 3;
+}
+
+// One open or closed consumer stream.
+message ConsumerStreamFact {
+  // Unique within one EXI process.
+  uint64 stream_id = 1;
+  ConsumerStreamKind kind = 2;
+  // The client identifier the call carried.
+  string client_id = 3;
+  // The name the consumer gave the stream, for a market-data stream.
+  optional string consumer = 4;
+  DemandClass demand_class = 5;
+  Timestamp opened_at = 6;
+  // Present once the stream has closed.
+  optional Timestamp closed_at = 7;
+  // A market-data stream's answer for each requested feed.
+  repeated FeedAdmissionResult admissions = 8;
+  // A book stream's instrument.
+  optional InstrumentIdentity instrument = 9;
+  // A private-event stream's account and scopes.
+  optional AccountIdentity account = 10;
+  repeated PrivateStreamScope private_scopes = 11;
+}
+
+// EXI stopped every private source of an account because its key was retired
+// or replaced. The account's private-source facts end here; a replacement key
+// starts new ones.
+message PrivateSourcesStopped {
+  AccountIdentity account = 1;
+  Timestamp observed_at = 2;
+}
+
+// Every fact open when the subscription started has been sent. Session and
+// stream identities are unique only within the EXI process `producer` names.
+message CurrentTransportFactsSent {
+  Timestamp sent_at = 1;
+  ProducerIdentity producer = 2;
+}
+
+message TransportFactItem {
+  oneof item {
+    PublicSessionFact public_session = 1;
+    PrivateStreamStatus private_source = 2;
+    TransportContainmentFact containment = 3;
+    VenueDeferralFact deferral = 4;
+    ConsumerStreamFact consumer_stream = 5;
+    CurrentTransportFactsSent current_facts_sent = 6;
+    // A venue's current key generation; a retired one is sent once.
+    CredentialGeneration credential = 7;
+    PrivateSourcesStopped private_sources_stopped = 8;
+  }
+}

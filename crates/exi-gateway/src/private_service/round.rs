@@ -1,0 +1,785 @@
+//! Round for private service.
+
+use super::*;
+
+/// One round's venue read in flight, and whose work it is: EXI's scheduled
+/// round, or the round a consumer's venue-fresh read asked for.
+pub(super) struct RoundTask {
+    pub(super) handle: JoinHandle<()>,
+    pub(super) origin: AuthenticatedTransportCallOrigin,
+}
+
+/// Start one round's venue read in its own task. A restart tears down this read
+/// alone; the source's worker records and publishes what it returns inline, so
+/// a shutdown abort can interrupt that work too.
+///
+/// The source's queue goes to the store first, so the round reads the venue
+/// with every queued order recorded and writes each fill it reads in this
+/// round. A store that does not answer leaves the queue as it was, and the
+/// round reads the venue anyway.
+pub(super) async fn start_round(
+    round: &mut Option<RoundTask>,
+    source: &RoundSource,
+    publisher: &Publisher,
+    origin: AuthenticatedTransportCallOrigin,
+) {
+    if round.is_some() {
+        return;
+    }
+    // Each round asks the store again: an earlier mark would hold a quiet
+    // source degraded after Postgres recovered.
+    source.shared.state.lock().store_unanswered = None;
+    flush_pending(&source.shared, publisher).await;
+    let (round_id, known_orders) = {
+        let mut state = source.shared.state.lock();
+        // Overflow evidence a failed write left out of the file is written
+        // again at each round until a write succeeds.
+        if state.overflow.unwritten.is_some() {
+            state.write_overflow(&[]);
+        }
+        state.picture.begin_correction();
+        state.repair_generation = state.repair_generation.wrapping_add(1);
+        state.repair_round = Some(state.repair_generation);
+        state.round_started_ms = epoch_ms();
+        (
+            state.repair_generation,
+            state.picture.open_orders(None, None, None),
+        )
+    };
+    let shared = Arc::clone(&source.shared);
+    let backend = Arc::clone(&source.backend);
+    let account = source.account.clone();
+    let client_id = source.client_id.clone();
+    let commands = source.commands.clone();
+    let handle = tokio::spawn(async move {
+        let caller = crate::ExiClient::new(&client_id).with_deadline(Some(
+            tokio::time::Instant::now() + CORRECTION_ROUND_DEADLINE,
+        ));
+        let scope = if origin.is_consumer() {
+            caller.scope()
+        } else {
+            caller.scope().recovery()
+        };
+        let evidence = |snapshots: &[v1::AccountSnapshot], orders: &[&v1::OrderRecord]| {
+            let (prior, pending, earliest) = {
+                let state = shared.state.lock();
+                let earliest: Vec<(CorrectionInstrument, v1::Timestamp)> = state
+                    .overflow
+                    .instruments
+                    .iter()
+                    .filter_map(|instrument| {
+                        Some((instrument.selection.clone(), instrument.earliest.clone()?))
+                    })
+                    .collect();
+                (
+                    state.picture.accounts.clone(),
+                    state.fills_pending.clone(),
+                    earliest,
+                )
+            };
+            let found = picture::fills_evidence(&prior, snapshots, orders)?;
+            let mut selected = found.instruments;
+            selected.extend(pending.instruments);
+            let mut moved = pending.assets;
+            for (wallet, assets) in found.moved_assets {
+                moved.entry(wallet).or_default().extend(assets);
+            }
+            let mut unresolved_assets = BTreeMap::new();
+            let mut problem = None;
+            for (wallet, assets) in moved {
+                if assets.len() < 2 || !shared.carries_fact(wallet, v1::MarketType::Spot as i32) {
+                    continue;
+                }
+                match backend.spot_pairs(account.venue, &assets) {
+                    Ok(pairs) => {
+                        selected.extend(pairs.into_iter().map(|instrument| CorrectionInstrument {
+                            scope: v1::ExecutionAccountScope {
+                                account: Some(account.clone()),
+                                wallet,
+                            },
+                            instrument,
+                        }))
+                    }
+                    Err(failure) => {
+                        problem.get_or_insert(failure);
+                        unresolved_assets.insert(wallet, assets);
+                    }
+                }
+            }
+            let mut distinct: Vec<CorrectionInstrument> = Vec::new();
+            for selection in selected {
+                if shared.covers(&selection) && !distinct.contains(&selection) {
+                    distinct.push(selection);
+                }
+            }
+            Ok(crate::venue_execution::RoundEvidence {
+                selected: distinct,
+                earliest,
+                unresolved_assets,
+                problem,
+            })
+        };
+        let read = backend
+            .account_projection(
+                scope,
+                &account,
+                shared.source.wallet,
+                &evidence,
+                &known_orders,
+            )
+            .await;
+        let _ = commands
+            .send(SourceCommand::RoundRead {
+                round_id,
+                read: Box::new(read),
+            })
+            .await;
+    });
+    *round = Some(RoundTask { handle, origin });
+}
+
+/// Read again for the round in flight, keeping whose work it is.
+pub(super) async fn restart_round(
+    round: &mut Option<RoundTask>,
+    source: &RoundSource,
+    publisher: &Publisher,
+) {
+    let origin = round
+        .as_ref()
+        .map_or(AuthenticatedTransportCallOrigin::ExiRecovery, |task| {
+            task.origin
+        });
+    restart_round_as(round, source, publisher, origin).await;
+}
+
+pub(super) async fn restart_round_as(
+    round: &mut Option<RoundTask>,
+    source: &RoundSource,
+    publisher: &Publisher,
+    origin: AuthenticatedTransportCallOrigin,
+) {
+    if let Some(task) = round.take() {
+        task.handle.abort();
+    }
+    start_round(round, source, publisher, origin).await;
+}
+
+/// The delay EXI's own rate estimate set when it postponed a round's read.
+pub(super) fn postponed_retry_ms(problem: &v1::Problem) -> Option<i64> {
+    if problem.error_id != EXI_POSTPONED_ERROR_ID {
+        return None;
+    }
+    let retry_after = problem.retry_after.as_ref()?;
+    if v1::TimeUnit::try_from(retry_after.unit).ok()? != v1::TimeUnit::Seconds {
+        return None;
+    }
+    i64::try_from(retry_after.duration_value.checked_mul(1_000)?).ok()
+}
+
+/// End a postponed round without touching the source's status. Only EXI's own
+/// round is postponed, so a venue-fresh read keeps waiting for its own round.
+pub(super) fn postpone_round(shared: &SourceShared, problem: v1::Problem) {
+    let mut state = shared.state.lock();
+    state.repair_round = None;
+    state.picture.end_correction();
+    state.correction_problem = Some(problem);
+}
+
+/// Settle a finished round on its source's state and status.
+pub(super) fn finish_round(shared: &SourceShared, publisher: &Publisher, outcome: RoundOutcome) {
+    publisher.publish_status(shared, |state, stream, observed_ms| {
+        state.repair_round = None;
+        state.picture.end_correction();
+        state.correction_problem = outcome.problem.clone();
+        let settled = outcome.problem.is_none()
+            && state.pending.is_empty()
+            && state.overflow.instruments.is_empty();
+        state.picture.gap = !settled || !state.connected;
+        if settled {
+            state.picture.last_corrected_at = producer_timestamp_now().ok();
+        }
+        match outcome.problem {
+            Some(problem) => stream.fail_repair(problem, observed_ms),
+            None if state.connected => {
+                stream.complete_repair(outcome.fills_problem.clone(), observed_ms)
+            }
+            None => stream.status(observed_ms),
+        }
+    });
+    shared
+        .rounds
+        .send_modify(|rounds| *rounds = rounds.wrapping_add(1));
+}
+
+/// One problem naming every instrument whose fills correction stopped.
+pub(super) fn failed_instruments_problem(
+    failed: &[(CorrectionInstrument, v1::Problem)],
+) -> Option<v1::Problem> {
+    let (_, first) = failed.first()?;
+    let mut problem = first.clone();
+    let instruments = failed
+        .iter()
+        .map(|(selection, problem)| {
+            format!(
+                "{} in wallet {}: {}",
+                selection.instrument.instrument_id,
+                wallet_name(selection.scope.wallet),
+                problem.detail
+            )
+        })
+        .collect::<Vec<_>>();
+    problem.detail = format!(
+        "fills correction stopped for {}; other instruments advanced",
+        instruments.join("; ")
+    );
+    Some(problem)
+}
+
+/// Write again the facts of this source, then the account-level records, the
+/// store did not answer for, in the order they arrived. A run of fills goes
+/// out together on one connection, each its own statement, so their round
+/// trips overlap; every other fact goes out on its own. The queue stays in the
+/// source's state, and each fact leaves it only when its own write succeeds or
+/// is refused, so a flush that is interrupted loses none. The flush stops at
+/// the first fact the store does not answer: that fact and every later one the
+/// store did not take keep their place, ahead of any fact queued meanwhile, so
+/// an unreachable store holds the source's worker for one connect timeout at
+/// most.
+pub(super) async fn flush_pending(shared: &SourceShared, publisher: &Publisher) {
+    use v1::private_event_payload::Payload;
+    loop {
+        let run: Vec<PendingFact> = {
+            let state = shared.state.lock();
+            let fills = state
+                .pending
+                .iter()
+                .take_while(|fact| matches!(fact.payload, Payload::Fill(_)))
+                .count();
+            state.pending.iter().take(fills.max(1)).cloned().collect()
+        };
+        let Some(fact) = run.first() else {
+            break;
+        };
+        let answers = if matches!(fact.payload, Payload::Fill(_)) {
+            let facts: Vec<_> = run
+                .iter()
+                .map(|fact| (&fact.scope, &fact.payload))
+                .collect();
+            record_fills(&publisher.store, &publisher.account, &facts).await
+        } else {
+            vec![record_fact(
+                &publisher.store,
+                &publisher.account,
+                &fact.scope,
+                &fact.payload,
+            )
+            .await
+            .map(|recorded| recorded.new)]
+        };
+        {
+            let mut state = shared.state.lock();
+            // The run's facts still queued lead the queue in their order:
+            // facts queued meanwhile join its end, and a fact another write
+            // settled meanwhile has left it.
+            let mut kept = 0;
+            for (fact, answer) in run
+                .iter()
+                .zip(answers.iter().map(Some).chain(std::iter::repeat(None)))
+            {
+                let queued = state.queued_at(kept, &fact.payload);
+                match answer {
+                    // The run was not sent past its first fact.
+                    None => kept += usize::from(queued),
+                    Some(written @ Err(FactRecordProblem::Unavailable(problem))) => {
+                        note_store_answer(&mut state, &fact.identity, written);
+                        if queued {
+                            state.pending[kept].problem = problem.clone();
+                            kept += 1;
+                        }
+                    }
+                    Some(written) => {
+                        if let Err(FactRecordProblem::Refused(problem)) = written {
+                            tracing::error!(detail = %problem.detail, "the record refuses a venue fact; it is reported and not retried");
+                        }
+                        if queued {
+                            state.dequeue(kept);
+                        }
+                        state.settle_refused(
+                            &fact.identity,
+                            &fact.scope,
+                            &fact.payload,
+                            written.as_ref().err(),
+                        );
+                        note_store_answer(&mut state, &fact.identity, written);
+                    }
+                }
+            }
+            if answers.len() < run.len()
+                || answers
+                    .iter()
+                    .any(|answer| matches!(answer, Err(FactRecordProblem::Unavailable(_))))
+            {
+                return;
+            }
+        }
+        // An older order update written late must not leave the durable order
+        // behind a newer venue state the picture holds: write that state after
+        // it. A newer state the store does not answer for is queued itself.
+        let newest = match &fact.payload {
+            Payload::Order(record) => shared.state.lock().picture.newer_order(record).cloned(),
+            _ => None,
+        };
+        if let Some(newest) = newest {
+            let payload = Payload::Order(Box::new(newest));
+            let written =
+                record_fact(&publisher.store, &publisher.account, &fact.scope, &payload).await;
+            if let Err(FactRecordProblem::Refused(problem)) = &written {
+                tracing::error!(detail = %problem.detail, "the record refuses a venue fact; it is reported and not retried");
+            }
+            let mut state = shared.state.lock();
+            state.settle(
+                &fact.identity,
+                &fact.scope,
+                &payload,
+                written.as_ref().err(),
+            );
+            note_store_answer(&mut state, &fact.identity, &written);
+            if matches!(written, Err(FactRecordProblem::Unavailable(_))) {
+                return;
+            }
+        }
+    }
+    if let Some(problem) = publisher.flush_account_pending().await {
+        shared.state.lock().store_unanswered.get_or_insert(problem);
+    }
+}
+
+pub(super) async fn apply_correction(
+    shared: &Arc<SourceShared>,
+    publisher: &Publisher,
+    mut read: AccountProjectionRead,
+) -> RoundOutcome {
+    let store = &publisher.store;
+    let observed_at = match producer_timestamp_now() {
+        Ok(time) => time,
+        Err(error) => return RoundOutcome::failed(dependency_problem(&error.to_string())),
+    };
+    for order in &mut read.open_orders {
+        if let Err(problem) = attribute_order(order, store.namespaces()) {
+            tracing::error!(source = ?shared.source, detail = %problem.detail, "a corrected order has no attributable namespace");
+        }
+    }
+    let corrections = {
+        let mut state = shared.state.lock();
+        match state.picture.correct(
+            &read.snapshots,
+            &read.open_orders,
+            &read.refused_orders,
+            &read.refused_positions,
+            &read.absences,
+            &observed_at,
+        ) {
+            Ok(corrections) => corrections,
+            Err(detail) => return RoundOutcome::failed(dependency_problem(&detail)),
+        }
+    };
+    for correction in corrections {
+        let _ = publisher.sender.send(Broadcast {
+            item: v1::PrivateStreamItem {
+                item: Some(v1::private_stream_item::Item::Correction(Box::new(
+                    correction,
+                ))),
+            },
+            markets: Arc::clone(&shared.markets),
+        });
+    }
+    // A correction notice is bookkeeping. Publish the resulting account fact
+    // once per wallet so subscribers receive changed balances and positions
+    // too. The correction already applied each field with its own clock, so
+    // the combined snapshot is published, not applied again.
+    for snapshot in &read.snapshots {
+        let Some(scope) = &snapshot.account_scope else {
+            return RoundOutcome::failed(dependency_problem("corrected account lacks scope"));
+        };
+        let Some(current) = shared
+            .state
+            .lock()
+            .picture
+            .account(scope.wallet, &observed_at)
+        else {
+            return RoundOutcome::failed(dependency_problem(
+                "corrected account picture is missing",
+            ));
+        };
+        let Some(market_type) = shared.markets.first().copied() else {
+            continue;
+        };
+        publisher.announce(
+            shared,
+            SourceFact {
+                scope: scope.clone(),
+                market_type,
+                payload: v1::PrivateEventPayload {
+                    payload: Some(v1::private_event_payload::Payload::AccountUpdate(
+                        v1::PrivateAccountUpdate {
+                            snapshot: Some(current.clone()),
+                        },
+                    )),
+                },
+                source_timestamp: current.source_update_time.clone(),
+                source_sequence: None,
+                venue_event_id: None,
+                received_at_ms: epoch_ms(),
+            },
+        );
+    }
+    for record in &read.open_orders {
+        let Some((scope, market_type)) = record.order.as_ref().and_then(|reference| {
+            Some((
+                reference.account_scope.clone()?,
+                reference.instrument.as_ref()?.market_type,
+            ))
+        }) else {
+            return RoundOutcome::failed(dependency_problem("corrected order lacks scope"));
+        };
+        publisher
+            .record_and_publish(
+                shared,
+                correction_fact(
+                    scope,
+                    market_type,
+                    v1::private_event_payload::Payload::Order(Box::new(record.clone())),
+                    record.source_time.clone(),
+                ),
+                true,
+            )
+            .await;
+    }
+    for absent in &read.absences {
+        let Some((scope, market_type)) = absent.order.as_ref().and_then(|selector| {
+            Some((
+                selector.account_scope.clone()?,
+                selector.instrument.as_ref()?.market_type,
+            ))
+        }) else {
+            return RoundOutcome::failed(dependency_problem("venue absence lacks scope"));
+        };
+        publisher
+            .record_and_publish(
+                shared,
+                correction_fact(
+                    scope,
+                    market_type,
+                    v1::private_event_payload::Payload::OrderAbsent(absent.clone()),
+                    None,
+                ),
+                true,
+            )
+            .await;
+    }
+    // An instrument whose venue read stopped still records the complete pages
+    // it read before; one with an unrecorded fact records nothing after it.
+    let stopped: Vec<CorrectionInstrument> = read
+        .fills
+        .failed
+        .iter()
+        .map(|(selection, _)| selection.clone())
+        .collect();
+    let mut failed = read.fills.failed;
+    let mut unrecorded_instruments: Vec<CorrectionInstrument> = Vec::new();
+    let mut covered: Vec<(CorrectionInstrument, v1::Timestamp, v1::Timestamp)> = Vec::new();
+    // The complete windows with no row EXI could not express whose every fact
+    // the store answered, recorded or refused, and the instruments with a
+    // window that is not such. A fact the store refuses is reported where its
+    // instrument is read and is never retried, so it does not keep a fact no
+    // queue kept unread.
+    let mut answered: Vec<(CorrectionInstrument, v1::Timestamp, v1::Timestamp)> = Vec::new();
+    let mut unanswered: Vec<CorrectionInstrument> = Vec::new();
+    // Where each instrument's read ended: the end of its last window.
+    let mut read_ends: Vec<(CorrectionInstrument, v1::Timestamp)> = Vec::new();
+    for window in &read.fills.windows {
+        let (Some(scope), Some(instrument), Some(start), Some(end)) = (
+            &window.account_scope,
+            &window.instrument,
+            &window.start_time,
+            &window.end_time_exclusive,
+        ) else {
+            return RoundOutcome::failed(dependency_problem(
+                "fills correction window lacks bounds",
+            ));
+        };
+        let selection = CorrectionInstrument {
+            scope: scope.clone(),
+            instrument: instrument.clone(),
+        };
+        match read_ends
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == selection)
+        {
+            Some((_, read_end)) => {
+                if picture::nanos(end) > picture::nanos(read_end) {
+                    *read_end = end.clone();
+                }
+            }
+            None => read_ends.push((selection.clone(), end.clone())),
+        }
+        let mut unrecorded = None;
+        let mut window_unanswered = false;
+        for fill in &window.fills {
+            let problem = publisher
+                .record_and_publish(
+                    shared,
+                    correction_fact(
+                        scope.clone(),
+                        instrument.market_type,
+                        v1::private_event_payload::Payload::Fill(Box::new(fill.clone())),
+                        fill.transact_time.clone(),
+                    ),
+                    true,
+                )
+                .await;
+            if let Some(problem) = problem {
+                window_unanswered |= matches!(problem, FactRecordProblem::Unavailable(_));
+                unrecorded.get_or_insert(problem.into_problem());
+            }
+        }
+        for entry in &window.native_entries {
+            let problem = publisher
+                .record_and_publish(
+                    shared,
+                    correction_fact(
+                        scope.clone(),
+                        instrument.market_type,
+                        v1::private_event_payload::Payload::NativeExecutionEntry(Box::new(
+                            entry.clone(),
+                        )),
+                        entry.trade_time.clone().or(entry.sequence_time.clone()),
+                    ),
+                    true,
+                )
+                .await;
+            if let Some(problem) = problem {
+                window_unanswered |= matches!(problem, FactRecordProblem::Unavailable(_));
+                unrecorded.get_or_insert(problem.into_problem());
+            }
+        }
+        if window.native_entries_only {
+            let mut state = shared.state.lock();
+            state.picture.native_entries_only = true;
+            state.picture.gap = true;
+            failed.push((
+                selection,
+                dependency_problem("native source-entry correction coverage is not established"),
+            ));
+            // Source rows are retained; their unresolved correction algebra and
+            // posting-window coverage cannot certify ordinary account recovery.
+            continue;
+        }
+        // A row the venue answered that EXI could not express, such as a fill
+        // whose order it could not read, may be expressed on the next read, so
+        // its window does not count.
+        if window_unanswered || !window.refused_rows.is_empty() {
+            if !unanswered.contains(&selection) {
+                unanswered.push(selection.clone());
+            }
+        } else if window.freshness.is_none() {
+            answered.push((selection.clone(), start.clone(), end.clone()));
+        }
+        // A refused row is a source fact the record does not hold.
+        if !window.refused_rows.is_empty() {
+            unrecorded.get_or_insert_with(|| {
+                dependency_problem(&format!(
+                    "the venue returned {} fill rows EXI cannot express",
+                    window.refused_rows.len()
+                ))
+            });
+        }
+        // Coverage never advances past a fact the record does not hold.
+        if unrecorded_instruments.contains(&selection) {
+            continue;
+        }
+        let problem = match unrecorded {
+            Some(problem) => Some(problem),
+            None if window.freshness.is_some() => continue,
+            None => match store_unanswered(shared) {
+                Some(problem) => Some(problem),
+                None => store
+                    .record_correction(&selection, start, end, &observed_at)
+                    .await
+                    .err()
+                    .map(|error| note_store_error(shared, &error)),
+            },
+        };
+        match problem {
+            Some(problem) => {
+                if !failed.iter().any(|(candidate, _)| *candidate == selection) {
+                    failed.push((selection.clone(), problem));
+                }
+                unrecorded_instruments.push(selection);
+            }
+            None => covered.push((selection, start.clone(), end.clone())),
+        }
+    }
+    let mut coverage = Vec::new();
+    for (selection, start, end) in covered {
+        if failed.iter().any(|(candidate, _)| *candidate == selection) {
+            continue;
+        }
+        let request = v1::GetFillsWindowRequest {
+            context: None,
+            account_scope: Some(selection.scope.clone()),
+            instrument: Some(selection.instrument.clone()),
+            start_time: Some(start),
+            end_time_exclusive: Some(end),
+        };
+        let problem = match store_unanswered(shared) {
+            Some(problem) => problem,
+            None => match store.fills_coverage(&request).await {
+                Ok(Some((start, end))) => {
+                    coverage.push((selection, start, end));
+                    continue;
+                }
+                Ok(None) => {
+                    dependency_problem("a completed correction has no durable coverage record")
+                }
+                Err(error) => note_store_error(shared, &error),
+            },
+        };
+        failed.push((selection, problem));
+    }
+    // Only instruments whose every page recorded are reported covered.
+    coverage
+        .retain(|(selection, _, _)| !failed.iter().any(|(candidate, _)| candidate == selection));
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    let mut scopes: Vec<v1::FillsCorrectionScope> = Vec::new();
+    for (selection, start, end) in coverage {
+        starts.push(start);
+        ends.push(end);
+        let scope = v1::FillsCorrectionScope {
+            account_scope: Some(selection.scope),
+            instrument: Some(selection.instrument),
+        };
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    // The declared set names every instrument the round's evidence selected,
+    // including one whose read failed; the scopes name only those actually
+    // covered. A round that read no instrument, such as one whose evidence
+    // could not be read, leaves both as they were.
+    if read.fills.problem.is_none() {
+        let mut declared: Vec<v1::InstrumentIdentity> = Vec::new();
+        for selection in read.fills.declared {
+            if !declared.contains(&selection.instrument) {
+                declared.push(selection.instrument);
+            }
+        }
+        let mut state = shared.state.lock();
+        state.picture.correction_instruments = declared;
+        state.picture.correction_scopes = scopes;
+        state.picture.correction_start = starts.into_iter().max_by_key(picture::nanos);
+        state.picture.correction_end = ends.into_iter().min_by_key(picture::nanos);
+    }
+    // A store that did not answer this round is the round's problem; the
+    // facts it did not take wait in the source's pending queue.
+    // What this round could not read waits for the next one; a round that
+    // read no instrument leaves the pending evidence as it was.
+    // Only a round that started after the last fact no queue kept overflowed
+    // counts for those facts: coverage read before a fact arrived does not
+    // stand for it. Each answered window such a round read that covers the
+    // instrument's read start moves that start to the window's end. The
+    // evidence leaves once this round has carried the start to the end of the
+    // instrument's read and that read did not stop; a fact with no venue time
+    // leaves it once such a read answered every fact. Each move and each
+    // removal is written to the file before the round ends, with any evidence
+    // an earlier failed write left out.
+    let fills_pending = {
+        let mut state = shared.state.lock();
+        let round_started_ms = state.round_started_ms;
+        let mut moved = false;
+        let mut cleared = Vec::new();
+        state.overflow.instruments.retain_mut(|instrument| {
+            let selection = &instrument.selection;
+            let Some((_, read_end)) = read_ends
+                .iter()
+                .find(|(candidate, _)| candidate == selection)
+            else {
+                return true;
+            };
+            if instrument.last_ms >= round_started_ms {
+                return true;
+            }
+            let mut carried = false;
+            for (candidate, start, end) in &answered {
+                let from = instrument.earliest.as_ref().and_then(picture::nanos);
+                if candidate == selection
+                    && matches!(
+                        (picture::nanos(start), from, picture::nanos(end)),
+                        (Some(start), Some(from), Some(end)) if start <= from && from < end
+                    )
+                {
+                    instrument.earliest = Some(end.clone());
+                    carried = true;
+                }
+            }
+            let read_through = match &instrument.earliest {
+                Some(from) => {
+                    carried
+                        && matches!(
+                            (picture::nanos(from), picture::nanos(read_end)),
+                            (Some(from), Some(end)) if from >= end
+                        )
+                }
+                None => {
+                    answered
+                        .iter()
+                        .any(|(candidate, _, _)| candidate == selection)
+                        && !unanswered.contains(selection)
+                }
+            };
+            let kept = stopped.contains(selection) || !read_through;
+            if !kept {
+                cleared.push(selection.clone());
+            }
+            moved |= carried;
+            kept
+        });
+        if moved || !cleared.is_empty() || state.overflow.unwritten.is_some() {
+            state.write_overflow(&cleared);
+        }
+        if state.overflow.instruments.is_empty() {
+            state.overflow.unqueued = 0;
+        }
+        if read.fills.problem.is_none() {
+            state.fills_pending = FillsPending {
+                instruments: failed
+                    .iter()
+                    .map(|(selection, _)| selection.clone())
+                    .collect(),
+                assets: read.unresolved_assets,
+            };
+        }
+        let overflowed: Vec<CorrectionInstrument> = state
+            .overflow
+            .instruments
+            .iter()
+            .map(|instrument| instrument.selection.clone())
+            .collect();
+        for selection in overflowed {
+            if !state.fills_pending.instruments.contains(&selection) {
+                state.fills_pending.instruments.push(selection);
+            }
+        }
+        !state.fills_pending.is_empty()
+    };
+    RoundOutcome {
+        problem: store_unanswered(shared),
+        fills_problem: read
+            .fills
+            .problem
+            .or(read.evidence_problem)
+            .or_else(|| failed_instruments_problem(&failed)),
+        fills_pending,
+    }
+}

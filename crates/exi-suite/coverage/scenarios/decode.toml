@@ -1,0 +1,657 @@
+# The decode tier's scenario and its claims on EXI's units. Each rule and
+# every control its run plants has a claim; docs/operations/test-suite.md
+# states what the tier judges.
+
+[[scenario]]
+name = "all"
+
+[[scenario.claim]]
+unit = "exi_venues::venue::decoder::RawVenueFrame::new"
+grade = "partial"
+judges = "The decode rule provenance: A versioned capture's hashes, frame records, sessions and stream counts agree, and every recorded frame reaches the decoder once as a raw frame with the capture's receive time; the control omits a recorded frame."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "The manifest, hashes and session counts are checked by the suite before any frame is constructed; this unit receives them",
+    "A legacy manifest is judged only by whether its streams appear in its bytes",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::binance::catalog::decode_catalog"
+grade = "partial"
+judges = "The decode rule catalog: The retained Binance catalog bodies decode, and every demanded instrument appears in them; the control removes a demanded instrument."
+oracle = "docs/venues/binance.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' catalogs, and catalog fields beyond instrument membership",
+    "The catalog's time is compared with the capture clock, not with the venue",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::kraken::public::KrakenFrameDecoder::decode"
+grade = "partial"
+judges = "The decode rule decode: Every Kraken frame with the required retained input decodes; the control makes the decoder refuse a frame."
+oracle = "docs/venues/kraken.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' decoders",
+    "Frames whose required input the capture does not retain",
+]
+
+[[scenario.claim]]
+unit = "exi_contract::orderbook::OrderBook::try_apply_snapshot"
+grade = "partial"
+judges = "The decode rule decode: Every retained Kraken spot book snapshot enters the native ladder, and the ladder's levels reproduce the checksum Kraken sends with it; a snapshot the ladder refuses fails its frame's decode."
+oracle = "docs/venues/kraken.md#spot-book-checksum"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Kraken's checksum covers the ten best levels a side; every level of a native-full futures snapshot is checked by exi-suite's external test tests/kraken_raw_depth.rs, which the map registers no tier for",
+    "Other venues' snapshots are not checked against a venue checksum",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::gateio::public::GateFrameDecoder::decode"
+grade = "partial"
+judges = "The decode rule coverage: Topics with judgeable market facts publish, and a documented skipped input succeeds without publishing; controls silence a topic and publish a skipped classification as a trade."
+oracle = "docs/venues/gateio.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues; each venue's skipped-input list comes from its documentation, not from this unit",
+    "The public matrix's topic coverage is judged by the matrix builder",
+]
+
+[[scenario.claim]]
+unit = "exi_contract::public_matrix::is_supported"
+grade = "partial"
+judges = "The decode rule family: Every published family is declared for its venue and market and carries its own payload; the control publishes a trade under another family."
+oracle = "docs/contract/overview.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "The declared absence of a family is judged by the matrix builder",
+    "A family's payload is checked per event, not across every optional field",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::kucoin::public::KucoinFrameDecoder::decode"
+grade = "partial"
+judges = "The decode rule symbol: Every published symbol is stated by the frame or recorded by the capture; the control publishes a symbol no frame states."
+oracle = "docs/venues/kucoin.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' decoders",
+    "Symbols that only the capture's manifest records",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::mexc::MexcFrameDecoder::decode"
+grade = "partial"
+judges = "The decode rule value: Every exact value was stated in the epoch, or is a contract count the venue documents converted by the factor the retained catalog states; the control plants a digit no frame states."
+oracle = "docs/venues/mexc.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' decoders",
+    "The catalog factors and documented counts are pinned by the rule, not by this unit",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::coinbase::public::Decoder::decode"
+grade = "partial"
+judges = "The decode rule identity: Trade ids, trade sides and sequence bounds are the frame's; controls plant a trade id no frame states and a side the frame does not state."
+oracle = "docs/venues/coinbase.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' decoders",
+    "The identity of families other than trades",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::bybit::BybitFrameDecoder::decode"
+grade = "partial"
+judges = "The decode rule chain: A reported predecessor is stated by the frame or is where the same feed's previous event ended in this epoch; the control plants a predecessor no chain states."
+oracle = "docs/venues/bybit.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "History-frame predecessors only where a retained capture states them",
+    "Other venues' chain shapes",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::event::source_timestamp"
+grade = "partial"
+judges = "The decode rule time: A venue time is one the frame states in any unit, and every time lies within a day of the capture; the receive time is copied; controls read a time in the wrong unit and shift the receive time."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "The wrong-unit and receive-shift controls are applied to decoded events by the suite; this unit attaches the source time the decoder read",
+    "Venue-specific time fields are judged per rule, not by this attachment",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::event::depth_parameters"
+grade = "partial"
+judges = "The decode rule parameters: An event of a demanded feed carries the demanded interval and depth; the control publishes parameters that were not demanded."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Book interests and demand classes other than the public feed's",
+    "A venue's declared depth limits are judged by its declaration, not here",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::okx::public::OkxFrameDecoder::decode"
+grade = "partial"
+judges = "The decode rule magnitude: One instrument's reported prices stay within half to twice its median captured trade price, and a funding rate stays within the 5% per-period bound; controls plant a thousandfold price, a swapped price and quantity, and a funding rate in currency units."
+oracle = "docs/venues/okx.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Venues whose retained trades do not establish a median band",
+    "Native Kraken book prices are judged against source values, not a band",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::binance::decode_bbo"
+grade = "partial"
+judges = "The decode rule book: A BBO and a depth snapshot are not crossed, and a candle's low and high bound its open and close; controls swap BBO sides and a candle's high and low."
+oracle = "docs/contract/overview.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "The native Kraken book levels are judged by the retained raw-depth test",
+    "Book continuity across snapshots and deltas is judged by the book rules, not this decode",
+]
+
+[[scenario.claim]]
+unit = "exi_contract::market_data::NormalizedMarketEvent::validate_contract"
+grade = "partial"
+judges = "The decode rule contract: The event, stamped as EXI's market hub stamps it, passes the contract's validation; the control stamps an event the contract refuses."
+oracle = "docs/contract/overview.md"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Only the event's own contract fields are validated; cross-event identity and values are other rules",
+    "The contract version is pinned by the suite, not by this unit",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::decoder::RawVenueFrame::new"
+grade = "smoke"
+judges = "Control: a recorded frame is omitted (decode provenance). A recorded frame is omitted from the capture manifest, and the pass must report the missing frame rather than decode a short stream."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::binance::catalog::decode_catalog"
+grade = "smoke"
+judges = "Control: a demanded instrument is missing from the catalog (decode catalog). A demanded instrument is removed from the retained catalog, and the catalog rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::kraken::public::KrakenFrameDecoder::decode"
+grade = "smoke"
+judges = "Control: the decoder refuses a frame (decode decode). The decoder is handed a frame it must refuse, and the decode rule must report the refusal."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::gateio::public::GateFrameDecoder::decode"
+grade = "smoke"
+judges = "Control: a topic publishes nothing (decode coverage). A topic with judgeable facts publishes nothing, and the coverage rule must report the silence."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::gateio::public::GateFrameDecoder::decode"
+grade = "smoke"
+judges = "Control: a skipped classification publishes a trade (decode coverage). A classification the venue documents as skipped is published as a trade, and the coverage rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_contract::public_matrix::is_supported"
+grade = "smoke"
+judges = "Control: a trade under another family (decode family). A trade is published under another family, and the family rule must report the undeclared family."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::kucoin::public::KucoinFrameDecoder::decode"
+grade = "smoke"
+judges = "Control: a symbol no frame states (decode symbol). A symbol no frame states is published, and the symbol rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::mexc::MexcFrameDecoder::decode"
+grade = "smoke"
+judges = "Control: a price with a digit no frame states (decode value). A price carries a digit no frame states, and the value rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::coinbase::public::Decoder::decode"
+grade = "smoke"
+judges = "Control: a trade id no frame states (decode identity). A trade id no frame states is published, and the identity rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::coinbase::public::Decoder::decode"
+grade = "smoke"
+judges = "Control: a trade side the frame does not state (decode identity). A trade side the frame does not state is published, and the identity rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::bybit::BybitFrameDecoder::decode"
+grade = "smoke"
+judges = "Control: a predecessor no chain states (decode chain). A predecessor no chain states is published, and the chain rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::event::source_timestamp"
+grade = "smoke"
+judges = "Control: a venue time read in the wrong unit (decode time). A venue time is read in the wrong unit, and the time rule must report the out-of-window instant."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::event::source_timestamp"
+grade = "smoke"
+judges = "Control: a receive time the frame was not given (decode time). A receive time the frame was not given is stamped, and the time rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::event::depth_parameters"
+grade = "smoke"
+judges = "Control: an interval or depth that was not demanded (decode parameters). An event carries an interval or depth that was not demanded, and the parameters rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::okx::public::OkxFrameDecoder::decode"
+grade = "smoke"
+judges = "Control: a price a thousand times too large (decode magnitude). A price is multiplied by a thousand, and the magnitude rule must report the out-of-band value."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::okx::public::OkxFrameDecoder::decode"
+grade = "smoke"
+judges = "Control: a trade's price and quantity swapped (decode magnitude). A trade's price and quantity are swapped, and the magnitude rule must report the out-of-band value."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::okx::public::OkxFrameDecoder::decode"
+grade = "smoke"
+judges = "Control: a funding rate in currency units (decode magnitude). A funding rate is reported in currency units, and the magnitude rule must report the out-of-bound rate."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::binance::decode_bbo"
+grade = "smoke"
+judges = "Control: a BBO with its sides swapped (decode book). A BBO has its sides swapped, and the book rule must report the crossed book."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::binance::decode_kline"
+grade = "smoke"
+judges = "Control: a candle with its high and low swapped (decode book). A candle has its high and low swapped, and the book rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_contract::market_data::NormalizedMarketEvent::validate_contract"
+grade = "smoke"
+judges = "Control: an event the wire contract refuses (decode contract). An event is stamped with a value the contract refuses, and the contract rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::binance::public_adapter::Adapter::kline_request"
+grade = "partial"
+judges = "The REST rule provenance: A retained REST capture's hashes, requests and answer records agree, and the Binance reader asks the retained question; the pass serves only the retained answer."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "The capture's manifest and hashes are checked by the suite; the reader builds the request",
+    "Other venues' readers",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::okx::catalog::decode_catalog"
+grade = "partial"
+judges = "The REST rule catalog: The retained OKX catalog bodies decode, and every instrument a call names is in them; the control removes the catalog that binds the request."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' catalogs",
+    "Request-symbol comparison is a separate rule",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::history_acquisition::PublicHistoryCall::venue_market"
+grade = "partial"
+judges = "The REST rule request-symbol: Every retained reader call's requested symbol and market are the catalog's stated provenance; one control per retained call plants another instrument, market or the normalized symbol."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Calls whose catalog lacks symbol provenance are not judged, and no control is registered for them",
+    "Venue-specific symbol normalization beyond the catalog's native symbol",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::bybit::historical::FuturesHistory::decode_funding_rates"
+grade = "partial"
+judges = "The REST rule outcome: A retained answer is accepted or refused as the venue's documented envelope states; the control makes a successful answer refused."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' readers",
+    "Error text beyond the documented envelope",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::kraken::historical::FundingHistory::decode_funding_rates"
+grade = "partial"
+judges = "The REST rule scope: A page names the scope the request asked for; the control names another scope."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' readers",
+    "Scopes the capture does not retain",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::mexc::historical::decode_klines"
+grade = "partial"
+judges = "The REST rule bound: A page stays within the venue's documented page size and the requested window; the control overfills a page."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' readers",
+    "Server-side truncation the venue does not state",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::gateio::historical::decode_klines"
+grade = "partial"
+judges = "The REST rule value: Every exact value was stated by the answer, or is a documented count converted by the catalog factor; the control plants a digit the answer does not state."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' readers",
+    "The catalog factors and documented counts are pinned by the rule, not by this unit",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::coinbase::historical::decode_exchange_time"
+grade = "partial"
+judges = "The REST rule time: Every time is stated by the answer in its documented unit and lies within a day of the capture; the control reads a venue time in the wrong unit."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' readers",
+    "Times the answer omits are reported as not judged, not as findings",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::okx::history::trades"
+grade = "partial"
+judges = "The REST rule identity: The OKX trade history reader copies each record's native id and source time from the answer; the control plants an id the answer does not state."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Only the retained OKX trade answer's identity is claimed",
+    "Other venues' identity builders and continuation identity for venues whose captures do not retain it",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::historical::finish_time_page"
+grade = "partial"
+judges = "The REST rule order: Records are in the answer's stated order and a continuation advances; the control reverses a page."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' readers",
+    "Order across pages that a capture does not retain",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::historical::raw_financial_decimal"
+grade = "partial"
+judges = "The REST rule magnitude: A price stays within half to twice its median retained trade price and a funding rate within the 5% bound; controls plant a thousandfold price and a funding rate in currency units."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Venues whose retained trades do not establish a median band",
+    "Candles with no retained trade reference",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::historical::build_kline"
+grade = "partial"
+judges = "The REST rule book: A kline's low and high bound its open and close; the control swaps them."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Other venues' readers",
+    "Open and close equal to the bounds is accepted",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::history_acquisition::PublicHistoryCall::validate_contract"
+grade = "partial"
+judges = "The REST rule contract: The request and reply, stamped as EXI's history reader stamps them, pass the contract's validation; the control plants an answer the contract refuses."
+oracle = "docs/operations/test-suite.md#what-the-decode-tier-judges"
+oracle_kind = "independent"
+known = []
+gaps = [
+    "Only the carrier's own contract fields are validated; values are other rules",
+    "The contract version is pinned by the suite",
+]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::binance::public_adapter::Adapter::kline_request"
+grade = "smoke"
+judges = "Control: a retained answer differs from its hash (REST provenance). A retained answer's bytes differ from the manifest hash, and the REST provenance check must report the integrity difference."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::okx::catalog::decode_catalog"
+grade = "smoke"
+judges = "Control: a called instrument is missing from the catalog (REST catalog). A called instrument is missing from the retained catalog, and the REST catalog rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::history_acquisition::PublicHistoryCall::venue_market"
+grade = "smoke"
+judges = "Control: a request names another instrument, market or the normalized symbol (REST request-symbol). For each retained reader call the pass plants the normalized symbol, another instrument's native symbol and another retained market's native symbol, and every planted form must report a request-symbol finding."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::bybit::historical::FuturesHistory::decode_funding_rates"
+grade = "smoke"
+judges = "Control: a successful venue answer is refused (REST outcome). A successful venue answer is presented as refused, and the outcome rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::kraken::historical::FundingHistory::decode_funding_rates"
+grade = "smoke"
+judges = "Control: a page names another scope (REST scope). A page names another scope than the request, and the scope rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::mexc::historical::decode_klines"
+grade = "smoke"
+judges = "Control: a page exceeds its page size (REST bound). A page exceeds its documented page size, and the bound rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::gateio::historical::decode_klines"
+grade = "smoke"
+judges = "Control: a value with a digit the answer does not state (REST value). A value carries a digit the answer does not state, and the value rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::coinbase::historical::decode_exchange_time"
+grade = "smoke"
+judges = "Control: a venue time read in the wrong unit (REST time). A venue time is read in the wrong unit, and the time rule must report the out-of-window instant."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue_registry::okx::history::trades"
+grade = "smoke"
+judges = "Control: an id the answer does not state (REST identity). A record's native id is replaced with one the answer does not state, and the identity rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::historical::finish_time_page"
+grade = "smoke"
+judges = "Control: records in reverse order (REST order). Records are reversed, and the order rule must report the break."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::historical::raw_financial_decimal"
+grade = "smoke"
+judges = "Control: a price a thousand times too large (REST magnitude). A price is multiplied by a thousand, and the magnitude rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::historical::raw_financial_decimal"
+grade = "smoke"
+judges = "Control: a trade's price and quantity swapped (REST magnitude). A trade's price and quantity are swapped, and the magnitude rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::historical::raw_financial_decimal"
+grade = "smoke"
+judges = "Control: a funding rate in currency units (REST magnitude). A funding rate is reported in currency units, and the magnitude rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::historical::build_kline"
+grade = "smoke"
+judges = "Control: a candle with its high and low swapped (REST book). A candle has its high and low swapped, and the book rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]
+
+[[scenario.claim]]
+unit = "exi_venues::venue::history_acquisition::PublicHistoryCall::validate_contract"
+grade = "smoke"
+judges = "Control: an answer the wire contract refuses (REST contract). An answer is stamped with a value the contract refuses, and the REST contract rule must report it."
+oracle = "docs/operations/test-suite.md#every-rule-must-be-able-to-fail"
+oracle_kind = "independent"
+known = []
+gaps = ["Only the planted defect is judged; the rule's ordinary claim covers the pass"]

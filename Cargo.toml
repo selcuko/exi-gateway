@@ -1,0 +1,88 @@
+[workspace]
+members = ["crates/*"]
+# The vendored tungstenite is a patched dependency, not a workspace crate.
+exclude = ["crates/exi-venues/vendor/tungstenite"]
+resolver = "2"
+
+# One version for every package: the server, the published crates and the
+# Python SDK, which reads it through the generated contract version. A release
+# changes this number and the exi-syntax requirement below in one commit.
+[workspace.package]
+version = "28.0.0"
+edition = "2021"
+rust-version = "1.85.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/selcuko/exi-gateway"
+
+[workspace.dependencies]
+exi-syntax = { path = "crates/exi-syntax", version = "=28.0.0" }
+
+# Third-party crates compile once per target directory and are reused, so
+# optimizing them costs no build time after the first build. The test tiers
+# run what they build over every retained frame, and run faster for it.
+[profile.dev.package."*"]
+opt-level = 3
+
+# The suite binary's hot code is the workspace crates it links. The development
+# profile optimizes them at opt-level 1, with debug assertions and overflow
+# checks still on; tier output is identical to an unoptimized build. The list
+# reaches down to the smallest crate the hot code links: at opt-level 0 and 1
+# rustc reuses a generic function an upstream crate already compiled, so one
+# unoptimized crate below would keep the hot slice and iterator code
+# unoptimized. exi-gateway stays at 0: nothing else links it, and its own code
+# is a small share of the replay tier. The test profile pins the same packages
+# to 0, so the unit test binaries keep their compile cost.
+
+[profile.dev.package."exi-capture"]
+opt-level = 1
+
+[profile.dev.package."exi-contract"]
+opt-level = 1
+
+[profile.dev.package."exi-suite"]
+opt-level = 1
+
+[profile.dev.package."exi-syntax"]
+opt-level = 1
+
+[profile.dev.package."exi-telemetry"]
+opt-level = 1
+
+[profile.dev.package."exi-venues"]
+opt-level = 1
+
+[profile.test.package."exi-capture"]
+opt-level = 0
+
+[profile.test.package."exi-contract"]
+opt-level = 0
+
+[profile.test.package."exi-suite"]
+opt-level = 0
+
+[profile.test.package."exi-syntax"]
+opt-level = 0
+
+[profile.test.package."exi-telemetry"]
+opt-level = 0
+
+[profile.test.package."exi-venues"]
+opt-level = 0
+
+# Fat LTO with one codegen unit: EXI's run time comes first, and a release
+# builds each binary once per platform.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# The released `exi` keeps its symbol table, so a continuous CPU profiler can
+# name its frames. Line tables are not kept.
+[profile.release.package.exi-gateway]
+strip = false
+
+# tungstenite 0.30.0 with its open permessage-deflate pull request, for EXI's
+# public sessions. Removed once an upstream tungstenite release carries the
+# extension.
+[patch.crates-io]
+tungstenite = { path = "crates/exi-venues/vendor/tungstenite" }

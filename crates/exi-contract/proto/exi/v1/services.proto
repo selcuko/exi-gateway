@@ -1,0 +1,232 @@
+syntax = "proto3";
+
+package exi.v1;
+
+import "exi/v1/common.proto";
+import "exi/v1/execution_constraints.proto";
+import "exi/v1/private_stream.proto";
+import "exi/v1/service_status.proto";
+import "exi/v1/trading.proto";
+import "exi/v1/account_history.proto";
+import "exi/v1/batch_orders.proto";
+import "exi/v1/market_stream.proto";
+import "exi/v1/public_catalog.proto";
+import "exi/v1/book.proto";
+import "exi/v1/transport_facts.proto";
+import "exi/v1/credentials.proto";
+import "exi/v1/margin_terms.proto";
+
+// Removed with owner sessions in contract 21.0.0, never reused:
+// `OpenMarketStreamRequest` (`owner_id = 1`, `fencing_token = 2`).
+
+// The complete interest of one stream. Closing the stream releases it.
+message MarketStreamRequest {
+  // Field 2 is retired without reuse: a public stream is relayed unchanged and
+  // is not replayed after a drop. Field 1, the owner-session `open` request, is
+  // retired with owner sessions in 21.0.0.
+  reserved 1, 2;
+  reserved "open", "reconnect";
+
+  // A name for logs. It grants nothing and sets no priority.
+  string consumer = 3;
+  DemandClass demand_class = 4;
+  repeated FeedDemand feeds = 5;
+}
+
+// Identifies the running EXI build.
+//
+// `NegotiateContract`, `Describe`, `Health` and `StreamHealth` were removed in
+// contract 20.0.0, and `GetReadiness` and `StreamReadiness` in 21.0.0; none is
+// reused. A consumer compares the build identity locally and learns what EXI
+// serves from each call's own answer.
+service DiscoveryService {
+  // Reports the running build identity and contract version.
+  rpc GetIdentity(IdentityRequest) returns (IdentityResponse);
+}
+
+// Owns credentialed account facts, mutations, movements and private events.
+service ExecutionService {
+  // Dispatches one placement; duplicates follow the selected API's identity
+  // semantics. EXI never automatically retries after possible dispatch.
+  rpc PlaceOrder(PlaceOrderRequest) returns (PlaceOrderResult);
+  // Submits one idempotent cancellation for an exact order selector.
+  rpc CancelOrder(CancelOrderRequest) returns (CancelOrderResult);
+  // Edits price and base quantity while preserving the order's identities.
+  rpc EditOrder(EditOrderRequest) returns (EditOrderResult);
+  // Submits one idempotent cancellation for all orders on an exact instrument.
+  rpc CancelAllOrders(CancelAllOrdersRequest) returns (CancelAllOrdersResult);
+  // Submits one idempotent cancel-and-replace command with typed leg outcomes.
+  rpc CancelReplaceOrder(CancelReplaceOrderRequest) returns (CancelReplaceOrderResult);
+  // Reads one order by its complete account, instrument, and order identity.
+  rpc GetOrder(GetOrderRequest) returns (GetOrderResult);
+  // Reads the current open-order set within one exact execution scope.
+  rpc GetOpenOrders(GetOpenOrdersRequest) returns (GetOpenOrdersResult);
+  // Reads a coherent account snapshot for one exact execution scope.
+  rpc GetAccountSnapshot(GetAccountSnapshotRequest) returns (GetAccountSnapshotResult);
+  // Reads exact-string balance facts for one account scope.
+  rpc GetBalances(GetBalancesRequest) returns (GetBalancesResult);
+  // Reads current position facts for one account scope.
+  rpc GetPositions(GetPositionsRequest) returns (GetPositionsResult);
+  // Reads bounded ordinary fills or typed native entries without inferring
+  // correction algebra or ordinary-fill completeness from source-entry coverage.
+  rpc GetFills(GetFillsRequest) returns (GetFillsResult);
+  // Streams every ordinary fill and native entry of a half-open transaction-time
+  // window from the record in bounded chunks; the last item is one completion or one failure.
+  rpc GetFillsWindow(GetFillsWindowRequest) returns (stream FillsWindowItem);
+  // Streams every funding record of an inclusive transaction-time window in bounded
+  // chunks; the last item is one completion or one failure.
+  rpc GetFundingIncome(GetFundingIncomeRequest) returns (stream FundingIncomeItem);
+  // Reads authoritative maker and taker fee rates for one instrument scope.
+  rpc GetFeeRates(GetFeeRatesRequest) returns (GetFeeRatesResult);
+  // Reads one futures instrument's current risk tiers as the venue states them
+  // for this account.
+  rpc GetLeverageBrackets(GetLeverageBracketsRequest) returns (GetLeverageBracketsResult);
+  // Reads one futures instrument's current tiers, declared margin method and
+  // provenance. EXI selects the public or account-scoped source.
+  rpc GetMarginTerms(GetMarginTermsRequest) returns (GetMarginTermsResult);
+  // Reads native main-account margin and, when selected, leverage settings.
+  rpc GetDerivativesConfiguration(GetDerivativesConfigurationRequest) returns (DerivativesConfigurationResult);
+  // Sets or clears a native custom leverage override; never moves collateral.
+  rpc SetLeverage(SetLeverageRequest) returns (DerivativesConfigurationResult);
+  // Changes the native main-account margin model without creating a subaccount.
+  rpc SetMarginModel(SetMarginModelRequest) returns (DerivativesConfigurationResult);
+  // Submits one idempotent transfer between named wallets on the same account.
+  rpc Transfer(TransferRequest) returns (TransferResult);
+  // Reads one transfer by its venue transfer identity.
+  rpc GetTransfer(GetTransferRequest) returns (GetTransferResult);
+  // Reads bounded external deposit and withdrawal facts.
+  rpc GetExternalTransfers(GetExternalTransfersRequest) returns (GetExternalTransfersResult);
+  // Submits one idempotent borrow or repay command.
+  rpc MutateLoan(LoanMutationRequest) returns (LoanMutationResult);
+  // Reads the currently admitted borrow capacity for one asset and account scope.
+  rpc GetBorrowCapacity(GetBorrowCapacityRequest) returns (GetBorrowCapacityResult);
+  // Reads bounded borrow-interest facts for one asset and account scope.
+  rpc GetBorrowInterest(GetBorrowInterestRequest) returns (GetBorrowInterestResult);
+  // Reads the next authoritative cross-margin borrow-rate fact for one asset.
+  rpc GetNextBorrowRate(GetNextBorrowRateRequest) returns (GetNextBorrowRateResult);
+  // Reads venue and instrument constraints used to judge executable intent.
+  rpc GetExecutionConstraints(GetExecutionConstraintsRequest) returns (GetExecutionConstraintsResult);
+  // Streams authenticated private facts and the private stream's own state.
+  rpc StreamPrivateEvents(SubscribePrivateStreamRequest) returns (stream PrivateStreamItem);
+  // Submits one native batch with correlated per-leg outcomes; never emulates or retries.
+  rpc PlaceBatchOrders(PlaceBatchOrdersRequest) returns (PlaceBatchOrdersResult);
+  // Cancels a native batch with correlated per-leg outcomes.
+  rpc CancelBatchOrders(CancelBatchOrdersRequest) returns (CancelBatchOrdersResult);
+  // Edits a native batch without cancel/place fallback.
+  rpc EditBatchOrders(EditBatchOrdersRequest) returns (EditBatchOrdersResult);
+  // Submits a native price, trailing or linked conditional form.
+  rpc PlaceConditionalOrder(PlaceConditionalOrderRequest) returns (PlaceConditionalOrderResult);
+  // Edits explicitly present fields through a native conditional amendment.
+  rpc EditConditionalOrder(EditConditionalOrderRequest) returns (EditConditionalOrderResult);
+  // Acknowledges a native conditional cancellation without inventing a child state.
+  rpc CancelConditionalOrder(CancelConditionalOrderRequest) returns (CancelConditionalOrderResult);
+  // Reads bounded native conditional identities and stated child orders.
+  rpc GetConditionalOrders(GetConditionalOrdersRequest) returns (GetConditionalOrdersResult);
+  // Reads bounded native order history with ownership and row refusals.
+  rpc GetOrderHistory(GetOrderHistoryRequest) returns (GetOrderHistoryResult);
+  // Reads venue-stated position closure facts and optional economics.
+  rpc GetPositionHistory(GetPositionHistoryRequest) returns (GetPositionHistoryResult);
+  // Reads signed native asset movements without inferring settlement.
+  rpc GetAccountLedger(GetAccountLedgerRequest) returns (GetAccountLedgerResult);
+  // Reads bounded same-account wallet transfer history.
+  rpc GetTransferHistory(GetTransferHistoryRequest) returns (GetTransferHistoryResult);
+  // Reads exact same-account transfer direction/asset limits where stated.
+  rpc GetTransferLimits(GetTransferLimitsRequest) returns (GetTransferLimitsResult);
+  // Adds client-order-ID prefixes to a namespace; repeating it changes nothing.
+  rpc RegisterNamespace(RegisterNamespaceRequest) returns (RegisterNamespaceResult);
+  // Removes one prefix; refused while EXI holds an open order under it.
+  rpc RemoveNamespacePrefix(RemoveNamespacePrefixRequest) returns (RemoveNamespacePrefixResult);
+
+}
+
+// Owns typed venue-account administration.
+service AdministrationService {
+  // Reads venue-stated account and instrument settings for one explicit UID.
+  rpc GetAccountConfiguration(GetAccountConfigurationRequest) returns (GetAccountConfigurationResult);
+  // Applies one explicit setting at the venue's declared scope.
+  rpc ApplyAccountConfiguration(ApplyAccountConfigurationRequest) returns (ApplyAccountConfigurationResult);
+  // Reads the admitted OKX account-mode, position-mode, and leverage configuration.
+  rpc GetOkxAccountConfiguration(GetOkxAccountConfigurationRequest) returns (GetOkxAccountConfigurationResult);
+  // Applies one typed OKX account-configuration mutation and reports uncertain outcomes explicitly.
+  rpc ApplyOkxAccountConfiguration(ApplyOkxAccountConfigurationRequest) returns (ApplyOkxAccountConfigurationResult);
+  // Streams the transport facts open now, then each change, for an operator's display.
+  rpc StreamTransportFacts(StreamTransportFactsRequest) returns (stream TransportFactItem);
+  // Reads each venue's key form and every key generation EXI has recorded, without key material.
+  rpc GetCredentials(GetCredentialsRequest) returns (GetCredentialsResult);
+  // Signs one read with a candidate key and returns what the venue says about it; stores nothing.
+  rpc ValidateCredential(ValidateCredentialRequest) returns (ValidateCredentialResult);
+  // Stores a validated key as the venue's next generation and replaces only that account's authenticated runtime.
+  rpc ApplyCredential(ApplyCredentialRequest) returns (ApplyCredentialResult);
+  // Retires one exact active generation; other accounts remain served.
+  rpc RetireCredential(RetireCredentialRequest) returns (RetireCredentialResult);
+  // Reads venue-stated key identity and permission observations without key material.
+  rpc GetApiKeyInformation(GetApiKeyInformationRequest) returns (GetApiKeyInformationResult);
+  // Reads bounded sub-account inventory without enabling account management.
+  rpc GetSubAccounts(GetSubAccountsRequest) returns (GetSubAccountsResult);
+
+}
+
+// Owns stream-scoped public-feed interest and normalized live market-data
+// delivery. `OpenOwnerSession` and `ApplyDemandSnapshot` were removed in
+// contract 21.0.0 and are never reused.
+service MarketDataService {
+  // Streams the requested feeds. Each feed is admitted or refused on its own in
+  // the first items; closing the stream releases its interest. A consumer that
+  // changes its feed set opens a new stream. A dropped stream is never replayed.
+  rpc StreamMarketData(MarketStreamRequest) returns (stream MarketStreamItem);
+  // Subscribes explicitly to native-level snapshots of one shared live book.
+  // Closing the last view releases its book-service acquisition interest.
+  rpc StreamBook(BookSubscriptionRequest) returns (stream BookStreamItem);
+}
+
+// Owns public instrument discovery, supplements, venue time, budgets, and bounded Klines.
+service CatalogService {
+  // Observes every in-memory catalog scope without requesting a venue refresh or read.
+  rpc GetCatalogState(GetCatalogStateRequest) returns (GetCatalogStateResponse);
+  // Lists the authoritative normalized instrument catalog for one venue and market.
+  rpc ListCatalog(ListCatalogRequest) returns (ListCatalogResult);
+  // Reads current public funding-rate facts for one futures scope.
+  rpc GetFundingRates(GetFundingRatesRequest) returns (GetFundingRatesResult);
+  // Reads current public open-interest facts for one futures scope.
+  rpc GetOpenInterest(GetOpenInterestRequest) returns (GetOpenInterestResult);
+  // Reads venue time together with local observation evidence.
+  rpc GetExchangeTime(GetExchangeTimeRequest) returns (GetExchangeTimeResult);
+  // Reads the shared venue REST rate-budget state.
+  rpc GetRateLimitState(GetRateLimitStateRequest) returns (GetRateLimitStateResult);
+  // Fetches one bounded page of normalized closed Klines.
+  rpc GetHistoricalKlines(HistoricalKlineRequest) returns (HistoricalKlineResult);
+  // Reads one futures instrument's current public risk tiers from the venue.
+  rpc GetRiskTiers(GetRiskTiersRequest) returns (GetRiskTiersResult);
+  // Fetches one bounded page of closed mark-price candles.
+  rpc GetHistoricalMarkPriceKlines(HistoricalMarkPriceKlineRequest) returns (HistoricalMarkPriceKlineResult);
+  // Fetches one bounded page of settled funding rates.
+  rpc GetHistoricalFundingRates(HistoricalFundingRateRequest) returns (HistoricalFundingRateResult);
+  // Reads bounded individual, block or aggregate trades without changing their native identity.
+  rpc GetHistoricalTrades(HistoricalTradeRequest) returns (HistoricalTradeResult);
+  // Reads native historical spreads; unstated quantities remain absent.
+  rpc GetHistoricalBbo(HistoricalBboRequest) returns (HistoricalBboResult);
+  // Reads native mark observations, distinct from closed mark candles.
+  rpc GetHistoricalMarkPrices(HistoricalMarkPriceRequest) returns (HistoricalMarkPriceResult);
+  // Reads bounded native index observations.
+  rpc GetHistoricalIndexPrices(HistoricalIndexPriceRequest) returns (HistoricalIndexPriceResult);
+  // Reads index-price OHLC without inventing volume.
+  rpc GetHistoricalIndexPriceKlines(HistoricalIndexPriceKlineRequest) returns (HistoricalIndexPriceKlineResult);
+  // Reads bounded instrument, currency or contract-group OI with native units.
+  rpc GetHistoricalOpenInterest(HistoricalOpenInterestRequest) returns (HistoricalOpenInterestResult);
+  // Reads bounded account, position or margin-loan ratios.
+  rpc GetHistoricalLongShortRatios(HistoricalLongShortRatioRequest) returns (HistoricalLongShortRatioResult);
+  // Reads bounded top-population ratios with explicit native population.
+  rpc GetHistoricalTopTraderRatios(HistoricalTopTraderRatioRequest) returns (HistoricalTopTraderRatioResult);
+  // Reads native buy/sell or long/short taker volumes without substituting sides.
+  rpc GetHistoricalTakerVolumes(HistoricalTakerVolumeRequest) returns (HistoricalTakerVolumeResult);
+  // Reads native liquidation orders, never fabricated individual executions.
+  rpc GetHistoricalLiquidations(HistoricalLiquidationRequest) returns (HistoricalLiquidationResult);
+  // Reads continuous-contract candles under a contract-group identity.
+  rpc GetHistoricalContinuousKlines(HistoricalContinuousKlineRequest) returns (HistoricalContinuousKlineResult);
+  // Reads premium-index rate OHLC, distinct from funding settlements.
+  rpc GetHistoricalRateKlines(HistoricalRateKlineRequest) returns (HistoricalRateKlineResult);
+  // Reads complete bounded recent native depth changes, without historical recovery.
+  rpc GetRecentDepthCommits(RecentDepthCommitRequest) returns (RecentDepthCommitResult);
+  // Reads only the native one-hour index chart with no historical cursor.
+  rpc GetRecentIndexPrices(RecentIndexPriceRequest) returns (RecentIndexPriceResult);
+}

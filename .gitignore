@@ -1,0 +1,32 @@
+# Rust
+/target/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+/.venv/
+/.mypy_cache/
+/.ruff_cache/
+/python/build/
+/python/dist/
+
+# The generated Python SDK. `make sdk` writes it from the tracked descriptor
+# and SDK inputs under crates/exi-contract/generated, which are the contract's
+# identity, so Git tracks those and the generator instead of the SDK.
+/python/src/
+
+# The documentation site and the pages generated into docs/. The block below is
+# derived from each generator's OUTPUT_PATTERNS; do not edit it by hand.
+/site/
+# BEGIN generated documentation pages — written by scripts/docs_generated_pages.py
+docs/contract/services.md
+docs/contract/schema/*.md
+# END generated documentation pages
+
+# Tools the Makefile downloads, and the binaries corpora-prepare copies out.
+/.tools/
+/.exi-test-bin/
+
+# Release assets, built by make release-archive and release-sdk.
+/dist/

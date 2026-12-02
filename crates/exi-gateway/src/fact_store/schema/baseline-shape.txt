@@ -1,0 +1,247 @@
+column account_corrections.001 venue text not null
+column account_corrections.002 account_uid text not null
+column account_corrections.003 wallet text not null
+column account_corrections.004 market_type text not null
+column account_corrections.005 instrument_id text not null
+column account_corrections.006 start_time timestamp with time zone not null
+column account_corrections.007 end_time_exclusive timestamp with time zone not null
+column account_corrections.008 corrected_at timestamp with time zone not null
+column account_ledger.001 venue text not null
+column account_ledger.002 account_uid text not null
+column account_ledger.003 wallet text not null
+column account_ledger.004 native_kind text not null
+column account_ledger.005 native_id text not null
+column account_ledger.006 asset text not null
+column account_ledger.007 signed_amount text not null
+column account_ledger.008 source_time timestamp with time zone not null
+column account_ledger.009 order_id text
+column account_ledger.010 transfer_id text
+column account_ledger.011 funding_id text
+column account_ledger.012 observed_at timestamp with time zone not null
+column executions.001 venue text not null
+column executions.002 account_uid text not null
+column executions.003 wallet text not null
+column executions.004 market_type text not null
+column executions.005 instrument_id text not null
+column executions.006 venue_symbol text not null
+column executions.007 trade_id text not null
+column executions.008 client_order_id text
+column executions.009 exchange_order_id text
+column executions.010 side text not null
+column executions.011 price text not null
+column executions.012 quantity text not null
+column executions.013 quote_quantity text not null
+column executions.014 commission text not null
+column executions.015 commission_asset text not null
+column executions.016 is_maker boolean
+column executions.017 rebate text
+column executions.018 rebate_asset text
+column executions.019 realized_pnl text
+column executions.020 realized_pnl_asset text
+column executions.021 transact_time timestamp with time zone not null
+column executions.022 observed_at timestamp with time zone not null
+column executions.023 namespace text not null default 'foreign'::text
+column executions.024 namespace_provenance text not null default 'unproved'::text
+column executions.025 transact_time_ns numeric(39,0)
+column executions.026 quote_quantity_origin text
+column executions.027 is_maker_origin text
+column executions.028 native_execution_type text
+column executions.029 forced_cause text
+column executions.030 position_side text
+column movements.001 kind text not null
+column movements.002 venue text not null
+column movements.003 account_uid text not null
+column movements.004 wallet text
+column movements.005 destination_wallet text
+column movements.006 asset text not null
+column movements.007 amount text
+column movements.008 principal text
+column movements.009 interest text
+column movements.010 interest_rate text
+column movements.011 isolated_venue_symbol text
+column movements.012 venue_symbol text
+column movements.013 movement_action text
+column movements.014 status text
+column movements.015 source_status text
+column movements.016 exchange_transfer_id text
+column movements.017 transaction_id text
+column movements.018 venue_transaction_id text
+column movements.019 network text
+column movements.020 address text
+column movements.021 fee text
+column movements.022 fee_asset text
+column movements.023 command_id text
+column movements.024 session_id text
+column movements.025 source_time timestamp with time zone not null
+column movements.026 observed_at timestamp with time zone not null
+column movements.027 namespace text not null default 'foreign'::text
+column movements.028 namespace_provenance text not null default 'unproved'::text
+column movements.029 funding_position_side text
+column movements.030 funding_position_side_origin text
+column movements.031 funding_position_quantity text
+column movements.032 funding_side_rate text
+column movements.033 funding_trade_price text
+column movements.034 funding_native_side text
+column native_execution_entries.001 venue text not null
+column native_execution_entries.002 account_uid text not null
+column native_execution_entries.003 wallet text not null
+column native_execution_entries.004 market_type text not null
+column native_execution_entries.005 instrument_id text not null
+column native_execution_entries.006 venue_symbol text not null
+column native_execution_entries.007 entry_id text not null
+column native_execution_entries.008 native_kind text not null
+column native_execution_entries.009 source_sha256 text not null
+column native_execution_entries.010 source_bytes bytea not null
+column native_execution_entries.011 source_time_ns numeric(30,0)
+column native_execution_entries.012 observed_at timestamp with time zone not null
+column native_execution_entries.013 namespace text not null
+column native_execution_entries.014 client_order_id text
+column native_execution_entries.015 exchange_order_id text
+column order_updates.001 venue text not null
+column order_updates.002 account_uid text not null
+column order_updates.003 wallet text not null
+column order_updates.004 market_type text not null
+column order_updates.005 instrument_id text not null
+column order_updates.006 venue_symbol text not null
+column order_updates.007 client_order_id text
+column order_updates.008 exchange_order_id text
+column order_updates.009 state text not null
+column order_updates.010 terminal_reason text
+column order_updates.011 side text
+column order_updates.012 order_type text
+column order_updates.013 original_size text
+column order_updates.014 original_size_kind text
+column order_updates.015 price text
+column order_updates.016 execution_constraint text
+column order_updates.017 position_side text
+column order_updates.018 reduce_only boolean
+column order_updates.019 command_id text
+column order_updates.020 session_id text
+column order_updates.021 venue_status text
+column order_updates.022 venue_cumulative_filled_quantity text
+column order_updates.023 source_time timestamp with time zone
+column order_updates.024 observed_at timestamp with time zone not null
+column order_updates.025 margin_mode text
+column order_updates.026 margin_side_effect text
+column order_updates.027 namespace text not null default 'foreign'::text
+column order_updates.028 namespace_provenance text not null default 'unproved'::text
+column order_updates.029 source_time_kind integer
+column order_updates.030 fact_sha256 text
+column order_updates.031 fact_bytes bytea
+column order_updates.032 position_side_origin text
+column orders.001 venue text not null
+column orders.002 account_uid text not null
+column orders.003 wallet text not null
+column orders.004 market_type text not null
+column orders.005 instrument_id text not null
+column orders.006 venue_symbol text not null
+column orders.007 client_order_id text
+column orders.008 exchange_order_id text
+column orders.009 state text not null
+column orders.010 terminal_reason text
+column orders.011 side text
+column orders.012 order_type text
+column orders.013 original_size text
+column orders.014 original_size_kind text
+column orders.015 price text
+column orders.016 execution_constraint text
+column orders.017 position_side text
+column orders.018 reduce_only boolean
+column orders.019 command_id text
+column orders.020 session_id text
+column orders.021 venue_status text
+column orders.022 venue_cumulative_filled_quantity text
+column orders.023 source_time timestamp with time zone
+column orders.024 observed_at timestamp with time zone not null
+column orders.025 margin_mode text
+column orders.026 margin_side_effect text
+column orders.027 namespace text not null default 'foreign'::text
+column orders.028 namespace_provenance text not null default 'unproved'::text
+column orders.029 source_time_kind integer
+column orders.030 position_side_origin text
+column orders.031 source_fact_sha256 text
+column orders.032 client_order_id_unique boolean not null default true
+column venue_credentials.001 venue text not null
+column venue_credentials.002 generation bigint not null
+column venue_credentials.003 label text not null
+column venue_credentials.004 key_hint text not null
+column venue_credentials.005 account_uid text not null
+column venue_credentials.006 api_key text
+column venue_credentials.007 api_secret text
+column venue_credentials.008 api_passphrase text
+column venue_credentials.009 futures_api_key text
+column venue_credentials.010 futures_api_secret text
+column venue_credentials.011 permissions text[] not null
+column venue_credentials.012 venue_expires_at timestamp with time zone
+column venue_credentials.013 ip_restricted boolean
+column venue_credentials.014 withdrawals_enabled boolean
+column venue_credentials.015 statement_observed_at timestamp with time zone not null
+column venue_credentials.016 operator_expires_at timestamp with time zone
+column venue_credentials.017 loaded_at timestamp with time zone not null
+column venue_credentials.018 retired_at timestamp with time zone
+column venue_credentials.019 venue_account_id text
+column venue_credentials.020 native_account_uid text
+comment account_ledger Immutable venue ledger observations; exact signed asset amounts, with no inferred order, transfer or funding ownership
+constraint account_corrections.account_corrections_check CHECK ((start_time < end_time_exclusive))
+constraint account_corrections.account_corrections_pkey PRIMARY KEY (venue, account_uid, wallet, market_type, instrument_id)
+constraint account_ledger.account_ledger_pkey PRIMARY KEY (venue, account_uid, wallet, native_kind, native_id)
+constraint executions.executions_forced_cause_check CHECK ((forced_cause = ANY (ARRAY['FORCED_EXECUTION_CAUSE_LIQUIDATION'::text, 'FORCED_EXECUTION_CAUSE_ADL'::text])))
+constraint executions.executions_is_maker_origin_check CHECK ((is_maker_origin = ANY (ARRAY['VENUE'::text, 'DERIVED'::text])))
+constraint executions.executions_position_side_check CHECK ((position_side = ANY (ARRAY['POSITION_SIDE_ONE_WAY'::text, 'POSITION_SIDE_LONG'::text, 'POSITION_SIDE_SHORT'::text])))
+constraint executions.executions_quote_quantity_origin_check CHECK ((quote_quantity_origin = ANY (ARRAY['VENUE'::text, 'DERIVED'::text])))
+constraint executions.exi_executions_maker_origin CHECK (((is_maker IS NOT NULL) OR (is_maker_origin IS NULL)))
+constraint movements.exi_movements_kind CHECK ((kind = ANY (ARRAY['TRANSFER'::text, 'LOAN_MUTATION'::text, 'FUNDING_INCOME'::text, 'BORROW_INTEREST'::text, 'EXTERNAL_TRANSFER'::text])))
+constraint native_execution_entries.native_execution_entries_entry_id_check CHECK ((entry_id <> ''::text))
+constraint native_execution_entries.native_execution_entries_native_kind_check CHECK ((native_kind <> ''::text))
+constraint native_execution_entries.native_execution_entries_pkey PRIMARY KEY (venue, account_uid, wallet, market_type, instrument_id, entry_id, source_sha256)
+constraint native_execution_entries.native_execution_entries_source_sha256_check CHECK ((source_sha256 ~ '^[0-9a-f]{64}$'::text))
+constraint orders.exi_orders_identity CHECK (((client_order_id IS NOT NULL) OR (exchange_order_id IS NOT NULL)))
+constraint orders.exi_orders_nonunique_label_identity CHECK ((client_order_id_unique OR (exchange_order_id IS NOT NULL)))
+constraint orders.exi_orders_position_side_origin CHECK (((position_side IS NOT NULL) OR (position_side_origin IS NULL)))
+constraint orders.exi_orders_state CHECK ((state = ANY (ARRAY['LIVE'::text, 'TERMINAL'::text])))
+constraint orders.exi_orders_state_carries_reason CHECK (((state = 'TERMINAL'::text) = (terminal_reason IS NOT NULL)))
+constraint orders.exi_orders_terminal_reason CHECK (((terminal_reason IS NULL) OR (terminal_reason = ANY (ARRAY['FILLED'::text, 'CANCELED'::text, 'REJECTED'::text, 'EXPIRED'::text]))))
+constraint orders.orders_position_side_origin_check CHECK ((position_side_origin = ANY (ARRAY['VENUE'::text, 'DERIVED'::text])))
+constraint venue_credentials.venue_credentials_check CHECK ((((retired_at IS NULL) AND (api_key IS NOT NULL) AND (api_secret IS NOT NULL)) OR ((retired_at IS NOT NULL) AND (api_key IS NULL) AND (api_secret IS NULL) AND (api_passphrase IS NULL) AND (futures_api_key IS NULL) AND (futures_api_secret IS NULL))))
+constraint venue_credentials.venue_credentials_generation_check CHECK ((generation > 0))
+constraint venue_credentials.venue_credentials_pkey PRIMARY KEY (venue, generation)
+index CREATE INDEX exi_native_execution_entries_window ON exi.native_execution_entries USING btree (venue, account_uid, wallet, market_type, instrument_id, source_time_ns)
+index CREATE UNIQUE INDEX account_corrections_pkey ON exi.account_corrections USING btree (venue, account_uid, wallet, market_type, instrument_id)
+index CREATE UNIQUE INDEX account_ledger_pkey ON exi.account_ledger USING btree (venue, account_uid, wallet, native_kind, native_id)
+index CREATE UNIQUE INDEX exi_executions_full_identity ON exi.executions USING btree (venue, account_uid, wallet, market_type, instrument_id, trade_id)
+index CREATE UNIQUE INDEX exi_loan_transaction_identity ON exi.movements USING btree (venue, account_uid, wallet, venue_transaction_id) WHERE ((kind = 'LOAN_MUTATION'::text) AND (venue_transaction_id IS NOT NULL))
+index CREATE UNIQUE INDEX exi_movements_borrow_interest ON exi.movements USING btree (venue, account_uid, asset, COALESCE(isolated_venue_symbol, ''::text), source_time, principal, interest) WHERE (kind = 'BORROW_INTEREST'::text)
+index CREATE UNIQUE INDEX exi_movements_caller_identity ON exi.movements USING btree (venue, account_uid, kind, command_id) WHERE (command_id IS NOT NULL)
+index CREATE UNIQUE INDEX exi_movements_observed_external ON exi.movements USING btree (venue, account_uid, kind, asset, COALESCE(network, ''::text), COALESCE(address, ''::text), source_time) WHERE ((kind = 'EXTERNAL_TRANSFER'::text) AND (exchange_transfer_id IS NULL))
+index CREATE UNIQUE INDEX exi_movements_source_transaction ON exi.movements USING btree (venue, account_uid, kind, venue_transaction_id) WHERE (venue_transaction_id IS NOT NULL)
+index CREATE UNIQUE INDEX exi_movements_venue_reference ON exi.movements USING btree (venue, account_uid, exchange_transfer_id) WHERE (exchange_transfer_id IS NOT NULL)
+index CREATE UNIQUE INDEX exi_order_updates_fact ON exi.order_updates USING btree (fact_sha256) WHERE (fact_sha256 IS NOT NULL)
+index CREATE UNIQUE INDEX exi_orders_client_identity ON exi.orders USING btree (venue, account_uid, wallet, venue_symbol, client_order_id) WHERE ((client_order_id IS NOT NULL) AND client_order_id_unique)
+index CREATE UNIQUE INDEX exi_orders_exchange_identity ON exi.orders USING btree (venue, account_uid, wallet, venue_symbol, exchange_order_id) WHERE (exchange_order_id IS NOT NULL)
+index CREATE UNIQUE INDEX exi_venue_credentials_active_account ON exi.venue_credentials USING btree (venue, account_uid) WHERE (retired_at IS NULL)
+index CREATE UNIQUE INDEX native_execution_entries_pkey ON exi.native_execution_entries USING btree (venue, account_uid, wallet, market_type, instrument_id, entry_id, source_sha256)
+index CREATE UNIQUE INDEX venue_credentials_pkey ON exi.venue_credentials USING btree (venue, generation)
+relation account_corrections kind r
+relation account_corrections_pkey kind i
+relation account_ledger kind r
+relation account_ledger_pkey kind i
+relation executions kind r
+relation exi_executions_full_identity kind i
+relation exi_loan_transaction_identity kind i
+relation exi_movements_borrow_interest kind i
+relation exi_movements_caller_identity kind i
+relation exi_movements_observed_external kind i
+relation exi_movements_source_transaction kind i
+relation exi_movements_venue_reference kind i
+relation exi_native_execution_entries_window kind i
+relation exi_order_updates_fact kind i
+relation exi_orders_client_identity kind i
+relation exi_orders_exchange_identity kind i
+relation exi_venue_credentials_active_account kind i
+relation movements kind r
+relation native_execution_entries kind r
+relation native_execution_entries_pkey kind i
+relation order_updates kind r
+relation orders kind r
+relation venue_credentials kind r
+relation venue_credentials_pkey kind i

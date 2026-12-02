@@ -1,0 +1,73 @@
+# The repository's Python tooling: code generation, the contract check, the
+# documentation site and the SDK tier. It is not a package; the SDK's own
+# packaging is python/pyproject.toml.
+[project]
+name = "exi-gateway-tools"
+version = "0"
+requires-python = ">=3.12"
+dependencies = [
+    "mike==2.2.0",
+    "mkdocs-material==9.7.7",
+    "mypy==2.3.0",
+    "protobuf==7.35.1",
+    "ruff==0.15.22",
+    "types-protobuf==7.35.1.20260906",
+]
+
+[project.optional-dependencies]
+# The generated SDK's runtime dependencies, at the versions python/pyproject.toml
+# pins. The SDK tier runs its test surface with this extra and the generated
+# SDK on PYTHONPATH.
+exi = [
+    "grpcio==1.82.1",
+    "protobuf==7.35.1",
+]
+
+[tool.uv]
+package = false
+
+# The SDK generator formats its output with these settings, so they decide the
+# bytes of the generated SDK as well as the lint of scripts/.
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "T20", "ANN", "RUF", "PLC0415", "C901", "SIM", "PIE"]
+ignore = [
+    "ANN401",
+    "B904",
+    "E402",
+    "E501",
+    "N806",
+    "N814",
+    "N817",
+    "N818",
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    "PLC0415",
+    "C901",
+    "SIM102",
+    "SIM105",
+    "SIM108",
+    "SIM114",
+    "SIM117",
+    "SIM118",
+    "UP047",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["ANN", "B", "F401", "F541", "I001", "N803", "N999", "RUF010", "RUF059", "S101", "T201"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+disallow_any_generics = true

@@ -1,0 +1,110 @@
+venue = "kraken"
+provenance = "deterministic documented assurance fixture; not captured venue or production private data"
+capture_source = "Kraken Spot REST rate-limit documentation"
+documentation_url = "https://docs.kraken.com/exchange/guides/rest/ratelimits"
+documentation_observed_at = "2026-10-22T18:43:00Z"
+contains_production_facts = false
+
+[files."throttled.body"]
+bytes = 56
+sha256 = "09242c71733918fc725758ba6face40023a8318c1965d3dd9b3dfd48d733e80c"
+
+# The files below are hand-authored in the shape of Kraken's private answers
+# and frames; they are neither venue captures nor documentation examples. Their
+# orders carry a client order ID in a registered space, one in no registered
+# space, or none.
+
+[files."spot-open-orders-unregistered.body"]
+bytes = 1497
+sha256 = "812420bbe2676bedb499d46212fc7af56943ecdcc064a3d7951139b4b73eda28"
+capture_source = "Spot OpenOrders answer"
+
+[files."spot-query-orders-unregistered.body"]
+bytes = 1075
+sha256 = "e454d0a9f1f652f64831bf61d288702bdb3addfe6806d28b6029c9bc800c29bd"
+capture_source = "Spot QueryOrders answer"
+
+[files."spot-query-open-order-unregistered.body"]
+bytes = 491
+sha256 = "055fe08b115ee0d0430754ca94ae7beb34ca4524c891b8a0b1f8a3ed410f6d1f"
+capture_source = "Spot QueryOrders answer for an open order with no client order ID"
+
+[files."spot-cancel-order.body"]
+bytes = 49
+sha256 = "7f6df4440c9d93ae955bbbdc67f3180ae07eb518f6530cf7ca5c9941553b9ec2"
+capture_source = "Spot CancelOrder answer"
+
+[files."spot-query-canceled-order-unregistered.body"]
+bytes = 544
+sha256 = "850154ca795bcede6693f17b27e5f49778a977048a8c6f2dea17f704207f0103"
+capture_source = "Spot QueryOrders answer for the same order once canceled"
+
+[files."spot-query-market-orders.body"]
+bytes = 980
+sha256 = "15600c0b80fb8de89ef05e7a6e59a674bf8250452dbd9a809cc2a4c1a8c24072"
+capture_source = "Spot QueryOrders answer: a market buy with oflags viqc and a market sell without it"
+
+[files."spot-trades-unregistered.body"]
+bytes = 958
+sha256 = "f7cfe4f4ee75fff13738dd863485bf6ed9ad31bad51b58022d581e6869be8a1b"
+capture_source = "Spot TradesHistory answer; its third trade names an order the QueryOrders answer does not state"
+
+[files."spot-closed-orders-unregistered.body"]
+bytes = 1650
+sha256 = "ab52083bd072497b8d8eea97c64e7a503076323b46587c6c104e8e8b184f743a"
+capture_source = "Spot ClosedOrders answer"
+
+[files."spot-executions-unregistered.json"]
+bytes = 831
+sha256 = "67dd38d869d28da6aecdbbf6bb3bb3df030e03af9aeb5ecf934094212eaf4ab1"
+capture_source = "Spot WebSocket v2 executions update"
+
+[files."futures-open-orders-unregistered.body"]
+bytes = 991
+sha256 = "1749f96a4f263c78cc45681002993de0943efa7d89b8e5d1b6cd98418bfbeb03"
+capture_source = "Futures openorders answer"
+
+[files."futures-order-history-unregistered.body"]
+bytes = 1004
+sha256 = "faa1650b5a5d27676ee26da78d240a34d48c40e09123b0a56a48d8670e20fd85"
+capture_source = "Futures order-events history answer"
+
+[files."futures-cancel-order-unregistered.body"]
+bytes = 207
+sha256 = "e7e6a9ca9a46a94f115a15c988feb5d9f0504f2d57d25efb554a1f081253efcc"
+capture_source = "Futures cancelorder answer for an order with no client order ID"
+
+[files."futures-order-cancelled-unregistered.body"]
+bytes = 542
+sha256 = "a08ddfb55450476b985d362f5f8cf13e5e16e3d10182b799f34abf88f9ef1214"
+capture_source = "Futures order-events history answer for the same order once cancelled"
+
+[files."futures-fills-unregistered.body"]
+bytes = 1581
+sha256 = "ccb15f5626afc95545e88102f4142285d3ee45b28b8faa718446206bb68932b1"
+capture_source = "Futures execution-events history answer"
+
+[files."futures-fills-unregistered.json"]
+bytes = 682
+sha256 = "af65e9c16be855c4c1218582841b69c563f7f91608361b8654bda50f507fcea9"
+capture_source = "Futures WebSocket fills update"
+
+[files."futures-open-orders-verbose-unregistered.json"]
+bytes = 604
+sha256 = "1a953c29fbe4078b49daf667ed35ea53e2aa1a7ac168cc5411bd422bfe714c55"
+capture_source = "Futures WebSocket open_orders_verbose snapshot"
+
+# The two catalogs below are hand-authored in the shape of Kraken's public
+# instrument answers; they are neither venue captures nor documentation
+# examples. Each lists the one instrument the files above name in its market,
+# with only the fields EXI reads.
+
+[files."spot-asset-pairs.body"]
+bytes = 227
+sha256 = "a7a7deb8d73088c4b9745b6f1f7decde62c9aea7c56f80d0fbebe72030b4fd0b"
+capture_source = "Spot AssetPairs answer"
+
+[files."futures-instruments.body"]
+bytes = 272
+sha256 = "69bfa3d854b1e0e5440cc38b23059493ed9219480b2fab9f31d259c09a71913a"
+capture_source = "Futures instruments answer"
