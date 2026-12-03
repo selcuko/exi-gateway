@@ -1,11 +1,11 @@
 # Versioning and releases
 
 EXI uses one version, `MAJOR.MINOR.PATCH`, for everything it releases: the
-server binaries, the `exi-contract` and `exi-syntax` crates and the `exi`
-Python package. A release moves all four together, so a consumer pins one
-number. The number is useful for comparison, but it is not the release by
-itself. A release is the exact Git object named by the annotated tag
-`vMAJOR.MINOR.PATCH`.
+server binaries, the `exi-contract` and `exi-syntax` crates and the
+`exi-gateway` Python package (imported as `exi`). A release moves all four
+together, so a consumer pins one number. The number is useful for comparison,
+but it is not the release by itself. A release is the exact Git object named by
+the annotated tag `vMAJOR.MINOR.PATCH`.
 
 This page carries tag identity and bump rules. [EXI governance](governance.md)
 rules on compatibility and discovery; consumers compare the version from
@@ -124,11 +124,9 @@ targets below. A reviewed version bump does not publish by itself.
    `SHA256SUMS` and creates the GitHub release with the changelog section as
    its notes, attaching both archives, `SHA256SUMS`, the wheel, the source
    distribution and the descriptor. It then publishes `exi-syntax`, then
-   `exi-contract`, to crates.io and `exi` to PyPI, every release, so the four
-   packages always share the number. It reads the registry tokens from the
-   maintainer's keychain when it needs them.
-5. `make docs-publish` publishes the documentation as the release's version and
-   moves `stable` to it.
+   `exi-contract`, to crates.io and `exi-gateway` to PyPI, every release, so
+   the four packages always share the number. It reads the registry tokens from
+   the maintainer's keychain when it needs them.
 
 Each step can run again after a failure: `make release-tag` reuses a tag that
 already names `main`'s head, and `make release-publish` uploads only the assets
@@ -136,10 +134,3 @@ the release lacks, refuses an asset whose bytes differ, and skips a package the
 registry already has at that version. A published release that is wrong is
 yanked from crates.io and PyPI and followed by the next patch release; its tag
 is never moved.
-
-## Documentation versions
-
-The site at `https://selcuko.github.io/exi-gateway/` is published with
-[mike](https://github.com/jimporter/mike). Every release adds its own version,
-such as `28.0.0`, and moves the `stable` alias, which is the site's default. A
-released version is never rebuilt.

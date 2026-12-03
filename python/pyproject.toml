@@ -1,5 +1,5 @@
 [project]
-name = "exi"
+name = "exi-gateway"
 # The version is declared once, in the workspace manifest, and the generator
 # writes it into the SDK. This package reads the generated constant, so no
 # second number can drift.
@@ -16,8 +16,8 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/selcuko/exi-gateway"
-Documentation = "https://selcuko.github.io/exi-gateway/"
-Changelog = "https://selcuko.github.io/exi-gateway/stable/changelog/"
+Documentation = "https://github.com/selcuko/exi-gateway/tree/main/docs"
+Changelog = "https://github.com/selcuko/exi-gateway/blob/main/docs/changelog.md"
 
 [build-system]
 requires = ["setuptools==83.0.0"]

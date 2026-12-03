@@ -8,6 +8,21 @@ it is not a substitute for the compatibility and migration facts below.
 Every release carries one version for all of its packages. See
 [versioning](versioning.md).
 
+## 28.0.1
+
+Compatibility: patch release from `28.0.0`. The `exi.v1` wire contract and
+generated SDK modules are unchanged.
+
+This release publishes:
+
+- the `exi-gateway` Python SDK on PyPI (imported as `exi` and `exi.v1`);
+- the `exi-contract` and `exi-syntax` crates on crates.io at version 28.0.1;
+- the server binaries `exi` and `exi-healthcheck` for
+  `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`.
+
+Consumer action: install the Python SDK with `pip install exi-gateway==28.0.1`;
+imports remain `exi` and `exi.v1`.
+
 ## 28.0.0
 
 Compatibility: first public release; there is no earlier public release to

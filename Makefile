@@ -60,7 +60,7 @@ BASE ?=
 
 .PHONY: help build test test-postgres corpora-prepare corpora-run test-corpora \
 	lint coverage-map codegen sdk contract-check docs docs-serve audit package-check \
-	dco verify release-tag release-archive release-archive-linux release-sdk release-publish docs-publish
+	dco verify release-tag release-archive release-archive-linux release-sdk release-publish
 
 help:  ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z][a-z-]*:.*## / { printf "  %-22s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -158,7 +158,7 @@ verify: lint test test-postgres coverage-map contract-check audit package-check 
 # The release, in order: release-tag on main's head; release-archive-linux on a
 # Linux x86-64 host with Docker and release-archive on an Apple silicon Mac,
 # both archives in the publishing Mac's dist/; release-sdk; then
-# release-publish and docs-publish from the tag's checkout.
+# release-publish from the tag's checkout.
 release-tag:  ## Check the release, then tag and push v<version> on main's head
 	bash scripts/release.sh tag
 
@@ -176,11 +176,6 @@ release-sdk:  ## Build the SDK's wheel and sdist into dist/ from a fresh clone o
 
 release-publish:  ## Publish dist/ as the GitHub release, then the crates and the SDK
 	bash scripts/release.sh publish
-
-docs-publish:  ## Publish the tag's documentation as its version and move stable to it
-	$(MAKE) docs DOCS_SOURCE_MODE=release
-	$(UV_RUN) mike deploy --push --update-aliases "$$(git describe --exact-match --tags HEAD | sed 's/^v//')" stable
-	$(UV_RUN) mike set-default --push stable
 
 $(BUF):
 	@test -n "$(BUF_SHA256_$(PLATFORM))" || { echo "no pinned Buf for $(PLATFORM)" >&2; exit 1; }

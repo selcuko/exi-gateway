@@ -8,14 +8,14 @@ resolver = "2"
 # Python SDK, which reads it through the generated contract version. A release
 # changes this number and the exi-syntax requirement below in one commit.
 [workspace.package]
-version = "28.0.0"
+version = "28.0.1"
 edition = "2021"
 rust-version = "1.85.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/selcuko/exi-gateway"
 
 [workspace.dependencies]
-exi-syntax = { path = "crates/exi-syntax", version = "=28.0.0" }
+exi-syntax = { path = "crates/exi-syntax", version = "=28.0.1" }
 
 # Third-party crates compile once per target directory and are reused, so
 # optimizing them costs no build time after the first build. The test tiers

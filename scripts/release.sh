@@ -259,7 +259,7 @@ step_publish() {
     for target in $TARGETS; do
         expected="$expected exi-$version-$target.tar.gz"
     done
-    expected="$expected exi-$version-py3-none-any.whl exi-$version.tar.gz"
+    expected="$expected exi_gateway-$version-py3-none-any.whl exi_gateway-$version.tar.gz"
     for asset in $expected; do
         [ -f "$DIST/$asset" ] || fail "dist/ lacks $asset"
     done
@@ -306,7 +306,7 @@ step_publish() {
     # one it has with other bytes.
     token="$(keychain_token exi-pypi-token)"
     (cd "$DIST" && UV_PUBLISH_TOKEN="$token" uv publish \
-        --check-url https://pypi.org/simple/ "exi-$version-py3-none-any.whl" "exi-$version.tar.gz")
+        --check-url https://pypi.org/simple/ "exi_gateway-$version-py3-none-any.whl" "exi_gateway-$version.tar.gz")
 }
 
 case "${1:-}" in

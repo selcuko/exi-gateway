@@ -35,9 +35,11 @@ import exi.v1
 from exi import ExiClient, IdentityRequest, create_transport
 
 version, target = sys.argv[1], sys.argv[2]
-installed = importlib.metadata.version("exi")
+installed = importlib.metadata.version("exi-gateway")
 if installed != version or exi.contract.SDK_PACKAGE_VERSION != version:
-    raise SystemExit(f"the installed exi is {installed}; the workspace version is {version}")
+    raise SystemExit(
+        f"the installed exi-gateway is {installed}; the workspace version is {version}"
+    )
 
 
 async def main() -> None:
@@ -88,11 +90,11 @@ def _check_crates(version: str) -> None:
 
 def _build_wheel(version: str, output: Path) -> Path:
     _run("uv", "build", "--wheel", "--out-dir", str(output), "python")
-    wheels = sorted(output.glob("exi-*.whl"))
+    wheels = sorted(output.glob("exi_gateway-*.whl"))
     if len(wheels) != 1:
         raise SystemExit(f"uv build wrote {len(wheels)} wheels into {output}")
     wheel = wheels[0]
-    if not wheel.name.startswith(f"exi-{version}-"):
+    if not wheel.name.startswith(f"exi_gateway-{version}-"):
         raise SystemExit(f"the wheel {wheel.name} is not version {version}")
     with zipfile.ZipFile(wheel) as archive:
         licenses = {Path(name).name for name in archive.namelist() if "/licenses/" in name}
