@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "exi-capture"
-version = "28.0.0"
+version = "28.0.1"
 dependencies = [
  "base64 0.22.1",
  "exi-contract",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "exi-contract"
-version = "28.0.0"
+version = "28.0.1"
 dependencies = [
  "exi-syntax",
  "num-bigint",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "exi-gateway"
-version = "28.0.0"
+version = "28.0.1"
 dependencies = [
  "axum 0.7.9",
  "base64 0.22.1",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "exi-suite"
-version = "28.0.0"
+version = "28.0.1"
 dependencies = [
  "base64 0.22.1",
  "exi-capture",
@@ -652,11 +652,11 @@ dependencies = [
 
 [[package]]
 name = "exi-syntax"
-version = "28.0.0"
+version = "28.0.1"
 
 [[package]]
 name = "exi-telemetry"
-version = "28.0.0"
+version = "28.0.1"
 dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "exi-test"
-version = "28.0.0"
+version = "28.0.1"
 dependencies = [
  "serde",
  "syn 2.0.117",
@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "exi-venues"
-version = "28.0.0"
+version = "28.0.1"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",

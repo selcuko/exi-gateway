@@ -17,8 +17,8 @@ exi-contract = "28"
 The crate's version is the EXI release it belongs to, and the release's contract
 version. A consumer compares the server's version from `GetIdentity` before
 making domain calls: the major must match and the server's minor must be at
-least the client's. See [compatibility](https://selcuko.github.io/exi-gateway/stable/contract/compatibility/)
-and the [contract overview](https://selcuko.github.io/exi-gateway/stable/contract/overview/).
+least the client's. See [compatibility](https://github.com/selcuko/exi-gateway/blob/main/docs/contract/compatibility.md)
+and the [contract overview](https://github.com/selcuko/exi-gateway/blob/main/docs/contract/overview.md).
 
 Licensed under either of the Apache License, Version 2.0 or the MIT license, at
 your option.

@@ -8,18 +8,18 @@ credentials and no Postgres, and it changes no account state.
 ## Run the server
 
 Download the archive for your platform from the
-[`v28.0.0` release](https://github.com/selcuko/exi-gateway/releases/tag/v28.0.0)
+[`v28.0.1` release](https://github.com/selcuko/exi-gateway/releases/tag/v28.0.1)
 together with `SHA256SUMS`, and check the archive before you unpack it. On an
 Apple silicon Mac:
 
 ```bash
 shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf exi-28.0.0-aarch64-apple-darwin.tar.gz
-cd exi-28.0.0-aarch64-apple-darwin
+tar -xzf exi-28.0.1-aarch64-apple-darwin.tar.gz
+cd exi-28.0.1-aarch64-apple-darwin
 ./bin/exi
 ```
 
-On Linux on x86-64, use `exi-28.0.0-x86_64-unknown-linux-gnu.tar.gz` and
+On Linux on x86-64, use `exi-28.0.1-x86_64-unknown-linux-gnu.tar.gz` and
 `sha256sum --ignore-missing -c SHA256SUMS`. Linux needs glibc 2.35+, OpenSSL 3
 and CA certificates; on an older system, build from source as described below.
 
@@ -34,7 +34,7 @@ lists every setting.
 In another terminal, install the Python SDK of the same release:
 
 ```bash
-pip install exi==28.0.0
+pip install exi-gateway==28.0.1
 ```
 
 Save the following as `exi_quickstart.py`. Change `target` if EXI is not on the

@@ -2,7 +2,6 @@
 
 site_name: EXI
 site_description: The EXI gateway's contract, runtime, clients and operations.
-site_url: https://selcuko.github.io/exi-gateway/
 repo_name: selcuko/exi-gateway
 repo_url: https://github.com/selcuko/exi-gateway
 docs_dir: docs
@@ -31,12 +30,6 @@ theme:
 
 plugins:
   - search
-
-extra:
-  version:
-    provider: mike
-    default: stable
-    alias: true
 
 markdown_extensions:
   - admonition

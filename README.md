@@ -49,12 +49,12 @@ and what it reads and sends.
   [releases](https://github.com/selcuko/exi-gateway/releases), check it against
   `SHA256SUMS`, and run `bin/exi`. Linux needs glibc 2.35+, OpenSSL 3 and CA
   certificates.
-- **Python SDK:** `pip install exi`.
+- **Python SDK:** `pip install exi-gateway` (imports as `exi`).
 - **Rust contract:** add `exi-contract` to your `Cargo.toml`.
 
 The [quickstart](docs/quickstart.md) starts the server, connects to it and
-reads one public catalog, with no venue keys and no database. The
-documentation is at <https://selcuko.github.io/exi-gateway/>.
+reads one public catalog, with no venue keys and no database. The rest of the
+documentation lives under [docs/](docs/index.md).
 
 ## Security
 

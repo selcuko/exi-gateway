@@ -1,9 +1,9 @@
 # Python SDK
 
-The `exi` package is generated from the same `exi.v1` descriptor used
-by the Rust contract. It provides validated, immutable DTOs, async service
-clients, exact-decimal helpers, and the contract/build metadata needed during
-local compatibility checks.
+The `exi-gateway` package (imported as `exi` and `exi.v1`) is generated from
+the same `exi.v1` descriptor used by the Rust contract. It provides validated,
+immutable DTOs, async service clients, exact-decimal helpers, and the
+contract/build metadata needed during local compatibility checks.
 
 Record `exi.CONTRACT_VERSION` and the server's build identity with deployment
 evidence.
@@ -14,7 +14,7 @@ Install the release that matches the server's contract major and is no newer
 than its minor:
 
 ```bash
-pip install exi==28.0.0
+pip install exi-gateway==28.0.1
 ```
 
 The package's version is the release version, the same number as the server,
