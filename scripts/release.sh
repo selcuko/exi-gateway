@@ -64,7 +64,7 @@ require_versions() {
     syntax="$(toml_value workspace.dependencies.exi-syntax.version)"
     [ "$syntax" = "=$version" ] || fail "the exi-syntax requirement is $syntax; the workspace version is $version"
     (cd "$ROOT" && make --no-print-directory sdk > /dev/null)
-    sdk="$(cd "$ROOT" && PYTHONPATH=python/src uv run --quiet --locked python -c 'import exi.contract; print(exi.contract.SDK_PACKAGE_VERSION)')"
+    sdk="$(cd "$ROOT" && PYTHONPATH=python/src uv run --quiet --locked --extra exi python -c 'import exi.contract; print(exi.contract.SDK_PACKAGE_VERSION)')"
     [ "$sdk" = "$version" ] || fail "the SDK version is $sdk; the workspace version is $version"
 }
 
