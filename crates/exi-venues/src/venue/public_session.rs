@@ -4,8 +4,8 @@
 //! A venue supplies its connection target, handshake, subscription requests,
 //! command handling, ping form and frame classifier through
 //! [`SessionVenue`]. The driver owns connection epochs, the reconnect
-//! backoff, acknowledgement and heartbeat deadlines, and what is reported
-//! when.
+//! backoff, the connection-attempt, acknowledgement and heartbeat deadlines,
+//! and what is reported when.
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
@@ -29,6 +29,15 @@ use crate::venue::{ConnectionEpoch, ConnectionEpochError, ReconnectPolicy};
 
 /// How long a session waits for a venue to acknowledge a subscription.
 const SUBSCRIPTION_ACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one connection attempt may take: name resolution, TCP, TLS and
+/// the WebSocket upgrade.
+///
+/// An attempt that outlives the bound ends as a failed connection, so the
+/// session schedules its next reconnect instead of waiting on a socket that
+/// will never open. A network change can leave a lookup or a handshake
+/// waiting with no error to report.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The read buffer of every public connection.
 ///
@@ -220,6 +229,9 @@ pub trait SessionVenue: Send + Sized + 'static {
     /// The venue's name in session failure texts.
     const NAME: &'static str;
     const BACKOFF: SessionBackoff = SessionBackoff::ClearOnCleanEnd;
+    /// The bound on one connection attempt, from name resolution through the
+    /// WebSocket upgrade.
+    const CONNECT_TIMEOUT: Duration = DEFAULT_CONNECT_TIMEOUT;
     /// Whether a WebSocket pong answers the configured heartbeat.
     const WS_PONG_ANSWERS_PING: bool = false;
 
@@ -367,10 +379,18 @@ pub async fn run_session<V: SessionVenue>(
             Err(error) if V::ends_session(&error) => return Err(SessionFailure::Venue(error)),
             Err(error) => Err(error.to_string()),
             Ok(target) => match connection_request(&target) {
-                Ok(request) => match connect(request, target.deflate).await {
-                    Ok(socket) => Ok((socket, target)),
-                    Err(error) => Err(error.to_string()),
-                },
+                Ok(request) => {
+                    match tokio::time::timeout(V::CONNECT_TIMEOUT, connect(request, target.deflate))
+                        .await
+                    {
+                        Ok(Ok(socket)) => Ok((socket, target)),
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(_) => Err(format!(
+                            "connection attempt did not complete within {:?}",
+                            V::CONNECT_TIMEOUT
+                        )),
+                    }
+                }
                 Err(detail) => Err(detail),
             },
         };

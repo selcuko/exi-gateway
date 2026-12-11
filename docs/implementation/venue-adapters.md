@@ -39,7 +39,7 @@ entry in these crates; its wire vocabulary is a separate contract change.
 | `authenticated_projection` | Decode authenticated JSON while detecting duplicate keys |
 | `catalog` | Build normalized instrument records and reject incomplete facts through one `CatalogIssue` |
 | `connection` | Track connection epochs and bounded reconnect policy |
-| `public_session` | Run every venue's public WebSocket session: connection epochs, reconnect backoff, acknowledgement and heartbeat deadlines, and the events reported |
+| `public_session` | Run every venue's public WebSocket session: connection epochs, reconnect backoff, connection-attempt, acknowledgement and heartbeat deadlines, and the events reported |
 | `private_runner` | Run each private source's sessions in turn with one supervise loop and one reconnect backoff |
 | `decoder` / `schema` / `event` | Decode raw frames into normalized event drafts |
 | `hmac` | Shared SHA-256 and SHA-512 signing |
