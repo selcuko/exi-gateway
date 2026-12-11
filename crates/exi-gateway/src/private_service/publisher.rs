@@ -114,10 +114,30 @@ impl Publisher {
         };
         envelope.namespace = namespace;
         if !forgotten {
-            if let Err(detail) = state.picture.observe(&envelope, &observed_at) {
+            if let Err(detail) =
+                state
+                    .picture
+                    .observe(self.store.namespaces(), &envelope, &observed_at)
+            {
                 state.picture.gap = true;
                 tracing::warn!(source = ?shared.source, detail, "a private event could not be applied to the picture");
             }
+        }
+        // The event is routed by the owner of the order it names, which the
+        // picture derives from the client ID it already holds. A fact that
+        // states no client ID is not foreign when its order is known.
+        let owner = match envelope
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.payload.as_ref())
+        {
+            Some(v1::private_event_payload::Payload::Order(record)) => {
+                state.picture.order_namespace(record)
+            }
+            _ => None,
+        };
+        if let Some(owner) = owner {
+            envelope.namespace = Some(owner);
         }
         envelope.freshness = Some(state.freshness(&observed_at, record_scope));
         let _ = self.sender.send(Broadcast {

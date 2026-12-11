@@ -372,6 +372,7 @@ pub(super) async fn apply_correction(
     let corrections = {
         let mut state = shared.state.lock();
         match state.picture.correct(
+            store.namespaces(),
             &read.snapshots,
             &read.open_orders,
             &read.refused_orders,

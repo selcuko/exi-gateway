@@ -483,7 +483,11 @@ pub(super) async fn seed_retained_orders(shared: &SourceShared, publisher: &Publ
             }
             if let Ok(mut order) = publisher.store.order_record(&stored, None).await {
                 if attribute_order(&mut order, publisher.store.namespaces()).is_ok() {
-                    shared.state.lock().picture.observe_order(&order);
+                    shared
+                        .state
+                        .lock()
+                        .picture
+                        .observe_order(publisher.store.namespaces(), &order);
                 }
             }
         }

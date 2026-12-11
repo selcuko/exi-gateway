@@ -452,8 +452,13 @@ would lose the evidence; [Identity and status](../operations/health.md#private-o
 says how to recover. A restart still loses the queue itself.
 
 A source's picture keeps its newest 12,288 terminal orders and forgets the
-oldest first; it never forgets a live order. The store does not apply a live
-update over a terminal row, and its write says when it kept an order terminal
+oldest first; it never forgets a live order. A later fact about an order the
+picture holds keeps the client order ID the picture knows when the fact states
+none, and the order's namespace follows that ID for the picture's reads and
+the published event, so an update that omits the ID does not move a known
+order to the foreign namespace. The store applies the same rule to its row.
+The store does not apply a live update over a terminal row, and its write
+says when it kept an order terminal
 that way; the picture then does not apply that update to an order it does not
 hold, so a late live update does not reopen a forgotten order. The update is
 still published. A correction does not apply its open-order read to an order

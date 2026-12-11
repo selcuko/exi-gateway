@@ -9,8 +9,9 @@
 //! public market data, catalog and historical paths have no dependency on it.
 //! Record reads report
 //! unavailability; a venue reply remains available with its record problem.
-//! The next operation reconnects after a failed connection and tries a failed
-//! migration again.
+//! The next operation reconnects after a failed connection; a failed migration
+//! is tried again after a bounded backoff, and its reason is logged once per
+//! change.
 //!
 //! Two rules shape every value here:
 //!
@@ -45,7 +46,7 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use time::OffsetDateTime;
 use tokio::sync::{
@@ -66,6 +67,10 @@ const FACT_STORE_INVALID_ERROR_ID: u32 = 7_331;
 /// Bounded so a hung Postgres endpoint cannot stall a mutation behind a
 /// connection attempt.
 const FACT_STORE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a failed migration waits before the next connection tries it
+/// again, doubling from the first to the cap.
+const MIGRATION_RETRY_FIRST: Duration = Duration::from_secs(1);
+const MIGRATION_RETRY_MAX: Duration = Duration::from_secs(30);
 
 const ORDER_COLUMNS: &str = "venue, account_uid, wallet, market_type, \
      instrument_id, venue_symbol, client_order_id, exchange_order_id, state, terminal_reason, \
@@ -158,7 +163,11 @@ macro_rules! order_update {
                      CASE WHEN state = 'TERMINAL' AND $1 <> 'TERMINAL'
                           THEN source_time ELSE COALESCE($13, source_time) END,
                  observed_at = $14,
-                 namespace = $21, namespace_provenance = $22,
+                 namespace = CASE WHEN namespace = 'foreign' THEN $21 ELSE namespace END,
+                 namespace_provenance =
+                     CASE WHEN namespace = 'foreign'
+                          THEN $22 ELSE namespace_provenance END,
+                 client_order_id = COALESCE(client_order_id, $28),
                  source_time_kind = COALESCE($23, source_time_kind),
                  source_fact_sha256 = $27
              WHERE venue = $15 AND account_uid = $16 AND wallet = $17
@@ -603,8 +612,63 @@ pub struct FactStore {
     observation: Mutex<FactStoreObservation>,
     /// Set once this process has brought the schema to its declared version.
     migrated: OnceCell<()>,
+    /// When a failed migration may be attempted again, and the last reason.
+    migration: Mutex<MigrationRetry>,
     /// The registered namespaces every recorded fact is attributed by.
     namespaces: Namespaces,
+}
+
+/// The last failed schema migration and when the next attempt is due. The same
+/// failure repeats until the schema or the database changes, so every call
+/// does not pay a connection and a shape query for the same answer. Every
+/// `schema::migrate` error is treated the same way, a transient one included.
+#[derive(Debug, Default)]
+struct MigrationRetry {
+    refusal: Option<MigrationRefusal>,
+}
+
+#[derive(Debug)]
+struct MigrationRefusal {
+    detail: String,
+    attempts: u32,
+    next_attempt: Instant,
+}
+
+impl MigrationRetry {
+    /// The failure reason while the next attempt is not due yet.
+    fn blocked(&self, now: Instant) -> Option<&str> {
+        self.refusal
+            .as_ref()
+            .filter(|refusal| now < refusal.next_attempt)
+            .map(|refusal| refusal.detail.as_str())
+    }
+
+    /// Record a failed migration. Answers whether its reason differs from the
+    /// last one, so a repeated failure is logged once per change.
+    fn refused(&mut self, detail: &str, now: Instant) -> bool {
+        let attempts = self
+            .refusal
+            .as_ref()
+            .map_or(1, |refusal| refusal.attempts.saturating_add(1));
+        let changed = self
+            .refusal
+            .as_ref()
+            .is_none_or(|refusal| refusal.detail != detail);
+        let wait = MIGRATION_RETRY_FIRST
+            .saturating_mul(1u32 << attempts.saturating_sub(1).min(5))
+            .min(MIGRATION_RETRY_MAX);
+        self.refusal = Some(MigrationRefusal {
+            detail: detail.to_owned(),
+            attempts,
+            next_attempt: now + wait,
+        });
+        changed
+    }
+
+    /// The migration answered; a later failure is a new one.
+    fn succeeded(&mut self) {
+        self.refusal = None;
+    }
 }
 
 /// One connection and the statements prepared on it, so a repeated statement
@@ -737,6 +801,7 @@ impl FactStore {
                 observed_at: None,
             }),
             migrated: OnceCell::new(),
+            migration: Mutex::new(MigrationRetry::default()),
             namespaces: Namespaces::default(),
         }
     }
@@ -800,7 +865,9 @@ impl FactStore {
     }
 
     /// A pool connection, opening one on first use and after any loss. This is
-    /// the whole reconnect policy: the store heals on the next operation.
+    /// the whole reconnect policy: the store heals on the next operation. A
+    /// failed migration backs off instead of paying a connection and a shape
+    /// query on every call.
     ///
     /// The guard is held for the duration of one statement, which is what lets
     /// an explicit transaction borrow the client exclusively.
@@ -809,6 +876,17 @@ impl FactStore {
             self.record_unavailable(&FactStoreError::NotConfigured);
             return Err(FactStoreError::NotConfigured);
         };
+        let refusal = self
+            .migration
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .blocked(Instant::now())
+            .map(str::to_owned);
+        if let Some(detail) = refusal {
+            let error = FactStoreError::Migration { detail };
+            self.record_unavailable(&error);
+            return Err(error);
+        }
         let permit = self
             .available
             .acquire()
@@ -859,10 +937,25 @@ impl FactStore {
             .get_or_try_init(|| schema::migrate(&mut client))
             .await
         {
-            tracing::error!(%error, "EXI could not migrate its schema; credentialed accounts stay unavailable until a migration succeeds");
+            let detail = match &error {
+                FactStoreError::Migration { detail } => detail.clone(),
+                other => other.to_string(),
+            };
+            let log = self
+                .migration
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .refused(&detail, Instant::now());
+            if log {
+                tracing::error!(%error, "EXI could not migrate its schema; credentialed accounts stay unavailable until a migration succeeds");
+            }
             self.record_unavailable(&error);
             return Err(error);
         }
+        self.migration
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .succeeded();
         *cached = Some(PooledConnection {
             client,
             statements: HashMap::new(),
@@ -1275,6 +1368,8 @@ impl FactStore {
                         // $26: moves with the side in $9.
                         &position_side_origin,
                         &hash,
+                        // $28: fills a client ID the row does not yet state.
+                        &client_order_id,
                     ],
                 )
                 .await?;
@@ -3469,4 +3564,70 @@ fn stored_credential(row: &Row) -> Result<StoredCredential, FactStoreError> {
         },
         material,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Rule: a failed migration is not attempted by every store call. The next
+    // attempt waits on an interval that doubles from the first to the cap,
+    // and a repeated refusal is logged once per change of reason.
+    // Module/interface: `MigrationRetry`, which `connect` consults before it
+    // opens a connection. Control: a successful migration clears the refusal.
+    #[test]
+    fn a_refused_schema_backs_off_and_logs_once_per_reason() {
+        let now = Instant::now();
+        let mut retry = MigrationRetry::default();
+        assert!(retry.blocked(now).is_none(), "nothing was refused yet");
+        assert!(
+            retry.refused("the exi schema differs", now),
+            "the first refusal is logged"
+        );
+        assert_eq!(
+            retry.blocked(now + Duration::from_millis(999)),
+            Some("the exi schema differs"),
+            "a call inside the first wait makes no attempt"
+        );
+        assert!(
+            retry.blocked(now + MIGRATION_RETRY_FIRST).is_none(),
+            "the next attempt is due when the first wait ends"
+        );
+        assert!(
+            !retry.refused("the exi schema differs", now),
+            "a repeated refusal with the same reason is not logged again"
+        );
+        assert!(
+            retry.blocked(now + Duration::from_millis(1_999)).is_some(),
+            "the wait doubles"
+        );
+        assert!(retry.blocked(now + Duration::from_secs(2)).is_none());
+        assert!(
+            retry.refused("a migration statement timed out", now),
+            "a changed reason is logged"
+        );
+        assert!(
+            retry.blocked(now + Duration::from_secs(4)).is_none(),
+            "a changed reason starts a longer wait"
+        );
+
+        for _ in 0..4 {
+            retry.refused("a migration statement timed out", now);
+        }
+        assert!(
+            retry.blocked(now + Duration::from_secs(29)).is_some(),
+            "the wait is capped"
+        );
+        assert!(retry.blocked(now + MIGRATION_RETRY_MAX).is_none());
+
+        retry.succeeded();
+        assert!(
+            retry.blocked(now).is_none(),
+            "a successful migration clears the refusal"
+        );
+        assert!(
+            retry.refused("the exi schema differs", now),
+            "a refusal after a success is logged"
+        );
+    }
 }

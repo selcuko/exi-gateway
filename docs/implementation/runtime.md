@@ -141,9 +141,15 @@ A failed migration makes the store unavailable, as an unreachable store does.
 EXI logs the reason, and every call that needs the store answers with a
 retryable dependency problem carrying it. The stored-key load fails with it too, so
 EXI serves no account until a migration succeeds, while the public paths,
-which never use the store, keep serving. Each new connection tries the
-migration again, so a schema the operator corrects is adopted without a
-restart.
+which never use the store, keep serving. A failed migration is not attempted
+by every call: the next attempt waits on a backoff that starts at one second
+and doubles to thirty seconds while failures continue, whatever their reason,
+and only a successful migration starts it over. Every `schema::migrate` error
+takes that backoff, a transient connection, lock or statement failure
+included, so a transient failure can delay recovery by up to thirty seconds. A
+repeated failure is logged once per change of reason, so a refused schema
+costs one connection and one shape query per wait, and a schema the operator
+corrects is adopted without a restart.
 
 The role in `DATABASE_URL` creates the ledger table in `exi`, and on a new
 database the schema and its tables, so it needs `CREATE` on the schema, and on

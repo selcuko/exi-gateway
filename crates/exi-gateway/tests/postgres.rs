@@ -2412,8 +2412,33 @@ fn a_failed_migration_leaves_accounts_unavailable_while_public_paths_serve() {
             .batch_execute("ALTER TABLE exi.orders DROP COLUMN unexpected")
             .await
             .unwrap();
-        apply(&instance, &venue.request(0)).await;
-        assert_eq!(ledger(&client).await, VERSIONS, "the next call adopts it");
+        // The refusal backs off, so the corrected schema is adopted by a later
+        // attempt rather than by the next call.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let outcome = instance
+                .credentials
+                .apply("postgres-tests", &venue.request(0))
+                .await
+                .outcome;
+            match outcome {
+                Some(v1::apply_credential_result::Outcome::Applied(_)) => break,
+                Some(v1::apply_credential_result::Outcome::Problem(problem)) => {
+                    assert!(
+                        problem.detail.contains("differs from EXI's baseline"),
+                        "the backed-off refusal keeps its reason: {}",
+                        problem.detail
+                    );
+                }
+                other => panic!("the corrected schema must be adopted: {other:?}"),
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the corrected schema is adopted after the backoff"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(ledger(&client).await, VERSIONS, "a later attempt adopts it");
     });
 }
 
@@ -3080,6 +3105,82 @@ fn a_fact_before_registration_is_foreign_and_a_later_one_carries_the_owner() {
             labels(fills).await,
             ["alpha"],
             "the fill delivered again is recorded with its owner"
+        );
+        drop(client);
+        connection.await.unwrap().unwrap();
+    });
+}
+
+// Rule: Tracking; a later fact that states no client order ID does not move a
+// known order into the foreign namespace. The order keeps the namespace its
+// client ID names, and a fact that first states an ID on a row that has none
+// gives the row that ID and its owner. Module/interface: FactStore
+// upsert_venue_order under the store's registrations, read back from
+// exi.orders. Control: an order EXI knows only by its venue ID stays foreign.
+#[test]
+fn a_later_fact_without_a_client_id_keeps_the_known_orders_owner() {
+    postgres_support::run(|_postgres| async move {
+        let (client, connection) = tokio_postgres::connect(
+            &std::env::var("DATABASE_URL").unwrap(),
+            tokio_postgres::NoTls,
+        )
+        .await
+        .unwrap();
+        let connection = tokio::spawn(connection);
+        let labels = |sql: &'static str, id: &'static str| {
+            let client = &client;
+            async move {
+                client
+                    .query(sql, &[&id])
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.get::<_, String>(0))
+                    .collect::<Vec<_>>()
+            }
+        };
+        let row =
+            "SELECT format('%s %s', namespace, client_order_id) FROM exi.orders WHERE exchange_order_id = $1";
+        let updates = "SELECT format('%s %s', venue_status, namespace) FROM exi.order_updates WHERE exchange_order_id = $1 ORDER BY venue_status";
+
+        let store = registered_store(1);
+        store
+            .upsert_venue_order(&order(ALPHA_ID, "order-1"), &observed())
+            .await
+            .unwrap();
+        let mut later = order("", "order-1");
+        later.order.as_mut().unwrap().client_order_id = None;
+        later.venue_status = Some("LATER".into());
+        later.source_time = Some(time(1, v1::TimestampKind::SourceEvent));
+        store.upsert_venue_order(&later, &observed()).await.unwrap();
+        assert_eq!(
+            labels(row, "order-1").await,
+            [format!("alpha {ALPHA_ID}")],
+            "the known order keeps its client ID and owner"
+        );
+        assert_eq!(
+            labels(updates, "order-1").await,
+            ["LATER foreign", "NEW alpha"],
+            "each order fact keeps the label it was recorded with"
+        );
+
+        // A fact that first states an ID gives the row that ID and its owner.
+        let second = "bn_a1_BTCUSDT_t0000000000000002";
+        let mut unnamed = order("", "order-2");
+        unnamed.order.as_mut().unwrap().client_order_id = None;
+        store
+            .upsert_venue_order(&unnamed, &observed())
+            .await
+            .unwrap();
+        assert_eq!(labels(row, "order-2").await, ["foreign "]);
+        let mut named = order(second, "order-2");
+        named.venue_status = Some("LATER".into());
+        named.source_time = Some(time(1, v1::TimestampKind::SourceEvent));
+        store.upsert_venue_order(&named, &observed()).await.unwrap();
+        assert_eq!(
+            labels(row, "order-2").await,
+            [format!("alpha {second}")],
+            "a row that stated no client ID takes the later fact's ID and owner"
         );
         drop(client);
         connection.await.unwrap().unwrap();
