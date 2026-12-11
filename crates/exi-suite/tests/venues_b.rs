@@ -9163,6 +9163,17 @@ fn venue_declarations_match_the_guide_family_matrix_and_rest_facts() {
             .is_none(),
         "Coinbase guide declares no margin tier schedule"
     );
+    let coinbase = venue_registry::venue(v1::ExiVenue::Coinbase).unwrap();
+    assert!(
+        coinbase
+            .mark_price_history(v1::MarketType::Futures)
+            .is_none(),
+        "Coinbase's gateway publishes mark-price history only for selected options, not its admitted perpetuals"
+    );
+    assert!(
+        coinbase.funding_history(v1::MarketType::Futures).is_some(),
+        "Coinbase's gateway publishes hourly funding history for its admitted perpetuals"
+    );
 }
 
 /// Rule: each venue's public funding reader retains the venue's stated settlement instant.
