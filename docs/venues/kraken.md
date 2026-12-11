@@ -50,17 +50,20 @@ Event-time order is not a continuity check.
 
 EXI sends an empty WebSocket protocol ping every 30 seconds on public futures
 connections, through the shared session heartbeat. Kraken answers with a
-protocol pong. This follows Kraken's
-[WebSocket keepalive guidance](https://docs.kraken.com/exchange/guides/futures/websockets).
-The connection is still replaced after 60 seconds without a received frame;
-sending a ping does not reset that timer.
+protocol pong. Kraken's
+[WebSocket keepalive guidance](https://docs.kraken.com/exchange/guides/futures/websockets)
+asks for a ping request at least every 60 seconds. The retained capture shows
+the form Kraken accepts: an empty protocol ping is answered with a protocol
+pong, while a JSON ping request is refused with Kraken's
+`Bad websocket message` alert. The connection is replaced after 60 seconds
+without a received frame, and an unanswered ping also replaces it at its own
+60-second deadline even while other frames arrive; sending a ping does not
+reset the received-frame timer.
 
 A retained capture of a quiet futures feed also contains unsolicited protocol
 pings from Kraken, which EXI answers.
 Those frames keep an otherwise quiet session active too. Quiet demand alone
-therefore does not imply a reconnect or a consumer gap. The session-level
-suite case withholds those server pings, uses retained pongs to judge EXI's
-own keepalive, then checks replacement when replies stop.
+therefore does not imply a reconnect or a consumer gap.
 
 ## Futures trade feed
 
@@ -199,7 +202,12 @@ Spot OHLC keeps its existing latest-720-candle retention, including the native
 uncommitted candle. EXI returns closed candles and refuses an older cursor with
 `OUTSIDE_VENUE_RETENTION`; the boundary is the first source open in Kraken's
 answer.
-Futures trade candles retain their existing reader and intervals. The legacy
+Futures trade candles retain their existing reader and intervals.
+Kraken's futures chart resolutions include `1w` beside `1m` through `1d`.
+EXI admits the chart intervals through `1d` for its mark and index candle
+reads and its public Kline inventory; a weekly request is refused as
+unsupported. Weekly futures candles would add a capability that no feed or
+history call requests. The legacy
 recent-trade `/derivatives/api/v3/history` list keeps only seven days or the
 latest trading-engine restart, whichever is shorter; the admitted individual
 execution reader uses the paged market-history source instead.
