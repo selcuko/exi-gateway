@@ -663,7 +663,11 @@ subscribe the book again. Its venue answers with the snapshot and updates
 renumbered above everything the connection carried, which Kraken's numbering of
 a resubscription allows ([Kraken's book feed](../venues/kraken.md#futures-book-feed)).
 After the handover status the consumer must receive the successor's snapshot,
-then its updates continuing it. The case judges the
+then its updates continuing it. The case runs the succession twice: once with
+the successor's own copies delivered, and once with the successor's own
+connection quiet so the handover cannot join the two streams and must report a
+gap. Both must reseed the consumer from the successor's fresh snapshot. The
+case judges the
 [handover's fresh snapshot](../contract/streaming.md#a-successor-continues-its-predecessors-feeds).
 
 ## Python SDK integration
