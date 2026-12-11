@@ -4053,6 +4053,139 @@ fn binance_spot_cancel_all_answers_each_order_of_a_list() {
     );
 }
 
+/// Rule: Binance's whole-account Spot cancel-all answer states an open order list as the list
+/// object, and every order the answer reports, as a row or among a list's `orderReports`, is
+/// answered by the state it states: a terminal report through its record, whose terminal reason
+/// is the venue's, and a report the venue has not made terminal as a cancellation submission.
+/// Owner: Binance cancel-answer decoder.
+/// Interface: `BinanceExecutionResponseDecoder::decode_cancel_all`.
+/// Inputs: `corpora/binance/deterministic/cancel-all-order-list.json`, hand-authored in Binance's
+/// documented `DELETE /api/v3/openOrders` shape: two order rows and one OCO list object whose
+/// `orderReports` carry its legs. Two variants state one row FILLED and one list report
+/// PENDING_NEW, the states the documented example does not show.
+/// Must observe: four orders answered once each in the answer's order, each carrying its own
+/// exchange and client ID; a CANCELED report as a terminal cancelled record; a FILLED report as a
+/// terminal filled record; a PENDING_NEW report as a submission naming its order with the venue's
+/// status; every answer validates whole.
+/// Proof limit: decoding only, against the documented shape; no whole-account cancel-all ran, and
+/// the FILLED and PENDING_NEW reports are hypothetical states of the same answer.
+/// Sources: https://developers.binance.com/docs/binance-spot-api-docs/rest-api/trading-endpoints#delete-open-orders
+#[test]
+fn binance_spot_cancel_all_answers_a_list_and_each_reports_state() {
+    use exi_venues::venue_registry::binance::BinanceExecutionResponseDecoder as Decoder;
+    let (scope, instrument, mutation) = binance_spot_btcusdt();
+    let request = v1::CancelAllOrdersRequest {
+        mutation: Some(mutation),
+        account_scope: Some(scope),
+        instrument: Some(instrument),
+        whole_account: Some(true),
+    };
+    let answer = binance_deterministic_fixture("cancel-all-order-list.json");
+    let decode = |body: &[u8]| {
+        Decoder::decode_cancel_all(&request, body, 1_700_000_000_000)
+            .unwrap_or_else(|error| panic!("the cancel-all answer was refused: {error}"))
+    };
+    let canceled = |results: &[v1::CancelOrderResult]| -> Vec<(String, String)> {
+        results
+            .iter()
+            .map(|result| {
+                result
+                    .validate_contract()
+                    .unwrap_or_else(|error| panic!("{error}"));
+                let Some(v1::cancel_order_result::Outcome::Canceled(success)) = &result.outcome
+                else {
+                    panic!("a terminal report is answered with its record")
+                };
+                let order = success.order.as_ref().expect("a terminal order");
+                assert_eq!(
+                    order.state,
+                    v1::OrderState::Terminal as i32,
+                    "a terminal report is a terminal record"
+                );
+                let reference = order.order.as_ref().expect("an order reference");
+                (
+                    reference.exchange_order_id.clone().unwrap_or_default(),
+                    reference.client_order_id.clone().unwrap_or_default(),
+                )
+            })
+            .collect()
+    };
+
+    // The documented answer: two rows and an OCO list, each order answered once.
+    let results = decode(&answer);
+    assert_eq!(
+        canceled(&results),
+        [
+            ("7001".to_owned(), "synthetic-order-7001".to_owned()),
+            ("7004".to_owned(), "synthetic-order-7004".to_owned()),
+            ("7002".to_owned(), "synthetic-order-7002".to_owned()),
+            ("7003".to_owned(), "synthetic-order-7003".to_owned()),
+        ]
+    );
+    for result in &results {
+        let Some(v1::cancel_order_result::Outcome::Canceled(success)) = &result.outcome else {
+            panic!("a CANCELED report is answered as cancelled")
+        };
+        assert_eq!(
+            success
+                .order
+                .as_ref()
+                .and_then(|order| order.terminal_reason),
+            Some(v1::TerminalOrderReason::Canceled as i32)
+        );
+    }
+
+    // The states the documented answer does not show: one row filled and one
+    // list report pending.
+    let mut value: serde_json::Value = serde_json::from_slice(&answer).expect("the answer parses");
+    value[1]["status"] = "FILLED".into();
+    value[1]["executedQty"] = "0.178622".into();
+    value[1]["cummulativeQuoteQty"] = "0.016151".into();
+    value[2]["orderReports"][1]["status"] = "PENDING_NEW".into();
+    let results = decode(&serde_json::to_vec(&value).expect("the answer serializes"));
+    assert_eq!(results.len(), 4);
+    for result in &results {
+        result
+            .validate_contract()
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+    let Some(v1::cancel_order_result::Outcome::Canceled(filled)) = &results[1].outcome else {
+        panic!("a FILLED report is answered with its terminal record")
+    };
+    let filled = filled.order.as_ref().expect("a terminal order");
+    assert_eq!(
+        (filled.state, filled.terminal_reason),
+        (
+            v1::OrderState::Terminal as i32,
+            Some(v1::TerminalOrderReason::Filled as i32)
+        ),
+        "the record states the terminal reason the venue reported"
+    );
+    let Some(v1::cancel_order_result::Outcome::Submitted(submitted)) = &results[3].outcome else {
+        panic!("a PENDING_NEW report is answered as a cancellation submission")
+    };
+    let selector = submitted.order.as_ref().expect("the submitted order");
+    assert_eq!(
+        (
+            selector.order_id.clone(),
+            selector
+                .instrument
+                .as_ref()
+                .map(|instrument| instrument.venue_symbol.as_str())
+        ),
+        (
+            Some(v1::order_selector::OrderId::ExchangeOrderId("7003".into())),
+            Some("BTCUSDT")
+        ),
+        "the submission names the order the venue reported"
+    );
+    assert_eq!(submitted.venue_status.as_deref(), Some("PENDING_NEW"));
+    assert_eq!(
+        submitted.observed_at.as_ref().map(|time| time.kind),
+        Some(v1::TimestampKind::Producer as i32)
+    );
+}
+
 /// Rule: Binance states an `executionReport`'s empty original client order ID `C` as null; the
 /// event reads as it does with `C` empty, and a stated `C` still names the cancelled order. An
 /// event refused by its typed parse names its required text keys that are null or absent.

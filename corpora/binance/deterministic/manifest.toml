@@ -1,13 +1,14 @@
 venue = "binance"
 provenance = "deterministic documented and synthetic assurance fixtures; not captured venue or production private data"
-capture_source = "hand-authored from Binance's public Spot user-data-stream, FIX ListStatus and USD-M futures open-interest-statistics documentation for repeatable decoder and planning tests"
+capture_source = "hand-authored from Binance's public Spot user-data-stream, FIX ListStatus, Spot trading-endpoint and USD-M futures open-interest-statistics documentation for repeatable decoder and planning tests"
 contains_production_facts = false
 markets = ["spot", "futures"]
-families = ["private", "oi-history"]
+families = ["private", "execution", "oi-history"]
 documentation_urls = [
   "https://developers.binance.com/docs/binance-spot-api-docs/user-data-stream#order-update",
   "https://developers.binance.com/docs/binance-spot-api-docs/CHANGELOG#2019-11-13",
   "https://developers.binance.com/docs/binance-spot-api-docs/fix-api#liststatus-n",
+  "https://developers.binance.com/docs/binance-spot-api-docs/rest-api/trading-endpoints#delete-open-orders",
   "https://developers.binance.com/legacy-docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest-Statistics",
 ]
 
@@ -24,6 +25,14 @@ capture_source = "the documented executionReport of an OCO stop-loss leg's filli
 bytes = 292
 sha256 = "a85663e1c200bea309af0211b723cc13b540d79502d3ca6593ae59af8cdc6f3f"
 capture_source = "the documented listStatus of an order list at EXEC_STARTED, with the optional list client order ID C stated as null"
+
+# The Spot cancel-all answer is hand-authored in Binance's documented
+# DELETE /api/v3/openOrders shape: two order rows and one OCO list object.
+
+[files."cancel-all-order-list.json"]
+bytes = 2034
+sha256 = "9ce4b93ce7790431f45072b22736f43c47e58446d8f1656fc1330dd143c5f3c9"
+capture_source = "the documented whole-account cancel-all answer: two cancelled order rows and one cancelled OCO list object whose orderReports carry its legs"
 
 # The futures frame below is hand-authored in Binance's documented
 # openInterestHist shape; its timestamp is the end of a closed bucket.

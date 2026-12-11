@@ -1347,7 +1347,7 @@ impl ExecutionRuntime {
                     }),
             };
             // A cancel whose fact cannot be recorded is not sent; the others are.
-            let result = if let Err(error) = runtime.fact_store.ready().await {
+            let mut result = if let Err(error) = runtime.fact_store.ready().await {
                 cancel_failure(error.refusal())
             } else {
                 let cancel = ExecutionCall::CancelOrder(v1::CancelOrderRequest {
@@ -1367,6 +1367,51 @@ impl ExecutionRuntime {
                     )))),
                 }
             };
+            // Cancelling one order of a Spot order list cancels the whole list,
+            // so a sibling leg's cancel answers that the venue holds no such
+            // order. One venue read settles it: a cancelled terminal record is
+            // the answer, and any other answer leaves the refusal in place
+            // with the read beside it.
+            if matches!(
+                &result.outcome,
+                Some(v1::cancel_order_result::Outcome::Failure(failure))
+                    if matches!(
+                        failure.failure,
+                        Some(v1::operation_failure::Failure::NotFound(_))
+                    )
+            ) {
+                let read = ExecutionCall::GetOrder(v1::GetOrderRequest {
+                    context: Some(v1::ReadContext {
+                        context: request
+                            .mutation
+                            .as_ref()
+                            .and_then(|mutation| mutation.context.clone()),
+                        namespace: namespace.map(str::to_owned),
+                        whole_account: false,
+                        venue_fresh: Some(true),
+                    }),
+                    order: Some(selector.clone()),
+                });
+                match self.answer_order(client, runtime, &read).await {
+                    Ok(ExecutionReply::GetOrder(read)) => {
+                        if let Some(order) = canceled_settlement(&read) {
+                            result.outcome = Some(v1::cancel_order_result::Outcome::Canceled(
+                                Box::new(v1::CancelOrderSuccess {
+                                    order: Some(order.clone()),
+                                }),
+                            ));
+                        }
+                        result.identity_reads.push(read);
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(
+                        venue = runtime.account.venue,
+                        order = ?selector.order_id,
+                        error = %error,
+                        "EXI namespace cancel-all: the settling read failed"
+                    ),
+                }
+            }
             if let Some(v1::cancel_order_result::Outcome::Failure(failure)) = &result.outcome {
                 tracing::warn!(
                     venue = runtime.account.venue,
@@ -2939,6 +2984,17 @@ fn cancel_failure(failure: v1::OperationFailure) -> v1::CancelOrderResult {
         record_problem: None,
         identity_reads: Vec::new(),
     }
+}
+
+/// The cancelled terminal record a cancel-all's settling read answered with,
+/// when the venue stated one. Any other answer leaves that cancel's refusal.
+fn canceled_settlement(read: &v1::GetOrderResult) -> Option<&v1::OrderRecord> {
+    let Some(v1::get_order_result::Outcome::Order(order)) = &read.outcome else {
+        return None;
+    };
+    (order.state == v1::OrderState::Terminal as i32
+        && order.terminal_reason == Some(v1::TerminalOrderReason::Canceled as i32))
+    .then_some(order)
 }
 
 /// The venue's answer, or the transport fact when none arrived.
