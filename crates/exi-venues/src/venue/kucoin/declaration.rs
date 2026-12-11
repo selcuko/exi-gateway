@@ -7,8 +7,8 @@ use exi_contract::v1;
 
 use crate::config_types::VenueDefinition;
 use crate::venue::declaration::{
-    CatalogPaging, ClientOrderIdRule, DepthSequence, MarketDeclaration, RestPath,
-    RestRateDeclaration, VenueDeclaration,
+    CatalogPaging, ClientOrderIdRule, DepthContinuity, DepthSequence, MarketDeclaration, RestPath,
+    RestRateDeclaration, StaleDeltaRule, VenueDeclaration,
 };
 
 /// KuCoin's published futures statistics inventory.
@@ -107,6 +107,18 @@ const SPOT_OPERATIONS: &[v1::ExecutionOperation] = &[
     v1::ExecutionOperation::ExecutionConstraints,
 ];
 
+/// KuCoin's join procedure discards a delta whose `sequenceEnd` is at or below
+/// the sequence of the REST snapshot it is played back against, so such a
+/// delta is stale until the connection has applied its first delta.
+/// https://www.kucoin.com/docs-new/3470068w0.md (spot)
+/// https://www.kucoin.com/docs-new/3470082w0.md (futures)
+const DEPTH: DepthSequence = DepthSequence {
+    continuity: DepthContinuity::InstrumentSequence,
+    stale_delta: StaleDeltaRule::BeforeFirstDelta,
+    declared_reset_on_backwards: false,
+    snapshots_on_own_stream: false,
+};
+
 // KuCoin futures serves market data and history only.
 const MARKETS: &[MarketDeclaration] = &[
     MarketDeclaration {
@@ -124,7 +136,7 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 3,
         kline_page_cap: None,
         kline_retention_candles: None,
-        depth: DepthSequence::PLAIN,
+        depth: DEPTH,
     },
     MarketDeclaration {
         market: v1::MarketType::Futures,
@@ -140,7 +152,7 @@ const MARKETS: &[MarketDeclaration] = &[
         // Classic futures candles are capped at 200 by the current guide.
         kline_page_cap: Some(200),
         kline_retention_candles: None,
-        depth: DepthSequence::PLAIN,
+        depth: DEPTH,
     },
 ];
 

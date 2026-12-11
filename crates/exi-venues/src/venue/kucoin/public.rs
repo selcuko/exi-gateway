@@ -1,8 +1,8 @@
 use super::catalog::{instrument_for_wire, KucoinInstrument};
 use super::ws::{canonical_kline_interval, depth_levels};
 use crate::venue::{
-    build_ws_event, depth_parameters, empty_parameters, interval_parameters, object,
-    parse_venue_decimal, raw_fields_field, raw_required_string, row_value, source_sequence,
+    build_ws_event, depth_parameters, empty_parameters, interval_parameters, is_zero_decimal,
+    object, parse_venue_decimal, raw_fields_field, raw_required_string, row_value, source_sequence,
     FrameSubject, RawFields, RawVenueFrame, VenueDecodeError, VenueFrameDecoder,
 };
 use crate::UnsequencedMarketEvent;
@@ -552,21 +552,28 @@ fn delta_ladder(
         field,
         expected: "array of price, size, sequence arrays",
     })?;
-    rows.iter()
-        .map(|row| {
-            if row.len() < 3 {
-                return Err(VenueDecodeError::MissingField("depth level sequence"));
-            }
-            let quantity = metadata
-                .base_quantity(&raw_decimal(row[1], field)?)
-                .map_err(|error| invalid_decimal(field, error.to_string()))?;
-            raw_u64(row[2], field)?;
-            Ok(v1::DepthLevel {
-                price: Some(raw_decimal(row[0], field)?),
-                quantity: Some(quantity),
-            })
-        })
-        .collect()
+    let mut levels = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if row.len() < 3 {
+            return Err(VenueDecodeError::MissingField("depth level sequence"));
+        }
+        let price = raw_decimal(row[0], field)?;
+        // KuCoin states a price-0 change as a sequence-only update: the
+        // message advances the book's sequence and changes no level.
+        // https://www.kucoin.com/docs-new/3470068w0.md
+        if is_zero_decimal(&price) {
+            continue;
+        }
+        let quantity = metadata
+            .base_quantity(&raw_decimal(row[1], field)?)
+            .map_err(|error| invalid_decimal(field, error.to_string()))?;
+        raw_u64(row[2], field)?;
+        levels.push(v1::DepthLevel {
+            price: Some(price),
+            quantity: Some(quantity),
+        });
+    }
+    Ok(levels)
 }
 
 pub(super) fn required_object<'a>(
