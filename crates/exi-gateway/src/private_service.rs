@@ -2284,3 +2284,196 @@ fn attribute_payload(
         _ => Ok(None),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exi_venues::namespaces::Registrations;
+
+    const MARKETS: &[v1::MarketType] = &[v1::MarketType::Futures];
+
+    fn account() -> v1::AccountIdentity {
+        v1::AccountIdentity {
+            venue: v1::ExiVenue::Binance as i32,
+            account_uid: "private-routing".into(),
+        }
+    }
+
+    fn scope() -> v1::ExecutionAccountScope {
+        v1::ExecutionAccountScope {
+            account: Some(account()),
+            wallet: v1::WalletKind::Futures as i32,
+        }
+    }
+
+    fn instrument() -> v1::InstrumentIdentity {
+        v1::InstrumentIdentity {
+            venue: v1::ExiVenue::Binance as i32,
+            market_type: v1::MarketType::Futures as i32,
+            venue_symbol: "BTCUSDT".into(),
+            instrument_id: "instrument://binance/futures/BTCUSDT".into(),
+        }
+    }
+
+    fn order(
+        exchange_order_id: &str,
+        client_order_id: Option<&str>,
+        state: v1::OrderState,
+        source_ms: i64,
+    ) -> v1::OrderRecord {
+        v1::OrderRecord {
+            order: Some(v1::OrderReference {
+                account_scope: Some(scope()),
+                instrument: Some(instrument()),
+                client_order_id: client_order_id.map(str::to_owned),
+                exchange_order_id: Some(exchange_order_id.into()),
+            }),
+            state: state as i32,
+            source_time: Some(v1::Timestamp {
+                epoch_value: source_ms,
+                unit: v1::TimeUnit::Milliseconds as i32,
+                kind: v1::TimestampKind::SourceTransaction as i32,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn fact(record: v1::OrderRecord) -> SourceFact {
+        SourceFact {
+            scope: scope(),
+            market_type: v1::MarketType::Futures as i32,
+            payload: v1::PrivateEventPayload {
+                payload: Some(v1::private_event_payload::Payload::Order(Box::new(record))),
+            },
+            source_timestamp: None,
+            source_sequence: None,
+            venue_event_id: None,
+            received_at_ms: 1,
+        }
+    }
+
+    fn shared() -> Arc<SourceShared> {
+        let scopes = vec![v1::PrivateStreamScope {
+            wallet: v1::WalletKind::Futures as i32,
+            market_type: v1::MarketType::Futures as i32,
+        }];
+        let mut state = SourceState::new(
+            false,
+            Arc::new(
+                OverflowFile::load(&std::env::temp_dir().join("exi-private-routing-test"))
+                    .expect("no evidence file holds no evidence"),
+            ),
+        );
+        state.stream = Some(
+            PrivateStreamCoordinator::new(
+                v1::ExiVenue::Binance,
+                account(),
+                v1::ProducerIdentity {
+                    instance_id: "private-routing".into(),
+                },
+                scopes.clone(),
+            )
+            .expect("the source's scopes match its account"),
+        );
+        Arc::new(SourceShared {
+            source: PrivateSource {
+                label: "test",
+                wallet: v1::WalletKind::Futures,
+                markets: MARKETS,
+                rest_scopes: &[],
+            },
+            scopes,
+            markets: vec![v1::MarketType::Futures as i32].into(),
+            wallets: vec![v1::WalletKind::Futures],
+            state: TrackedMutex::new(state),
+            rounds: watch::channel(0).0,
+            queued: tokio::sync::Notify::new(),
+        })
+    }
+
+    fn event_namespace(broadcast: &Broadcast) -> Option<&str> {
+        match broadcast.item.item.as_ref() {
+            Some(v1::private_stream_item::Item::Event(event)) => event.namespace.as_deref(),
+            _ => None,
+        }
+    }
+
+    // Rule: a later fact about a known order that states no client order ID is
+    // pushed to the namespace that owns the order, not to the foreign namespace
+    // its own missing label names. Module/interface: Publisher
+    // record_and_publish -> the picture's merged owner -> the broadcast
+    // envelope and the named-subscription filter. Control: a fact about an
+    // order the picture does not hold keeps its own foreign label.
+    #[tokio::test]
+    async fn a_later_fact_without_a_client_id_is_pushed_to_its_orders_namespace() {
+        let store = Arc::new(FactStore::from_env(1));
+        store.namespaces().replace(
+            Registrations::from_rows([(
+                v1::ExiVenue::Binance,
+                "bn_".to_owned(),
+                "alpha".to_owned(),
+            )])
+            .expect("one prefix"),
+        );
+        let (sender, mut published) = broadcast::channel(8);
+        let publisher = Publisher {
+            account: account(),
+            store,
+            sender,
+            pending: Arc::new(SyncMutex::new(AccountPending::default())),
+            transport_facts: Arc::new(exi_venues::TransportFacts::default()),
+        };
+        let shared = shared();
+        let scopes = shared.scopes.clone();
+
+        publisher
+            .record_and_publish(
+                &shared,
+                fact(order("42", Some("bn_1"), v1::OrderState::Live, 1)),
+                false,
+            )
+            .await;
+        let first = published.recv().await.expect("the first fact is published");
+        assert_eq!(event_namespace(&first), Some("alpha"));
+        assert!(item_matches_scopes(&first, &scopes, Some("alpha"), &[]));
+
+        publisher
+            .record_and_publish(
+                &shared,
+                fact(order("42", None, v1::OrderState::Live, 2)),
+                false,
+            )
+            .await;
+        let later = published.recv().await.expect("the later fact is published");
+        assert_eq!(
+            event_namespace(&later),
+            Some("alpha"),
+            "the client ID the picture holds names the owner"
+        );
+        assert!(
+            item_matches_scopes(&later, &scopes, Some("alpha"), &[]),
+            "the owner's named subscription receives the later fact"
+        );
+        assert!(
+            !item_matches_scopes(&later, &scopes, Some("foreign"), &[]),
+            "a foreign subscriber does not receive it"
+        );
+
+        publisher
+            .record_and_publish(
+                &shared,
+                fact(order("99", None, v1::OrderState::Live, 3)),
+                false,
+            )
+            .await;
+        let unknown = published
+            .recv()
+            .await
+            .expect("the unknown order's fact is published");
+        assert_eq!(
+            event_namespace(&unknown),
+            Some("foreign"),
+            "an order the picture does not hold keeps its own label"
+        );
+    }
+}
