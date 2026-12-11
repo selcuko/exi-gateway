@@ -108,12 +108,14 @@ stamp through `EXI_SOURCE_SHA_FILE`.
 ## Private overflow evidence
 
 `private-overflow.json` under `EXI_STATE_ROOT` names each instrument with a
-fill or native execution entry that a private source could neither record nor
-queue ([private path](../implementation/streams.md#private-path)). An entry
-holds the account, wallet and instrument, the oldest such fact and its venue
-time, and `earliest`, the venue time the instrument's read starts from. EXI
-removes an entry once a correction has read the instrument from there. EXI
-rewrites the file whole on each change, so stop EXI before you change the file.
+fill or native execution entry that a private source did not record, whether
+the fact was past its queue or still in it when the source stopped
+([private path](../implementation/streams.md#private-path)). An entry holds the
+account, wallet and instrument, the oldest fact it covers and that fact's venue
+time, and `earliest`, the venue time the instrument's read starts from. An
+entry that covers a queued fact also carries `queued: true`. EXI removes an
+entry once a correction has read the instrument from there. EXI rewrites the
+file whole on each change, so stop EXI before you change the file.
 
 **EXI refuses to start on the file.** The error names the file and why: it
 does not parse whole, or it is a format version this EXI does not read, which a
@@ -123,8 +125,9 @@ without it:
 
 - To repair it, write the entries the kept bytes still show as
   `{"version":1,"entries":[…]}`, each entry with its `selection`, `oldest`,
-  `oldest_time` and `earliest`, to `private-overflow.json`, and start EXI. For
-  a later version, starting the EXI that wrote it also reads it.
+  `oldest_time` and `earliest`, and with `queued` when the kept bytes say it,
+  to `private-overflow.json`, and start EXI. For a later version, starting the
+  EXI that wrote it also reads it.
 - To start without it, start EXI with no `private-overflow.json`. No source
   then reads those instruments for the facts the file named, and no problem
   reports them: a fact the venue still serves stays unrecorded until a read

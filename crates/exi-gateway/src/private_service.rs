@@ -2289,6 +2289,7 @@ fn attribute_payload(
 mod tests {
     use super::*;
     use exi_venues::namespaces::Registrations;
+    use v1::private_event_payload::Payload;
 
     const MARKETS: &[v1::MarketType] = &[v1::MarketType::Futures];
 
@@ -2475,5 +2476,364 @@ mod tests {
             Some("foreign"),
             "an order the picture does not hold keeps its own label"
         );
+    }
+
+    /// A state root of the test's own, removed when the test ends.
+    struct Scratch {
+        root: std::path::PathBuf,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("exi-private-queue-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("the state root is created");
+            Self { root }
+        }
+
+        fn state(&self) -> SourceState {
+            SourceState::new(
+                false,
+                Arc::new(OverflowFile::load(&self.root).expect("the evidence file loads")),
+            )
+        }
+
+        fn file(&self) -> String {
+            std::fs::read_to_string(self.root.join("private-overflow.json"))
+                .expect("the evidence file is written")
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn queue_scope() -> v1::ExecutionAccountScope {
+        v1::ExecutionAccountScope {
+            account: Some(v1::AccountIdentity {
+                venue: v1::ExiVenue::Binance as i32,
+                account_uid: "alpha".to_owned(),
+            }),
+            wallet: v1::WalletKind::Futures as i32,
+        }
+    }
+
+    fn queue_instrument() -> v1::InstrumentIdentity {
+        v1::InstrumentIdentity {
+            instrument_id: "instrument://binance/futures/BTCUSDT".to_owned(),
+            venue: v1::ExiVenue::Binance as i32,
+            market_type: v1::MarketType::Futures as i32,
+            venue_symbol: "BTCUSDT".to_owned(),
+        }
+    }
+
+    fn time(epoch_value: i64) -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::SourceTransaction as i32,
+        }
+    }
+
+    fn selection() -> CorrectionInstrument {
+        CorrectionInstrument {
+            scope: queue_scope(),
+            instrument: queue_instrument(),
+        }
+    }
+
+    fn fill(id: &str, at: i64) -> Payload {
+        Payload::Fill(Box::new(v1::FillRecord {
+            instrument: Some(queue_instrument()),
+            exchange_order_id: id.to_owned(),
+            trade_id: id.to_owned(),
+            transact_time: Some(time(at)),
+            ..Default::default()
+        }))
+    }
+
+    fn queue_order(id: &str, at: i64) -> Payload {
+        Payload::Order(Box::new(v1::OrderRecord {
+            order: Some(v1::OrderReference {
+                account_scope: Some(queue_scope()),
+                instrument: Some(queue_instrument()),
+                exchange_order_id: Some(id.to_owned()),
+                ..Default::default()
+            }),
+            source_time: Some(time(at)),
+            ..Default::default()
+        }))
+    }
+
+    /// Settle a fact the store did not answer for, as a publisher does during
+    /// an outage.
+    fn settle_unavailable(state: &mut SourceState, payload: &Payload) {
+        let identity = fact_identity(payload).expect("the fact carries an identity");
+        let problem = FactRecordProblem::Unavailable(named_problem(
+            "a fill",
+            dependency_problem("Postgres did not answer"),
+        ));
+        state.settle(&identity, &queue_scope(), payload, Some(&problem));
+    }
+
+    // Rule: the oldest fill or native execution entry a source still queues
+    // for one instrument is durable evidence, so a restart reads the
+    // instrument from there although the queue itself dies with the process
+    // (implementation/streams.md). Unit: a store that did not answer a fill ->
+    // the queue's evidence -> the evidence file. Control: a live fact
+    // recorded on a source whose queue is empty makes no evidence.
+    #[test]
+    fn a_queued_fill_makes_its_instrument_evidence() {
+        let scratch = Scratch::new("queued-fill");
+        let mut state = scratch.state();
+        settle_unavailable(&mut state, &fill("1001", 1_000));
+        assert_eq!(state.overflow.queued.len(), 1, "one instrument is evidence");
+        assert_eq!(state.overflow.queued[0].count, 1);
+        assert_eq!(
+            state.overflow.queued[0]
+                .earliest
+                .as_ref()
+                .map(|time| time.epoch_value),
+            Some(1_000)
+        );
+        let written = scratch.file();
+        assert!(
+            written.contains(r#""instrument_id":"instrument://binance/futures/BTCUSDT""#),
+            "the file names the instrument: {written}"
+        );
+        assert!(
+            written.contains("fill 1001 of order 1001 on instrument://binance/futures/BTCUSDT"),
+            "the file names the oldest fact: {written}"
+        );
+        assert!(
+            written.contains(r#""queued":true"#),
+            "the entry says its fact was queued: {written}"
+        );
+    }
+
+    // Rule: a queued fact older than the one the evidence names moves the
+    // instrument's read start; a later one changes nothing.
+    #[test]
+    fn an_older_queued_fill_moves_the_instruments_evidence() {
+        let scratch = Scratch::new("older-fill");
+        let mut state = scratch.state();
+        settle_unavailable(&mut state, &fill("newer", 2_000));
+        settle_unavailable(&mut state, &fill("older", 1_000));
+        let queued = &state.overflow.queued[0];
+        assert_eq!(queued.count, 2);
+        assert_eq!(
+            queued.earliest.as_ref().map(|time| time.epoch_value),
+            Some(1_000)
+        );
+        assert!(
+            queued.oldest.contains("fill older of order older"),
+            "the oldest fact is named: {}",
+            queued.oldest
+        );
+        assert!(
+            scratch.file().contains("fill older of order older"),
+            "the older fact is written: {}",
+            scratch.file()
+        );
+    }
+
+    // Rule: a queued order update is not correction evidence, because no
+    // correction reads an order update again (implementation/streams.md).
+    #[test]
+    fn a_queued_order_update_makes_no_evidence() {
+        let scratch = Scratch::new("queued-order");
+        let mut state = scratch.state();
+        settle_unavailable(&mut state, &queue_order("1001", 1_000));
+        assert_eq!(state.pending.len(), 1, "the order update is queued");
+        assert!(
+            state.overflow.queued.is_empty(),
+            "an order update makes no instrument evidence"
+        );
+        assert!(
+            !scratch.root.join("private-overflow.json").exists(),
+            "no evidence file is written"
+        );
+    }
+
+    // Rule: a restart reads the queue's instruments from the oldest queued
+    // fact's venue time, and reports that facts were not recorded before it
+    // started (implementation/streams.md).
+    #[test]
+    fn a_restart_reads_a_queued_fills_instrument_from_its_time() {
+        let scratch = Scratch::new("restart-queued");
+        {
+            let mut state = scratch.state();
+            settle_unavailable(&mut state, &fill("old", 1_000));
+        }
+        let file = Arc::new(OverflowFile::load(&scratch.root).expect("the evidence file loads"));
+        let restored = file.restore(|_| true);
+        let mut state = SourceState::new(false, file);
+        state.restore_overflow(restored);
+        assert_eq!(state.overflow.instruments.len(), 1);
+        let evidence = &state.overflow.instruments[0];
+        assert!(evidence.restored && evidence.from_queue);
+        assert_eq!(
+            evidence.earliest.as_ref().map(|time| time.epoch_value),
+            Some(1_000),
+            "the read starts no later than the queued fill"
+        );
+        assert!(
+            state.fills_pending.instruments.contains(&selection()),
+            "the next correction reads the instrument"
+        );
+        let detail = state
+            .record_problem(RecordScope::default())
+            .expect("the source reports the unrecorded facts")
+            .detail;
+        assert!(
+            detail.starts_with(
+                "facts the store did not answer for were not recorded, before this source \
+                 started and 0 since"
+            ),
+            "the problem is truthful about the queued facts: {detail}"
+        );
+        assert!(
+            detail.contains(
+                "the oldest fill old of order old on instrument://binance/futures/BTCUSDT"
+            ),
+            "the problem names the oldest fact: {detail}"
+        );
+    }
+
+    // Rule: evidence of facts no queue held keeps the wording a file without
+    // the queue's marker has always had, so a file an earlier EXI wrote is
+    // read as before (implementation/streams.md).
+    #[test]
+    fn a_file_without_the_queue_marker_is_past_cap_evidence() {
+        let scratch = Scratch::new("legacy-file");
+        let venue = v1::ExiVenue::Binance as i32;
+        let milliseconds = v1::TimeUnit::Milliseconds as i32;
+        let transaction = v1::TimestampKind::SourceTransaction as i32;
+        std::fs::write(
+            scratch.root.join("private-overflow.json"),
+            format!(
+                r#"{{"version":1,"entries":[{{"selection":{{"account":{{"venue":{venue},"account_uid":"alpha"}},"wallet":{},"instrument":{{"venue":{venue},"market_type":{},"venue_symbol":"BTCUSDT","instrument_id":"instrument://binance/futures/BTCUSDT"}}}},"oldest":"fill past of order past on instrument://binance/futures/BTCUSDT","oldest_time":{{"epoch_value":1700000000000,"unit":{milliseconds},"kind":{transaction}}},"earliest":{{"epoch_value":1700000000000,"unit":{milliseconds},"kind":{transaction}}}}}]}}"#,
+                v1::WalletKind::Futures as i32,
+                v1::MarketType::Futures as i32,
+            ),
+        )
+        .expect("the legacy file is written");
+        let file = Arc::new(OverflowFile::load(&scratch.root).expect("the legacy file loads"));
+        let restored = file.restore(|_| true);
+        let mut state = SourceState::new(false, file);
+        state.restore_overflow(restored);
+        assert!(!state.overflow.instruments[0].from_queue);
+        let detail = state
+            .record_problem(RecordScope::default())
+            .expect("the source reports the unrecorded facts")
+            .detail;
+        assert!(
+            detail.starts_with(
+                "facts the store did not answer for were not queued, before this source started \
+                 and 0 since"
+            ),
+            "the legacy wording is kept: {detail}"
+        );
+    }
+
+    // Rule: the queue's evidence leaves the file once the flush wrote the
+    // instrument's last queued fill; while some remain it may name an older,
+    // already written fact, which only makes a restart read more.
+    #[test]
+    fn the_queues_evidence_leaves_when_the_last_queued_fact_is_written() {
+        let scratch = Scratch::new("flushed-queue");
+        let mut state = scratch.state();
+        settle_unavailable(&mut state, &fill("first", 1_000));
+        settle_unavailable(&mut state, &fill("second", 2_000));
+        assert!(state.dequeue(0), "the first fill is the queue's head");
+        state.refresh_queue_evidence();
+        assert_eq!(state.overflow.queued[0].count, 1);
+        assert!(
+            scratch.file().contains("fill first of order first"),
+            "the evidence keeps naming the older fact: {}",
+            scratch.file()
+        );
+        assert!(state.dequeue(0), "the second fill is the queue's head");
+        state.refresh_queue_evidence();
+        assert!(state.overflow.queued.is_empty());
+        assert_eq!(
+            scratch.file(),
+            r#"{"version":1,"entries":[]}"#,
+            "the instrument leaves the file"
+        );
+    }
+
+    // Rule: an instrument's queued evidence and its evidence of facts past the
+    // cap share one file entry; the queued fact's time wins while it is queued,
+    // and the entry stays for the facts past the cap once the queue empties.
+    #[test]
+    fn queued_evidence_merges_with_past_cap_evidence() {
+        let scratch = Scratch::new("merged-evidence");
+        let mut state = scratch.state();
+        state.overflow.instruments.push(OverflowInstrument {
+            selection: selection(),
+            last_ms: 0,
+            oldest_time: Some(time(5_000)),
+            oldest: "fill past of order past on instrument://binance/futures/BTCUSDT".to_owned(),
+            earliest: Some(time(5_000)),
+            restored: false,
+            from_queue: false,
+        });
+        settle_unavailable(&mut state, &fill("queued", 1_000));
+        let written = scratch.file();
+        assert!(
+            written.contains("fill queued of order queued"),
+            "the queued fact is the oldest: {written}"
+        );
+        assert!(state.dequeue(0));
+        state.refresh_queue_evidence();
+        let written = scratch.file();
+        assert!(
+            written.contains("fill past of order past"),
+            "the past-cap fact stays: {written}"
+        );
+        assert!(
+            !written.contains(r#""queued":true"#),
+            "the entry no longer names a queued fact: {written}"
+        );
+        assert_eq!(state.overflow.instruments.len(), 1);
+    }
+
+    // Rule: queue evidence a failed write left out of the file is reported on
+    // the source, and a write that succeeds clears the report
+    // (implementation/streams.md).
+    #[test]
+    fn queue_evidence_the_file_does_not_hold_is_reported() {
+        let scratch = Scratch::new("failed-write");
+        let mut state = scratch.state();
+        // A directory where the file goes refuses the rename over it.
+        std::fs::create_dir(scratch.root.join("private-overflow.json"))
+            .expect("the file path is occupied");
+        settle_unavailable(&mut state, &fill("1001", 1_000));
+        assert!(state.overflow.unwritten.is_some(), "the write did not land");
+        let detail = state
+            .record_problem(RecordScope::default())
+            .expect("the source reports the durability problem")
+            .detail;
+        assert!(
+            detail.contains("EXI could not write their instruments to its state root"),
+            "the problem names the lost evidence: {detail}"
+        );
+        std::fs::remove_dir(scratch.root.join("private-overflow.json"))
+            .expect("the file path is free");
+        state.write_overflow(&[]);
+        assert!(state.overflow.unwritten.is_none());
+        let detail = state
+            .record_problem(RecordScope::default())
+            .expect("the queued fact's own problem remains")
+            .detail;
+        assert!(
+            detail.contains("Postgres did not answer"),
+            "the queue's own problem is reported once the evidence is durable: {detail}"
+        );
+        assert!(scratch.file().contains(r#""queued":true"#));
     }
 }
