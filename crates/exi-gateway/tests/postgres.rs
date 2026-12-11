@@ -3850,18 +3850,20 @@ fn an_inexpressible_row_holds_a_fill_past_the_cap() {
     });
 }
 
-/// The problem a restarted source reports for the one fill past the cap
-/// before it has read it.
-const RESTORED_PROBLEM: &str = "facts the store did not answer for were not queued, before this \
+/// The problem a restarted source reports for the facts the stopped process
+/// held before it has read them. The queue's oldest fill here is newer than
+/// the fill past the cap, so that fill is named.
+const RESTORED_PROBLEM: &str = "facts the store did not answer for were not recorded, before this \
                                 source started and 0 since, the oldest fill 5097 of order 5097 \
                                 on instrument://binance/futures/BTCUSDT";
 
 /// Queue 4,096 filled trades through an outage and send one more past the cap,
 /// stated two seconds after them, then exit EXI, start Postgres again and
 /// record a newer fill of the instrument. The exit loses the queue, the queued
-/// trades' order updates included; the newer fill moves a read from recorded
-/// fills past those trades, and a read from the fill past the cap, less the
-/// read's one-second overlap, does not reach them. Answers the venue.
+/// trades' order updates included, and its evidence names the instrument from
+/// the oldest queued fill, so the restarted source reads it from there; the
+/// past-cap fill's own evidence is what the coverage rules below exercise.
+/// Answers the venue.
 async fn exit_with_a_fill_past_the_cap(postgres: &postgres_support::Postgres) -> Venue {
     let case = PastCap::start().await;
     case.queue_to_the_cap(postgres).await;
@@ -3955,6 +3957,76 @@ fn a_restart_reads_a_fill_past_the_cap_from_its_own_time() {
         assert!(
             written.binary_search(&"newer".to_owned()).is_ok(),
             "the newer fill stays"
+        );
+        stop.send(true).unwrap();
+        assert_eq!(
+            worker.await.unwrap(),
+            Ok(()),
+            "the private account worker stops"
+        );
+    });
+}
+
+// Rule: the queue's instruments are evidence too, so a fill queued during an
+// outage is read from the venue after a restart although the queue itself died
+// and the restarted snapshot selects nothing (implementation/streams.md).
+// Module/interfaces: a USD-M user stream during a Postgres outage -> the
+// queue's evidence file -> a new EXI on the same state root -> its correction's
+// fills read -> exi.executions and the file. Control: the futures instrument
+// has no open order and ended flat, so the snapshot selects nothing, and a
+// newer fill recorded before the restart moves a read from recorded fills past
+// the queued ones.
+#[test]
+fn a_restart_reads_a_queued_fill_on_a_flat_instrument() {
+    postgres_support::run(|postgres| async move {
+        let venue = Venue::start().await;
+        venue.answer_futures_open_orders("[]");
+        let instance = venue.instance();
+        apply(&instance, &venue.request(0)).await;
+        let (stop, worker) = start_private_worker(&instance, v1::ExiVenue::Binance);
+        let published = trade_before_an_outage(&venue, &instance).await;
+        postgres.stop();
+        send_filled_trades(&venue, &published, 1, 2).await;
+        let path = venue.state_root.path().join("private-overflow.json");
+        let during = std::fs::read_to_string(&path)
+            .expect("the queue's instruments are written while the facts wait");
+        assert!(
+            during.contains("instrument://binance/futures/BTCUSDT")
+                && during.contains(r#""queued":true"#),
+            "the file names the queued fill's instrument: {during}"
+        );
+        stop.send(true).unwrap();
+        assert_eq!(
+            worker.await.unwrap(),
+            Ok(()),
+            "the private account worker stops"
+        );
+        drop(instance);
+        postgres.start();
+        record_newer_fill().await;
+        let (instance, stop, worker) = restart(&venue).await;
+        let freshness = *corrected_open_orders(&instance, futures_scope(), None, 0)
+            .await
+            .freshness
+            .expect("the corrected picture carries freshness");
+        let written = written_trades().await;
+        assert!(
+            written.contains(&"1001".to_owned()) && written.contains(&"1002".to_owned()),
+            "the restarted source reads the queued fills: {written:?}"
+        );
+        assert!(
+            written.contains(&"newer".to_owned()),
+            "the newer fill stays: {written:?}"
+        );
+        assert_eq!(
+            freshness.record_problem.map(|problem| problem.detail),
+            None,
+            "the problem clears once the restarted source read the queued fills"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"version":1,"entries":[]}"#,
+            "the evidence leaves the file"
         );
         stop.send(true).unwrap();
         assert_eq!(
@@ -4109,6 +4181,57 @@ fn an_unanswered_write_brings_the_next_round_forward() {
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        stop.send(true).unwrap();
+        assert_eq!(
+            worker.await.unwrap(),
+            Ok(()),
+            "the private account worker stops"
+        );
+    });
+}
+
+// Rule: the queue's evidence leaves the file once the flush writes the
+// instrument's last queued fill, so a recovered source does not read the
+// instrument from an old time on a later restart (implementation/streams.md).
+// Module/interfaces: a USD-M user stream during a Postgres outage -> the
+// queue's evidence file -> the store's recovery -> the queue's flush -> the
+// evidence file. Control: the queued fill is written, and the file is empty
+// afterwards.
+#[test]
+fn a_flush_clears_the_queues_evidence() {
+    postgres_support::run(|postgres| async move {
+        let venue = Venue::start().await;
+        venue.answer_futures_open_orders("[]");
+        let instance = venue.instance();
+        apply(&instance, &venue.request(0)).await;
+        let (stop, worker) = start_private_worker(&instance, v1::ExiVenue::Binance);
+        let published = trade_before_an_outage(&venue, &instance).await;
+        postgres.stop();
+        send_filled_trades(&venue, &published, 1, 1).await;
+        let path = venue.state_root.path().join("private-overflow.json");
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .contains(r#""queued":true"#),
+            "the queued fill's instrument is evidence"
+        );
+        postgres.start();
+        let deadline = tokio::time::Instant::now() + PICTURE_DEADLINE;
+        loop {
+            let written = std::fs::read_to_string(&path).unwrap_or_default();
+            if written == r#"{"version":1,"entries":[]}"# {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the flush clears the queue's evidence: {written}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            written_trades().await.contains(&"1001".to_owned()),
+            "the queued fill is written"
+        );
         stop.send(true).unwrap();
         assert_eq!(
             worker.await.unwrap(),

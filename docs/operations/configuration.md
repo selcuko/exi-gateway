@@ -219,7 +219,7 @@ partial bytes.
 | Applied schema migrations | `exi.schema_version` | Durable; one row per version EXI applied |
 | Registered namespaces | `exi.namespace_prefixes`, and process memory | Durable; one row per venue and prefix, deleted when its namespace removes it |
 | REST usage cache | `rest-rate-cache.json` under `EXI_STATE_ROOT` | Disposable; rewritten as venues report usage and flushed on graceful shutdown; only the current minute is read back |
-| Private overflow evidence | `private-overflow.json` under `EXI_STATE_ROOT` | Durable; each instrument with a fill or native execution entry a private source could neither record nor queue, until a correction reads it ([private path](../implementation/streams.md#private-path)); a file EXI cannot read whole, or of another format version, stops EXI at boot ([recovery](health.md#private-overflow-evidence)) |
+| Private overflow evidence | `private-overflow.json` under `EXI_STATE_ROOT` | Durable; each instrument with a fill or native execution entry a private source did not record, past its queue or still in it when the source stopped, until a correction reads it ([private path](../implementation/streams.md#private-path)); a file EXI cannot read whole, or of another format version, stops EXI at boot ([recovery](health.md#private-overflow-evidence)) |
 | Catalog copy | Process memory | Read from the venue at boot, on a lookup miss and every six hours |
 | Historical Kline response cache | Process memory | Bounded and non-durable |
 | Subscriber queues | Process memory | Bounded live delivery buffers; no replay |
