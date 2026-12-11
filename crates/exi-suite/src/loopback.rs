@@ -202,6 +202,18 @@ pub(crate) fn plan(corpus: &Corpus, port: u16, controlled: bool) -> Result<Plan,
 }
 
 impl Plan {
+    /// How many connections have supplied their first subscription set. The
+    /// venue counts a connection once it has read the subscription, so this is
+    /// the first point EXI's own subscription is on a live connection.
+    pub(crate) fn connections(&self) -> Result<usize, Box<dyn Error>> {
+        Ok(self
+            .connections
+            .lock()
+            .map_err(|_| "connection counter poisoned")?
+            .values()
+            .sum())
+    }
+
     /// Whether every connection's script has finished: none is still writing
     /// its scripted frames and, without playback control, every connection
     /// closed after its first generation has been replaced by EXI's reconnect.

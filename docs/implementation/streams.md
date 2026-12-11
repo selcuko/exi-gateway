@@ -231,9 +231,13 @@ subscribes the book again on its connection, as it does to recover a broken book
 The venue answers with a snapshot numbered no lower than anything the connection
 carried, and the deltas after it continue it, so such a consumer seeds the
 successor's book from that snapshot. A consumer that follows a `CONTINUOUS`
-succession keeps its book and applies the successor's snapshot that follows. The
-venue's updates between the unsubscribe and that snapshot reach no consumer, and
-no gap is published for them.
+succession keeps its book and applies the successor's snapshot that follows. A
+succession that reports a gap is treated the same way: the depth delta's
+`RESET_REQUIRED` status and the gap say the chain broke, and the successor's
+fresh snapshot that follows seeds the book, so a gapped succession does not
+leave it unseeded until the consumer reconnects. The venue's updates between
+the unsubscribe and that snapshot reach no consumer, and no gap is published
+for them.
 
 A feed's own stream is live once its connection reports `CONTINUOUS` or it
 publishes an event. Events relayed before that need no own copy: the own

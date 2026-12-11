@@ -1004,6 +1004,8 @@ fn relay_demand(demand: &v1::FeedDemand) -> v1::FeedDemand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::demand::{AdmittedFeed, DemandClass, StreamAdmission};
+    use crate::market_hub::{HubSubscription, MarketStreamLimits};
 
     /// The predecessor relays every value and answers no open span: the
     /// successor reads the open span for its own consumers.
@@ -1119,5 +1121,225 @@ mod tests {
         assert_eq!(event, arrived, "an own draft is restored after its key");
         assert_eq!(own.first(), Some(&b't'));
         assert_eq!(own, venue_key(&arrived, false));
+    }
+
+    fn kraken_futures_delta() -> v1::FeedKey {
+        exi_contract::parse_feed_id(
+            "feed://kraken/futures/PFETHUSD/depth_delta?depth_extent=native_full",
+        )
+        .expect("a canonical Kraken futures delta feed")
+    }
+
+    fn binance_spot_delta() -> v1::FeedKey {
+        exi_contract::parse_feed_id("feed://binance/spot/BTCUSDT/depth_delta?depth_levels=1000")
+            .expect("a canonical Binance spot delta feed")
+    }
+
+    /// One depth update of `feed` as a connection reports it: one bid level at
+    /// the venue's last price and the connection's own number.
+    fn depth_delta(feed: &v1::FeedKey, seq: u64, quantity: u8) -> v1::NormalizedMarketEvent {
+        let kraken = feed
+            .instrument
+            .as_ref()
+            .is_some_and(|instrument| instrument.venue == v1::ExiVenue::Kraken as i32);
+        v1::NormalizedMarketEvent {
+            identity: None,
+            feed_key: Some(feed.clone()),
+            conflation: None,
+            source_kind: v1::SourceKind::Websocket as i32,
+            // Kraken's futures book states its channel; Binance's depth stream
+            // states none.
+            source_channel: kraken.then_some(v1::SourceChannel::KrakenFuturesBook as i32),
+            connection_epoch: 1,
+            source_sequence_first: Some(seq),
+            source_sequence_last: Some(seq),
+            source_sequence_previous: Some(seq - 1),
+            source_timestamps: vec![timestamp(1_800_000_000_000)],
+            receive_timestamp: Some(v1::Timestamp {
+                epoch_value: 1_800_000_000_001,
+                unit: v1::TimeUnit::Milliseconds as i32,
+                kind: v1::TimestampKind::Receive as i32,
+            }),
+            payload: Some(v1::NormalizedEventPayload {
+                payload: Some(v1::normalized_event_payload::Payload::DepthDelta(
+                    v1::DepthDeltaPayload {
+                        bid_levels: vec![v1::DepthLevel {
+                            price: Some(decimal(5)),
+                            quantity: Some(decimal(quantity)),
+                        }],
+                        ask_levels: Vec::new(),
+                    },
+                )),
+            }),
+        }
+    }
+
+    /// The predecessor's copy of one event, numbered in its own namespace.
+    fn relayed_depth(
+        producer: &str,
+        feed_sequence: u64,
+        mut event: v1::NormalizedMarketEvent,
+    ) -> v1::MarketStreamItem {
+        event.identity = Some(v1::EventIdentity {
+            producer: Some(v1::ProducerIdentity {
+                instance_id: producer.to_owned(),
+            }),
+            feed_sequence,
+        });
+        v1::MarketStreamItem {
+            item: Some(v1::market_stream_item::Item::Event(Box::new(event))),
+        }
+    }
+
+    /// A consumer of one depth delta feed, a hub relaying it from the
+    /// predecessor, and the demand that owns the stream.
+    fn relaying_consumer(
+        venue: v1::ExiVenue,
+        feed: &v1::FeedKey,
+    ) -> (MarketStreamHub, Arc<DemandManager>, HubSubscription) {
+        let demand = Arc::new(DemandManager::new([venue]));
+        let admitted = vec![AdmittedFeed {
+            feed_key: feed.clone(),
+            conflatable: false,
+            refresh_interval: None,
+            open_span_candle: false,
+        }];
+        let interest = demand
+            .open_stream(DemandClass::Ordinary, &admitted)
+            .expect("the stream opens");
+        let hub = MarketStreamHub::new(
+            v1::ProducerIdentity {
+                instance_id: "successor".to_owned(),
+            },
+            MarketStreamLimits::new(256, 1 << 20),
+        )
+        .expect("the hub starts");
+        let subscription = hub
+            .subscribe(
+                "handover-consumer".to_owned(),
+                StreamAdmission {
+                    results: Vec::new(),
+                    feeds: admitted,
+                },
+                interest,
+            )
+            .expect("the consumer subscribes");
+        hub.begin_relay(std::slice::from_ref(feed))
+            .expect("the relay begins");
+        hub.relay_admitted(std::slice::from_ref(feed))
+            .expect("the predecessor admits the relay");
+        (hub, demand, subscription)
+    }
+
+    /// Everything the consumer's stream holds now.
+    fn drain(subscription: &mut HubSubscription) -> Vec<v1::MarketStreamItem> {
+        use futures_util::Stream;
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        let waker = futures_util::task::noop_waker();
+        let mut context = Context::from_waker(&waker);
+        let mut items = Vec::new();
+        loop {
+            match Pin::new(&mut *subscription).poll_next(&mut context) {
+                Poll::Ready(Some(Ok(delivery))) => items.push(delivery.into_owned_item()),
+                Poll::Ready(Some(Err(status))) => {
+                    panic!("the consumer's stream failed: {status}")
+                }
+                Poll::Ready(None) | Poll::Pending => break,
+            }
+        }
+        items
+    }
+
+    fn pending_resyncs(demand: &DemandManager, venue: v1::ExiVenue) -> Vec<v1::FeedKey> {
+        demand
+            .pending_book_resyncs(venue)
+            .expect("the demand reads")
+            .into_iter()
+            .flat_map(|request| request.feeds)
+            .collect()
+    }
+
+    /// A book whose venue numbers each connection on its own cannot carry the
+    /// predecessor's chain into the successor's connection. The handover ends
+    /// with a gap, and the successor must still ask for a fresh snapshot so the
+    /// consumer's book seeds from the successor's own connection.
+    #[test]
+    fn a_gapped_book_handover_asks_for_a_fresh_snapshot() {
+        let feed = kraken_futures_delta();
+        let (hub, demand, mut subscription) = relaying_consumer(v1::ExiVenue::Kraken, &feed);
+        drain(&mut subscription);
+        hub.relay_item(relayed_depth("predecessor", 1, depth_delta(&feed, 7, 1)))
+            .expect("the predecessor's update is relayed");
+        let held = hub
+            .publish(UnsequencedMarketEvent::new(depth_delta(&feed, 7, 2)).expect("a valid draft"))
+            .expect("the own update is taken");
+        assert!(held.is_none(), "the handover holds the own update");
+        hand_over(&hub, &demand, std::slice::from_ref(&feed)).expect("the feeds hand over");
+        let items = drain(&mut subscription);
+        assert!(
+            items.iter().any(|item| matches!(
+                item.item.as_ref(),
+                Some(v1::market_stream_item::Item::Gap(gap))
+                    if gap.cause == v1::FeedGapCause::ConnectionReplaced as i32
+                        && gap.recovery == v1::FeedGapRecovery::ResetFromSnapshot as i32
+            )),
+            "the unjoined book hands over with a gap: {items:?}"
+        );
+        assert_eq!(
+            pending_resyncs(&demand, v1::ExiVenue::Kraken),
+            vec![feed],
+            "the gapped handover asks for a fresh snapshot"
+        );
+    }
+
+    /// A joined handover names the predecessor's namespace, but such a book
+    /// still cannot carry its chain across connections: the successor asks for
+    /// a fresh snapshot here too, so the outcome does not decide the reseed.
+    #[test]
+    fn a_joined_book_handover_asks_for_a_fresh_snapshot() {
+        let feed = kraken_futures_delta();
+        let (hub, demand, mut subscription) = relaying_consumer(v1::ExiVenue::Kraken, &feed);
+        drain(&mut subscription);
+        hub.relay_item(relayed_depth("predecessor", 1, depth_delta(&feed, 7, 1)))
+            .expect("the predecessor's update is relayed");
+        let held = hub
+            .publish(UnsequencedMarketEvent::new(depth_delta(&feed, 7, 1)).expect("a valid draft"))
+            .expect("the own update is taken");
+        assert!(held.is_none(), "the handover holds the own update");
+        hand_over(&hub, &demand, std::slice::from_ref(&feed)).expect("the feeds hand over");
+        let items = drain(&mut subscription);
+        assert!(
+            items.iter().any(|item| matches!(
+                item.item.as_ref(),
+                Some(v1::market_stream_item::Item::Connection(connection))
+                    if connection.succession.is_some()
+                        && connection.continuity == v1::FeedContinuityState::Continuous as i32
+            )),
+            "the handover continues the predecessor's namespace: {items:?}"
+        );
+        assert_eq!(
+            pending_resyncs(&demand, v1::ExiVenue::Kraken),
+            vec![feed],
+            "the joined book asks for a fresh snapshot too"
+        );
+    }
+
+    /// A venue that shares one book sequence across connections keeps the
+    /// predecessor's chain, so its handover asks for no fresh snapshot.
+    #[test]
+    fn a_book_that_joins_across_connections_asks_for_no_snapshot() {
+        let feed = binance_spot_delta();
+        let (hub, demand, mut subscription) = relaying_consumer(v1::ExiVenue::Binance, &feed);
+        drain(&mut subscription);
+        hub.relay_item(relayed_depth("predecessor", 1, depth_delta(&feed, 7, 1)))
+            .expect("the predecessor's update is relayed");
+        hand_over(&hub, &demand, std::slice::from_ref(&feed)).expect("the feeds hand over");
+        drain(&mut subscription);
+        assert!(
+            pending_resyncs(&demand, v1::ExiVenue::Binance).is_empty(),
+            "a book that joins across connections asks for no snapshot"
+        );
     }
 }

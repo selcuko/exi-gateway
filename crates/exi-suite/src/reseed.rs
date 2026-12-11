@@ -13,6 +13,12 @@
 //! the handover status the consumer must receive the successor's snapshot,
 //! then the successor's updates continuing it, so a consumer that proves the
 //! book by its sequence can seed it (`docs/contract/streaming.md`).
+//!
+//! The case runs the handover twice. With the successor's own copies delivered
+//! the two streams can join; with the successor's own connection quiet they
+//! cannot, and the handover must report a gap. Either way the successor's fresh
+//! subscription snapshot must seed the consumer, because such a book cannot be
+//! carried across connections by its venue sequence.
 
 use crate::binary::{launch, playback, Supervised};
 use crate::evidence::Corpus;
@@ -33,6 +39,24 @@ const DEADLINE: Duration = Duration::from_secs(90);
 /// stops. A later arrival only turns the handover into a gap; the judgment
 /// below holds for both.
 const OWN_COPIES: Duration = Duration::from_secs(1);
+/// Lets EXI report a quiet own connection's feed before the predecessor stops,
+/// so the handover is a live quiet feed's gap rather than a connection that
+/// never reported. A connection that never reported also hands over with a gap
+/// but acknowledges the resync when it reports, so it proves nothing here.
+const OWN_CONNECTION_SETTLE: Duration = Duration::from_millis(300);
+
+/// Whether the successor's own venue connection publishes the capture's
+/// snapshot and updates while it relays.
+#[derive(Clone, Copy, Debug)]
+enum Succession {
+    /// The successor's own copies arrive as its own connection publishes them,
+    /// so the handover may join the two streams.
+    Delivered,
+    /// The successor's own connection publishes nothing before the predecessor
+    /// stops. A live connection with no own event proves no join, so the
+    /// handover must report a gap.
+    Quiet,
+}
 
 /// The capture's first book snapshot, its number and the indices of the
 /// updates that continue it.
@@ -113,12 +137,13 @@ fn handover(items: &[v1::MarketStreamItem], delta: &v1::FeedKey) -> Option<(usiz
 }
 
 /// After the handover, the successor's first snapshot and the updates that
-/// follow it. `None` while the stream has not yet carried them all.
+/// follow it, with whether the handover continued the predecessor's namespace.
+/// `None` while the stream has not yet carried them all.
 fn reseeded(
     items: &[v1::MarketStreamItem],
     delta: &v1::FeedKey,
     snapshot_seq: u64,
-) -> Option<Result<String, String>> {
+) -> Option<Result<(bool, String), String>> {
     let (at, successor, continuous) = handover(items, delta)?;
     let mut events = items[at..]
         .iter()
@@ -151,9 +176,12 @@ fn reseeded(
         last += 1;
         count += 1;
         if count == UPDATES {
-            return Some(Ok(format!(
-                "handover {}; the successor's snapshot at seq {snapshot_seq}, then {UPDATES} updates continuing it",
-                if continuous { "continuous" } else { "with a gap" }
+            return Some(Ok((
+                continuous,
+                format!(
+                    "handover {}; the successor's snapshot at seq {snapshot_seq}, then {UPDATES} updates continuing it",
+                    if continuous { "continuous" } else { "with a gap" }
+                ),
             )));
         }
     }
@@ -180,6 +208,18 @@ async fn read_until(
 }
 
 pub(crate) async fn run(exi: &PathBuf, corpus: &Corpus) -> Result<String, Box<dyn Error>> {
+    let delivered = run_succession(exi, corpus, Succession::Delivered).await?;
+    let quiet = run_succession(exi, corpus, Succession::Quiet).await?;
+    Ok(format!(
+        "own copies delivered: {delivered}; own connection quiet: {quiet}"
+    ))
+}
+
+async fn run_succession(
+    exi: &PathBuf,
+    corpus: &Corpus,
+    succession: Succession,
+) -> Result<String, Box<dyn Error>> {
     let (snapshot, seq, updates) =
         book_frames(corpus).ok_or("the capture holds no book snapshot with its updates")?;
     let frames: Vec<usize> = std::iter::once(snapshot).chain(updates).collect();
@@ -220,8 +260,21 @@ pub(crate) async fn run(exi: &PathBuf, corpus: &Corpus) -> Result<String, Box<dy
         .into_inner();
     let mut items = Vec::new();
     let original = json!({"action": "frames", "indices": frames, "delay_ms": 0});
+    // The predecessor's copies reach the consumer through the relay.
     send(&predecessor, original.clone(), deadline).await?;
-    send(&successor, original, deadline).await?;
+    match succession {
+        Succession::Delivered => send(&successor, original, deadline).await?,
+        // Only the successor's own connection reports; it publishes no event.
+        Succession::Quiet => {
+            while plan.connections()? == 0 {
+                if Instant::now() >= deadline {
+                    return Err("the successor's own venue connection did not report".into());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            tokio::time::sleep(OWN_CONNECTION_SETTLE).await;
+        }
+    }
     let relayed = |items: &[v1::MarketStreamItem]| {
         items
             .iter()
@@ -236,10 +289,13 @@ pub(crate) async fn run(exi: &PathBuf, corpus: &Corpus) -> Result<String, Box<dy
             >= UPDATES
     };
     read_until(&mut stream, &mut items, deadline, relayed).await?;
+    // Let the successor's own copies reach its handover before it ends.
     tokio::time::sleep(OWN_COPIES).await;
     predecessor.failed = false;
     drop(predecessor);
-    // The successor subscribes the book again once the relay ends.
+    // The successor subscribes the book again once the relay ends. Only a
+    // subscription after a connection's first ones reaches this observer, so
+    // this is the handover's resubscription and not the initial subscription.
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let request = tokio::time::timeout(left, observed.recv())
@@ -258,7 +314,14 @@ pub(crate) async fn run(exi: &PathBuf, corpus: &Corpus) -> Result<String, Box<dy
         reseeded(items, &delta, snapshot_seq).is_some()
     })
     .await?;
-    let judged = reseeded(&items, &delta, snapshot_seq).expect("the stream carried the case")?;
+    let (continuous, judged) =
+        reseeded(&items, &delta, snapshot_seq).expect("the stream carried the case")?;
+    if matches!(succession, Succession::Quiet) && continuous {
+        return Err(
+            "the quiet own connection joined the predecessor instead of handing over with a gap"
+                .into(),
+        );
+    }
     successor.failed = false;
     Ok(judged)
 }
