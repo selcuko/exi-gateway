@@ -14,11 +14,12 @@ const OVERFLOW_FILE: &str = "private-overflow.json";
 const OVERFLOW_FILE_VERSION: u32 = 1;
 
 /// The overflow evidence of every private source in this process: each
-/// instrument with a fill or native execution entry no queue held, and where
-/// its read starts. The store that did not answer is Postgres, so the evidence
-/// lives in a file. Each change is written through a temporary file that is
-/// synced and renamed over the file before the source drops the fact or
-/// relies on the change, so a restart reads what the stopped process held.
+/// instrument with a fill or native execution entry no queue held, or one its
+/// queue still held when the source wrote the file, and where its read starts.
+/// The store that did not answer is Postgres, so the evidence lives in a file.
+/// Each change is written through a temporary file that is synced and renamed
+/// over the file before the source drops the fact or relies on the change, so
+/// a restart reads what the stopped process held.
 pub(crate) struct OverflowFile {
     path: PathBuf,
     entries: SyncMutex<Vec<StoredOverflow>>,
@@ -52,6 +53,15 @@ struct StoredOverflow {
     oldest: String,
     oldest_time: Option<StoredTime>,
     earliest: Option<StoredTime>,
+    /// The evidence includes facts the store did not answer for that were
+    /// still queued when the source wrote the file. A file an earlier EXI
+    /// wrote has no such field, and its evidence is of facts no queue held.
+    #[serde(default, skip_serializing_if = "is_false")]
+    queued: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -153,6 +163,7 @@ impl From<&OverflowInstrument> for StoredOverflow {
             oldest: instrument.oldest.clone(),
             oldest_time: instrument.oldest_time.as_ref().map(StoredTime::from),
             earliest: instrument.earliest.as_ref().map(StoredTime::from),
+            queued: instrument.from_queue,
         }
     }
 }
@@ -213,6 +224,7 @@ impl OverflowFile {
                 oldest: stored.oldest.clone(),
                 earliest: stored.earliest.as_ref().map(v1::Timestamp::from),
                 restored: true,
+                from_queue: stored.queued,
             })
             .filter(|instrument| owns(&instrument.selection))
             .collect()

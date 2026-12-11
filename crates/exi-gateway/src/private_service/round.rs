@@ -32,6 +32,9 @@ pub(super) async fn start_round(
     flush_pending(&source.shared, publisher).await;
     let (round_id, known_orders) = {
         let mut state = source.shared.state.lock();
+        // Queue evidence a fact leaving the queue made stale is rebuilt here,
+        // so the file names the oldest fact the queue still holds.
+        state.refresh_queue_evidence();
         // Overflow evidence a failed write left out of the file is written
         // again at each round until a write succeeds.
         if state.overflow.unwritten.is_some() {
@@ -282,6 +285,7 @@ pub(super) async fn flush_pending(shared: &SourceShared, publisher: &Publisher) 
             // facts queued meanwhile join its end, and a fact another write
             // settled meanwhile has left it.
             let mut kept = 0;
+            let mut removed = false;
             for (fact, answer) in run
                 .iter()
                 .zip(answers.iter().map(Some).chain(std::iter::repeat(None)))
@@ -302,7 +306,7 @@ pub(super) async fn flush_pending(shared: &SourceShared, publisher: &Publisher) 
                             tracing::error!(detail = %problem.detail, "the record refuses a venue fact; it is reported and not retried");
                         }
                         if queued {
-                            state.dequeue(kept);
+                            removed |= state.dequeue(kept);
                         }
                         state.settle_refused(
                             &fact.identity,
@@ -313,6 +317,12 @@ pub(super) async fn flush_pending(shared: &SourceShared, publisher: &Publisher) 
                         note_store_answer(&mut state, &fact.identity, written);
                     }
                 }
+            }
+            // The queue's evidence follows the facts the flush wrote before
+            // the next round starts; until then it names an older fact, which
+            // only makes a restart read more.
+            if removed {
+                state.refresh_queue_evidence();
             }
             if answers.len() < run.len()
                 || answers
@@ -696,6 +706,9 @@ pub(super) async fn apply_correction(
     // an earlier failed write left out.
     let fills_pending = {
         let mut state = shared.state.lock();
+        // Facts this round recorded left the queue; the file's queue evidence
+        // follows them before the round ends.
+        state.refresh_queue_evidence();
         let round_started_ms = state.round_started_ms;
         let mut moved = false;
         let mut cleared = Vec::new();

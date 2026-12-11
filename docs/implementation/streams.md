@@ -432,20 +432,37 @@ the source keeps the evidence and writes it again at its next fact past the cap
 and at each round until a write succeeds; until then its problem adds that a
 restart before the correction loses the evidence.
 
+A queued fact makes its instrument evidence too, because the queue itself lives
+in the process. When a fill or native execution entry goes into a source's
+queue, the file names its instrument with the oldest queued fact's venue time,
+written before the fact waits; an older queued fact moves the time, and a later
+one changes nothing. The flush drops the instrument's entry once it has written
+the instrument's last queued fact, so a recovered source does not read the
+instrument for a fact it recorded. The entry may name a fact the flush has
+since written, which only makes a restart read more. The instrument's queued
+evidence shares the file's entry with the evidence of its facts past the cap:
+the read starts at the older of the two times, and the entry leaves once
+neither needs it.
+
 A source takes up the evidence of its own instruments when it starts, after a
 restart or a key change, and reads them at its first correction, under the rule
 above. EXI logs each instrument a source takes up and, once the stored keys
 load, each entry no served account's sources take up, such as one of an
 account whose key is gone; no correction reads such an entry. A source's
-problem then states that facts were not queued before the source started, and
-counts only those since, because the count is not kept.
+problem then states that facts the store did not answer for are missing before
+the source started, and counts only those since, because the count is not kept.
 
 The file names its format version; a file without one is version 1. EXI
 ignores a field it does not know, so a field a later EXI adds does not stop an
-earlier one. A file of another version, or one EXI cannot read whole, stops EXI
-at boot with an error naming the file. It is never read as empty, because that
-would lose the evidence; [Identity and status](../operations/health.md#private-overflow-evidence)
-says how to recover. A restart still loses the queue itself.
+earlier one. An entry that covers queued facts says so; an entry without that
+field covers only facts no queue kept, as a file an earlier EXI wrote does. A
+file of another version, or one EXI cannot read whole, stops EXI at boot with an
+error naming the file. It is never read as empty, because that would lose the
+evidence; [Identity and status](../operations/health.md#private-overflow-evidence)
+says how to recover. The queue itself is not kept: order and transfer updates
+it held, and a fill or native execution entry whose venue time it cannot name,
+die with the process. A queued fill or native execution entry the venue no
+longer serves stays unrecorded once its instrument's read covers its time.
 
 A source's picture keeps its newest 12,288 terminal orders and forgets the
 oldest first; it never forgets a live order. The store does not apply a live
