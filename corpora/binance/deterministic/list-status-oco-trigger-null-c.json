@@ -1,0 +1,1 @@
+{"subscriptionId":0,"event":{"e":"listStatus","E":1700000000100,"s":"BTCUSDT","g":1001,"c":"OCO","l":"EXEC_STARTED","L":"EXECUTING","r":"NONE","C":null,"T":1700000000000,"O":[{"s":"BTCUSDT","i":1002,"c":"synthetic-oco-stop-leg"},{"s":"BTCUSDT","i":1003,"c":"synthetic-oco-take-profit-leg"}]}}

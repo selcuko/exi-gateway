@@ -1,0 +1,25 @@
+venue = "binance"
+provenance = "deterministic documented assurance fixtures; not captured venue or production private data"
+capture_source = "hand-authored from Binance's public Spot user-data-stream and FIX ListStatus documentation for repeatable decoder tests"
+contains_production_facts = false
+markets = ["spot"]
+families = ["private"]
+documentation_urls = [
+  "https://developers.binance.com/docs/binance-spot-api-docs/user-data-stream#order-update",
+  "https://developers.binance.com/docs/binance-spot-api-docs/CHANGELOG#2019-11-13",
+  "https://developers.binance.com/docs/binance-spot-api-docs/fix-api#liststatus-n",
+]
+
+# The frames below are hand-authored in Binance's documented Spot private-stream
+# shape. Their values are illustrative; no venue frame or account value is
+# retained.
+
+[files."execution-report-stop-fill-null-c.json"]
+bytes = 505
+sha256 = "3454028d90f9ba0e281744b12f3df5fce00962a6d18fdb15d7c029a316c2a730"
+capture_source = "the documented executionReport of an OCO stop-loss leg's filling trade, with the documented empty original client order ID C stated as null"
+
+[files."list-status-oco-trigger-null-c.json"]
+bytes = 292
+sha256 = "a85663e1c200bea309af0211b723cc13b540d79502d3ca6593ae59af8cdc6f3f"
+capture_source = "the documented listStatus of an order list at EXEC_STARTED, with the optional list client order ID C stated as null"

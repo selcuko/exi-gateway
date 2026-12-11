@@ -221,7 +221,12 @@ value.
 `listStatus` and `ALGO_UPDATE` supply conditional events to explicitly opted-in
 subscribers. Their native list/algo ID stays in the event identity, their client
 conditional ID is also retained in `parent_client_conditional_id` for namespace
-attribution, and child IDs remain separate.
+attribution, and child IDs remain separate. A `listStatus` event that states no
+list client order id (`C` null, absent or empty) is admitted with the native list
+id as the selector and no client conditional ID; the child order IDs stay named.
+Binance's [FIX `ListStatus`](https://developers.binance.com/docs/binance-spot-api-docs/fix-api#liststatus-n)
+marks the list's `ListID` and `ClListID` optional, while the child `ClOrdID`
+stays required.
 Account-configuration, margin-risk and trade-lite notices request the existing
 bounded source repair without inventing a configuration snapshot, complete fill
 or fee. A Spot or USD-M trade update that omits its conditional commission

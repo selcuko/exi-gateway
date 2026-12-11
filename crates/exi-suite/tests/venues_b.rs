@@ -4106,6 +4106,231 @@ fn binance_spot_execution_report_reads_a_null_original_client_id() {
     );
 }
 
+/// Rule: Binance states an `executionReport`'s empty original client order ID `C` as null, and
+/// its FIX `ListStatus` marks the list identifiers optional. A Spot private frame that states
+/// such a null keeps every fact it does state: the fill and its order under `c`, the native list
+/// id, and the child order ids. Genuinely required text keys stay required and are named when
+/// they refuse the frame.
+/// Owner: Binance private-stream decoder.
+/// Interface: `BinancePrivateFrameDecoder::decode` for the Spot WebSocket API session.
+/// Inputs: `corpora/binance/deterministic/execution-report-stop-fill-null-c.json`, an
+/// `executionReport` of an OCO stop-loss leg's filling trade with `C` null, and
+/// `corpora/binance/deterministic/list-status-oco-trigger-null-c.json`, the same list's
+/// `listStatus` at `EXEC_STARTED` with `C` null.
+/// Must observe: neither frame is rejected; the executionReport yields the fill and the filled
+/// order under the leg's client ID `c`; the listStatus yields one conditional order whose
+/// selector names the native list id, whose parent client conditional id is absent, and whose
+/// child order ids remain; a stated `C` makes the client conditional id the selector and the
+/// parent; an empty `C` reads as absent; each required text key stated null still refuses the
+/// frame and names that key.
+/// Proof limit: decoding only. The fixtures are the documented shapes; the rejected frame's text
+/// was not logged, so the production field is not observed.
+/// Sources: https://developers.binance.com/docs/binance-spot-api-docs/user-data-stream#order-update
+/// https://developers.binance.com/docs/binance-spot-api-docs/CHANGELOG#2019-11-13
+/// https://developers.binance.com/docs/binance-spot-api-docs/fix-api#liststatus-n
+#[test]
+fn binance_spot_null_client_ids_keep_the_stated_frame_facts() {
+    use exi_venues::venue_registry::binance::{
+        BinancePrivateFrameDecoder, BinancePrivateSessionKind,
+    };
+    use v1::private_event_payload::Payload;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../corpora/binance/deterministic")
+            .join(name);
+        std::fs::read(&path)
+            .unwrap_or_else(|error| panic!("{} is readable: {error}", path.display()))
+    }
+
+    let scope = v1::ExecutionAccountScope {
+        account: Some(v1::AccountIdentity {
+            venue: v1::ExiVenue::Binance as i32,
+            account_uid: "deterministic-binance-account".to_owned(),
+        }),
+        wallet: v1::WalletKind::Spot as i32,
+    };
+    let decode = |frame: &[u8]| {
+        BinancePrivateFrameDecoder::decode(BinancePrivateSessionKind::SpotWsApi, &scope, frame)
+    };
+    let rejected = |frame: &[u8]| {
+        decode(frame).expect_err("the frame with a null required key must be rejected")
+    };
+
+    let outcome = decode(&fixture("execution-report-stop-fill-null-c.json"))
+        .expect("the documented executionReport with C null decodes");
+    let exi_venues::PrivateFrameOutcome::Data(frame) = outcome else {
+        panic!("the executionReport invalidated its source")
+    };
+    assert!(
+        frame.rejected.is_empty(),
+        "the executionReport rejected an event: {:?}",
+        frame.rejected
+    );
+    let events: Vec<Payload> = frame
+        .events
+        .into_iter()
+        .map(|event| event.payload.payload.expect("an event payload"))
+        .collect();
+    let [Payload::Fill(fill), Payload::Order(order)] = events.as_slice() else {
+        panic!("the filling trade must yield its fill and its order fact: {events:?}")
+    };
+    assert_eq!(
+        (
+            fill.exchange_order_id.as_str(),
+            fill.client_order_id.as_str()
+        ),
+        ("1002", "synthetic-oco-stop-leg"),
+        "the fill's order is named by c"
+    );
+    let reference = order.order.as_ref().expect("an order reference");
+    assert_eq!(
+        (
+            reference.exchange_order_id.as_deref(),
+            reference.client_order_id.as_deref(),
+            order.state,
+            order.terminal_reason,
+        ),
+        (
+            Some("1002"),
+            Some("synthetic-oco-stop-leg"),
+            v1::OrderState::Terminal as i32,
+            Some(v1::TerminalOrderReason::Filled as i32)
+        ),
+        "the filled order keeps its stated identity"
+    );
+
+    let list: serde_json::Value =
+        serde_json::from_slice(&fixture("list-status-oco-trigger-null-c.json"))
+            .expect("the listStatus fixture is JSON");
+    let conditional = |list: &serde_json::Value| -> v1::ConditionalOrderRecord {
+        let body = serde_json::to_vec(list).expect("the listStatus serializes");
+        let outcome = decode(&body).expect("the documented listStatus decodes");
+        let exi_venues::PrivateFrameOutcome::Data(frame) = outcome else {
+            panic!("the listStatus invalidated its source")
+        };
+        assert!(
+            frame.rejected.is_empty(),
+            "the listStatus rejected an event: {:?}",
+            frame.rejected
+        );
+        let [event] = frame.events.as_slice() else {
+            panic!("the listStatus must yield one conditional order event")
+        };
+        let Some(Payload::ConditionalOrder(record)) = event.payload.payload.as_ref() else {
+            panic!("the listStatus must yield a conditional order fact")
+        };
+        let mut record = (**record).clone();
+        // The observation time is the test's own clock, not the frame's.
+        record.observed_at = None;
+        record
+    };
+    fn children(record: &v1::ConditionalOrderRecord) -> Vec<(Option<&str>, Option<&str>)> {
+        record
+            .child_orders
+            .iter()
+            .map(|child| {
+                (
+                    child.client_order_id.as_deref(),
+                    child.exchange_order_id.as_deref(),
+                )
+            })
+            .collect()
+    }
+
+    let unstated = conditional(&list);
+    assert_eq!(
+        unstated.native_status.as_deref(),
+        Some("EXECUTING"),
+        "the list status is the venue's"
+    );
+    assert_eq!(
+        unstated.parent_client_conditional_id, None,
+        "an unstated list client id is absent"
+    );
+    assert_eq!(
+        unstated
+            .selector
+            .as_ref()
+            .and_then(|selector| selector.id.clone()),
+        Some(v1::conditional_order_selector::Id::NativeConditionalId(
+            "1001".to_owned()
+        )),
+        "the native list id names the conditional order"
+    );
+    assert_eq!(
+        children(&unstated),
+        [
+            (Some("synthetic-oco-stop-leg"), Some("1002")),
+            (Some("synthetic-oco-take-profit-leg"), Some("1003")),
+        ],
+        "the child order ids remain"
+    );
+
+    let mut stated = list.clone();
+    stated["event"]["C"] = "synthetic-list-client".into();
+    let stated = conditional(&stated);
+    assert_eq!(
+        stated
+            .selector
+            .as_ref()
+            .and_then(|selector| selector.id.clone()),
+        Some(v1::conditional_order_selector::Id::ClientConditionalId(
+            "synthetic-list-client".to_owned()
+        )),
+        "a stated C names the conditional order"
+    );
+    assert_eq!(
+        stated.parent_client_conditional_id.as_deref(),
+        Some("synthetic-list-client"),
+        "a stated C stays the parent client conditional id"
+    );
+    assert_eq!(children(&stated), children(&unstated));
+
+    let mut empty = list.clone();
+    empty["event"]["C"] = "".into();
+    assert_eq!(conditional(&empty), unstated, "an empty C reads as absent");
+
+    for key in ["s", "L"] {
+        let mut frame = list.clone();
+        frame["event"][key] = serde_json::Value::Null;
+        let body = serde_json::to_vec(&frame).expect("the listStatus serializes");
+        assert_eq!(
+            rejected(&body).to_string(),
+            format!(
+                "invalid Binance private-stream JSON: invalid type: null, expected a string; \
+                 null or absent required text keys: {key}"
+            ),
+            "a null {key} names itself"
+        );
+    }
+    for key in ["s", "c"] {
+        let mut frame = list.clone();
+        frame["event"]["O"][0][key] = serde_json::Value::Null;
+        let body = serde_json::to_vec(&frame).expect("the listStatus serializes");
+        assert_eq!(
+            rejected(&body).to_string(),
+            format!(
+                "invalid Binance private-stream JSON: invalid type: null, expected a string; \
+                 null or absent required text keys: O[].{key}"
+            ),
+            "a null child {key} names itself"
+        );
+    }
+
+    let mut execution: serde_json::Value =
+        serde_json::from_slice(&fixture("execution-report-stop-fill-null-c.json"))
+            .expect("the executionReport fixture is JSON");
+    execution["event"]["c"] = serde_json::Value::Null;
+    let body = serde_json::to_vec(&execution).expect("the executionReport serializes");
+    assert_eq!(
+        rejected(&body).to_string(),
+        "invalid Binance private-stream JSON: invalid type: null, expected a string; \
+         null or absent required text keys: c",
+        "the execution report's own client order id stays required"
+    );
+}
+
 /// Rule: Binance leverage admission follows its positive integer wire shape, not the removed 125x global cap.
 /// Owner: Binance account-configuration adapter.
 /// Interface: `VenueAccountConfiguration::apply_account_configuration` against a loopback acknowledgement.

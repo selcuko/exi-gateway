@@ -919,8 +919,11 @@ struct ListStatusWire {
     symbol: String,
     #[serde(rename = "g")]
     native_id: u64,
-    #[serde(rename = "C")]
-    client_id: String,
+    // The list's client order id is optional: Binance's FIX ListStatus marks
+    // the list identifiers optional, and an event that states none still names
+    // the native list and every child order.
+    #[serde(rename = "C", default)]
+    client_id: Option<String>,
     #[serde(rename = "L")]
     status: String,
     #[serde(rename = "O")]
@@ -928,7 +931,7 @@ struct ListStatusWire {
 }
 impl ListStatusWire {
     /// The text keys its parse requires.
-    const REQUIRED_TEXT: &'static [&'static str] = &["s", "C", "L", "O[].s", "O[].c"];
+    const REQUIRED_TEXT: &'static [&'static str] = &["s", "L", "O[].s", "O[].c"];
 }
 #[derive(Deserialize)]
 struct ListChildWire {
@@ -945,6 +948,7 @@ fn decode_list_status(
 ) -> Result<PrivateFrameOutcome, BinancePrivateStreamDecodeError> {
     let wire: ListStatusWire = spot_event(value, ListStatusWire::REQUIRED_TEXT)?;
     let instrument = instrument_identity(v1::MarketType::Spot, &wire.symbol);
+    let client_id = wire.client_id.filter(|id| !id.is_empty());
     let mut children = Vec::new();
     for child in wire.orders {
         if child.symbol != wire.symbol {
@@ -959,13 +963,15 @@ fn decode_list_status(
             exchange_order_id: Some(child.order_id.to_string()),
         });
     }
+    let selector_id = match &client_id {
+        Some(id) => v1::conditional_order_selector::Id::ClientConditionalId(id.clone()),
+        None => v1::conditional_order_selector::Id::NativeConditionalId(wire.native_id.to_string()),
+    };
     let record = v1::ConditionalOrderRecord {
         selector: Some(v1::ConditionalOrderSelector {
             account_scope: Some(scope.clone()),
             instrument: Some(instrument),
-            id: Some(v1::conditional_order_selector::Id::ClientConditionalId(
-                wire.client_id.clone(),
-            )),
+            id: Some(selector_id),
             kind: None,
         }),
         specification: None,
@@ -973,7 +979,7 @@ fn decode_list_status(
         child_orders: children,
         observed_at: Some(crate::clock::producer_timestamp_now()?),
         source_time: Some(source_event_timestamp(wire.transaction_time)?),
-        parent_client_conditional_id: Some(wire.client_id),
+        parent_client_conditional_id: client_id,
     };
     one_event(
         v1::MarketType::Spot,
