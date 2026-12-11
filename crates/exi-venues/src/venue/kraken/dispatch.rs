@@ -236,7 +236,7 @@ pub async fn execute_kraken(
                 KrakenExecutionResponseDecoder::decode_open_orders(
                     &open_request,
                     &open_body,
-                    &mut cache.client_order_ids,
+                    &mut cache,
                     None,
                     now,
                 )
@@ -412,7 +412,7 @@ pub async fn execute_kraken(
                 KrakenExecutionResponseDecoder::decode_open_orders(
                     request,
                     &body,
-                    &mut cache.client_order_ids,
+                    &mut cache,
                     fill_totals.as_ref(),
                     now,
                 )
@@ -859,7 +859,7 @@ pub(super) async fn kraken_order_record(
                     KrakenExecutionResponseDecoder::decode_futures_order_history_page(
                         request,
                         &body,
-                        &mut cache.client_order_ids,
+                        &mut cache,
                         &fill_totals,
                         observed_at_ms,
                     )
@@ -891,12 +891,7 @@ pub(super) async fn kraken_order_record(
     let body = send_kraken(client, authority, caller, account, &plan, None).await?;
     let decoded = {
         let mut cache = order_ids.lock().map_err(|_| dependency_failure(None))?;
-        KrakenExecutionResponseDecoder::decode_order(
-            request,
-            &body,
-            &mut cache.client_order_ids,
-            observed_at_ms,
-        )
+        KrakenExecutionResponseDecoder::decode_order(request, &body, &mut cache, observed_at_ms)
     };
     match decoded {
         Ok(record) => Ok(record),
@@ -905,13 +900,8 @@ pub(super) async fn kraken_order_record(
                 .map_err(|error| plan_failure(&error, None))?;
             let body = send_kraken(client, authority, caller, account, &closed, None).await?;
             let mut cache = order_ids.lock().map_err(|_| dependency_failure(None))?;
-            KrakenExecutionResponseDecoder::decode_order(
-                request,
-                &body,
-                &mut cache.client_order_ids,
-                observed_at_ms,
-            )
-            .map_err(|error| decode_error(None, Some(&error)))
+            KrakenExecutionResponseDecoder::decode_order(request, &body, &mut cache, observed_at_ms)
+                .map_err(|error| decode_error(None, Some(&error)))
         }
         Err(error) => Err(decode_error(None, Some(&error))),
     }
@@ -944,7 +934,7 @@ async fn enrich_kraken_spot_fill_order_ids(
         let mut cache = order_ids.lock().map_err(|_| dependency_failure(None))?;
         KrakenExecutionResponseDecoder::remember_spot_query_orders(
             &body,
-            &mut cache.client_order_ids,
+            &mut cache,
             &mut unnamed_orders,
         )
         .map_err(|error| decode_error(None, Some(&error)))?;

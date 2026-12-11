@@ -1,6 +1,8 @@
 use super::catalog::{catalog_lookup_wire, KrakenCatalogError, KrakenInstrument};
 use crate::venue::catalog::CatalogLookup;
-use crate::venue::dispatch::{decode_rows, row_refusal, row_refusal_for};
+use crate::venue::dispatch::{
+    decode_rows, order_state_is_terminal, row_refusal, row_refusal_for, OrderIdCache,
+};
 use crate::venue::language::placement_acknowledgement;
 use crate::venue::{
     add_venue_decimals, authenticated_from_slice, compare_venue_decimals, format_venue_decimal,
@@ -403,7 +405,7 @@ impl KrakenExecutionResponseDecoder {
     pub fn decode_open_orders(
         request: &v1::GetOpenOrdersRequest,
         body: &[u8],
-        order_ids: &mut BTreeMap<String, String>,
+        order_ids: &mut OrderIdCache,
         futures_fill_totals: Option<&FuturesFillTotals>,
         observed_at_ms: i64,
     ) -> Result<v1::OrderRecordBatch, KrakenResponseError> {
@@ -479,7 +481,7 @@ impl KrakenExecutionResponseDecoder {
     pub fn decode_order(
         request: &v1::GetOrderRequest,
         body: &[u8],
-        order_ids: &mut BTreeMap<String, String>,
+        order_ids: &mut OrderIdCache,
         observed_at_ms: i64,
     ) -> Result<v1::OrderRecord, KrakenResponseError> {
         let root = root(body)?;
@@ -515,7 +517,7 @@ impl KrakenExecutionResponseDecoder {
     pub fn decode_futures_order_history_page(
         request: &v1::GetOrderRequest,
         body: &[u8],
-        order_ids: &mut BTreeMap<String, String>,
+        order_ids: &mut OrderIdCache,
         fill_totals: &FuturesFillTotals,
         observed_at_ms: i64,
     ) -> Result<(Option<v1::OrderRecord>, Option<String>), KrakenResponseError> {
@@ -978,7 +980,7 @@ impl KrakenExecutionResponseDecoder {
     /// the owner of its trades.
     pub fn remember_spot_query_orders(
         body: &[u8],
-        order_ids: &mut BTreeMap<String, String>,
+        order_ids: &mut OrderIdCache,
         unnamed_orders: &mut BTreeSet<String>,
     ) -> Result<(), KrakenResponseError> {
         let root = root(body)?;
@@ -987,7 +989,12 @@ impl KrakenExecutionResponseDecoder {
             let row = object(value, "result.order")?;
             match optional_text(row, "cl_ord_id")? {
                 Some(client_order_id) => {
-                    remember_client_order_id(order_ids, exchange_id, client_order_id)?;
+                    // The read is for fill attribution, so an unknown status
+                    // keeps the identity instead of retiring it.
+                    let terminal = optional_text(row, "status")?
+                        .and_then(|status| order_state(status).ok())
+                        .is_some_and(|state| matches!(state, VenueOrderState::Terminal(_)));
+                    remember_client_order_id(order_ids, exchange_id, client_order_id, terminal)?;
                 }
                 None => {
                     unnamed_orders.insert(exchange_id.clone());
@@ -2187,7 +2194,7 @@ fn selector_matches(record: &v1::OrderRecord, selector: &v1::OrderSelector) -> b
 }
 
 fn remember_order(
-    order_ids: &mut BTreeMap<String, String>,
+    order_ids: &mut OrderIdCache,
     record: &v1::OrderRecord,
 ) -> Result<(), KrakenResponseError> {
     let reference = record
@@ -2203,21 +2210,26 @@ fn remember_order(
     let Some(client_order_id) = reference.client_order_id.as_deref() else {
         return Ok(());
     };
-    remember_client_order_id(order_ids, exchange, client_order_id)
+    remember_client_order_id(
+        order_ids,
+        exchange,
+        client_order_id,
+        order_state_is_terminal(record.state),
+    )
 }
 
 fn remember_client_order_id(
-    order_ids: &mut BTreeMap<String, String>,
+    order_ids: &mut OrderIdCache,
     exchange_order_id: &str,
     client_order_id: &str,
+    terminal: bool,
 ) -> Result<(), KrakenResponseError> {
-    if let Some(previous) =
-        order_ids.insert(exchange_order_id.to_owned(), client_order_id.to_owned())
-    {
+    if let Some(previous) = order_ids.client_order_ids.get(exchange_order_id) {
         if previous != client_order_id {
             return Err(KrakenResponseError::IdentityMismatch);
         }
     }
+    order_ids.observe(exchange_order_id, Some(client_order_id), terminal);
     Ok(())
 }
 

@@ -15,6 +15,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use exi_contract::{format_instrument_id, v1};
 use exi_venues::clock::WallClock;
+use exi_venues::venue::dispatch::{OrderIdCache, MAX_RETIRED_ORDER_IDS};
 use exi_venues::venue_registry;
 use exi_venues::{
     RestAuthority, SafetyReservations, SecretValue, VenueConfig, VenueCredentials,
@@ -454,7 +455,7 @@ fn kraken_spot_open_orders_report_orders_outside_the_registered_spaces() {
     let batch = venue_registry::kraken::KrakenExecutionResponseDecoder::decode_open_orders(
         &request,
         &deterministic_fixture("kraken", "spot-open-orders-unregistered.body"),
-        &mut BTreeMap::new(),
+        &mut OrderIdCache::default(),
         None,
         1_700_000_000_500,
     )
@@ -484,7 +485,7 @@ fn kraken_spot_order_read_finds_orders_outside_the_registered_spaces() {
         let record = venue_registry::kraken::KrakenExecutionResponseDecoder::decode_order(
             &kraken_order_selector(&scope, &instrument, exchange_order_id),
             &body,
-            &mut BTreeMap::new(),
+            &mut OrderIdCache::default(),
             1_700_000_200_000,
         )
         .unwrap_or_else(|error| panic!("{exchange_order_id} is found: {error}"));
@@ -596,7 +597,7 @@ fn kraken_futures_open_orders_report_orders_outside_the_registered_spaces() {
     let batch = venue_registry::kraken::KrakenExecutionResponseDecoder::decode_open_orders(
         &request,
         &deterministic_fixture("kraken", "futures-open-orders-unregistered.body"),
-        &mut BTreeMap::new(),
+        &mut OrderIdCache::default(),
         Some(&totals),
         1_700_000_010_000,
     )
@@ -778,7 +779,7 @@ fn kraken_futures_order_read_finds_orders_outside_the_registered_spaces() {
         let (record, _) = KrakenExecutionResponseDecoder::decode_futures_order_history_page(
             &request,
             &body,
-            &mut BTreeMap::new(),
+            &mut OrderIdCache::default(),
             &venue_registry::kraken::FuturesFillTotals::default(),
             1_700_000_010_000,
         )
@@ -790,6 +791,81 @@ fn kraken_futures_order_read_finds_orders_outside_the_registered_spaces() {
             "{exchange_order_id}"
         );
     }
+}
+
+/// Rule: Kraken's order decoders remember identities through the cache's
+/// retiring path: a terminal read retires the order, a live read keeps it, and
+/// the identity-only QueryOrders read retires a terminal order it names. The
+/// retirement window stays capped, so terminal reads cannot grow the map for
+/// the life of the process.
+/// Owner: the Kraken Spot order decoders and the shared order-ID cache.
+/// Interface: `decode_order`, `decode_open_orders`,
+/// `remember_spot_query_orders` and `OrderIdCache`.
+/// Inputs: `corpora/kraken/deterministic/spot-query-orders-unregistered.body`
+/// (a closed order with a client order ID and one without) and
+/// `spot-open-orders-unregistered.body` (two open orders with an ID and one
+/// without).
+/// Must observe: the terminal reads enter the retirement FIFO, the open orders
+/// stay live, and the FIFO evicts identities past its stated cap.
+/// Proof limit: decoding of hand-authored fixtures; no Kraken account is read.
+#[test]
+fn kraken_order_reads_retire_terminal_identities() {
+    use venue_registry::kraken::KrakenExecutionResponseDecoder;
+    let (scope, instrument) = kraken_case(v1::MarketType::Spot);
+    let closed = deterministic_fixture("kraken", "spot-query-orders-unregistered.body");
+
+    let mut cache = OrderIdCache::default();
+    let record = KrakenExecutionResponseDecoder::decode_order(
+        &kraken_order_selector(&scope, &instrument, "OKRBBB-BBBBB-BBBBBB"),
+        &closed,
+        &mut cache,
+        1_700_000_200_000,
+    )
+    .expect("the closed order decodes");
+    assert_eq!(record.state, v1::OrderState::Terminal as i32);
+    assert!(cache.retired.contains("OKRBBB-BBBBB-BBBBBB"));
+    assert_eq!(cache.retirement_order.len(), 1);
+
+    let mut query_orders = OrderIdCache::default();
+    let mut unnamed = std::collections::BTreeSet::new();
+    KrakenExecutionResponseDecoder::remember_spot_query_orders(
+        &closed,
+        &mut query_orders,
+        &mut unnamed,
+    )
+    .expect("the QueryOrders answer decodes");
+    assert!(query_orders.retired.contains("OKRBBB-BBBBB-BBBBBB"));
+    assert_eq!(query_orders.retirement_order.len(), 1);
+    assert!(unnamed.contains("OKRCCC-CCCCC-CCCCCC"));
+
+    let open = deterministic_fixture("kraken", "spot-open-orders-unregistered.body");
+    let request = v1::GetOpenOrdersRequest {
+        context: Some(whole_account_read()),
+        account_scope: Some(scope),
+        instrument: Some(instrument),
+    };
+    let mut live = OrderIdCache::default();
+    let batch = KrakenExecutionResponseDecoder::decode_open_orders(
+        &request,
+        &open,
+        &mut live,
+        None,
+        1_700_000_000_500,
+    )
+    .expect("the open-order answer decodes");
+    assert_eq!(batch.orders.len(), 3);
+    assert!(live.retired.is_empty(), "an open order must not be retired");
+    assert_eq!(live.client_order_ids.len(), 2);
+
+    // Past the cap the oldest terminal identity leaves the map, including the
+    // one this cache retired first.
+    for index in 0..=MAX_RETIRED_ORDER_IDS {
+        cache.observe(&format!("terminal-{index}"), Some("client"), true);
+    }
+    assert_eq!(cache.retirement_order.len(), MAX_RETIRED_ORDER_IDS);
+    assert_eq!(cache.client_order_ids.len(), MAX_RETIRED_ORDER_IDS);
+    assert!(!cache.retired.contains("OKRBBB-BBBBB-BBBBBB"));
+    assert!(!cache.client_order_ids.contains_key("OKRBBB-BBBBB-BBBBBB"));
 }
 
 /// Rule: a Kraken Futures order-history read scoped to the foreign namespace returns the orders
@@ -1544,7 +1620,7 @@ fn kraken_spot_orders_state_their_size_in_the_unit_viqc_names() {
         venue_registry::kraken::KrakenExecutionResponseDecoder::decode_order(
             &kraken_order_selector(&scope, &instrument, exchange_order_id),
             &body,
-            &mut BTreeMap::new(),
+            &mut OrderIdCache::default(),
             1_700_000_600_000,
         )
         .unwrap_or_else(|error| panic!("{exchange_order_id} is found: {error}"))
