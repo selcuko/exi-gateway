@@ -553,6 +553,14 @@ async fn kraken_spot_fills_report_trades_of_orders_outside_the_registered_spaces
         refusal_details(&batch.refused_rows),
         ["Kraken authenticated response omitted the trade's order"]
     );
+    assert_eq!(
+        batch.refused_rows[0]
+            .problem
+            .as_ref()
+            .expect("the refusal carries a problem")
+            .retry_disposition,
+        v1::RetryDisposition::Terminal as i32
+    );
 }
 
 /// Rule: a Kraken Spot order-history read scoped to the foreign namespace returns the orders whose
@@ -937,6 +945,66 @@ fn kraken_futures_fills_report_fills_of_orders_outside_the_registered_spaces() {
         ]
     );
     assert_eq!(refusal_details(&batch.refused_rows), Vec::<&str>::new());
+}
+
+/// Rule: a Kraken Futures execution whose `orderData` is null carries no fee,
+/// so decoding refuses it permanently as a contract refusal rather than a
+/// retryable dependency failure.
+/// Owner: the Kraken Futures fills decoder.
+/// Interface: `KrakenExecutionResponseDecoder::decode_futures_fills`.
+/// Inputs: `corpora/kraken/deterministic/futures-fills-unregistered.body` with `orderData` replaced
+/// by `null` on the foreign execution.
+/// Must observe: the first fill decoded, the second refused with `Contract` / `Terminal` and
+/// `execution.orderData`.
+/// Proof limit: decoding of a hand-authored fixture; no Kraken account is read.
+#[test]
+fn kraken_futures_execution_without_order_data_is_a_terminal_contract_refusal() {
+    let (scope, instrument) = kraken_case(v1::MarketType::Futures);
+    let request = v1::GetFillsRequest {
+        context: Some(whole_account_read()),
+        account_scope: Some(scope),
+        instrument: Some(instrument),
+        client_order_id: None,
+        exchange_order_id: None,
+        start_time: Some(milliseconds(1_700_000_000_000)),
+        end_time_exclusive: Some(milliseconds(1_700_000_010_000)),
+        limit: 50,
+    };
+    let fixture =
+        String::from_utf8(deterministic_fixture("kraken", "futures-fills-unregistered.body"))
+            .expect("the fixture is UTF-8")
+            .replacen(
+                r#""orderData":{"fee":"0.0076","positionSize":"0.01","feeCalculationInfo":[{"percentageFee":"0.02","userFeeDiscountApplied":null,"marketShareRebateCredited":null}]}"#,
+                r#""orderData":null"#,
+                1,
+            );
+    assert!(
+        fixture.contains(r#""orderData":null"#),
+        "the replacement must target one execution"
+    );
+    let (batch, _) = venue_registry::kraken::KrakenExecutionResponseDecoder::decode_futures_fills(
+        &request,
+        fixture.as_bytes(),
+    )
+    .expect("an unexpressible row refuses the row inside the batch");
+    assert_eq!(batch.fills.len(), 1);
+    assert_eq!(batch.refused_rows.len(), 1);
+    let problem = batch.refused_rows[0]
+        .problem
+        .as_ref()
+        .expect("the refusal carries a problem");
+    assert_eq!(
+        (problem.category, problem.retry_disposition),
+        (
+            v1::ProblemCategory::Contract as i32,
+            v1::RetryDisposition::Terminal as i32,
+        )
+    );
+    assert!(
+        problem.detail.contains("execution.orderData"),
+        "unexpected refusal detail: {}",
+        problem.detail
+    );
 }
 
 /// Rule: Kraken's Spot `executions` channel reports every trade. A trade row that omits
