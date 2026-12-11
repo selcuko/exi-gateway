@@ -175,6 +175,22 @@ pub fn rest_share_from_settings(
     })
 }
 
+/// The share a capture example spends. A capture must name
+/// `EXI_REST_IP_SHARE_DIVISOR` because its absent default is the whole per-IP
+/// limit, which a capture run beside the running EXIs would spend.
+pub fn capture_rest_share_from_settings(
+    setting: impl Fn(&'static str) -> Option<OsString>,
+) -> Result<RestShare, BootError> {
+    if setting(REST_IP_SHARE_DIVISOR_KEY).is_none() {
+        return Err(format!(
+            "{REST_IP_SHARE_DIVISOR_KEY} must be set for a capture: its absent default would \
+             spend the whole per-IP REST limit"
+        )
+        .into());
+    }
+    rest_share_from_settings(setting)
+}
+
 /// The runtime shape that decides how many workers the serving path has. In a
 /// container this follows the cgroup CPU quota, not the host CPU count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -961,6 +977,22 @@ mod tests {
 
     fn reports(registry: &CatalogRegistry, scope: &v1::CatalogScope, detail: &str) -> bool {
         scope_problem(registry, scope).is_some_and(|problem| problem.detail.contains(detail))
+    }
+
+    /// A capture has no default share: run beside the running EXIs, an absent
+    /// divisor would spend the whole per-IP REST limit, so it refuses to start
+    /// until the operator names its share.
+    #[test]
+    fn a_capture_refuses_an_absent_rest_share_divisor() {
+        let error = capture_rest_share_from_settings(|_| None)
+            .expect_err("an absent divisor must refuse the capture");
+        assert!(error.to_string().contains(REST_IP_SHARE_DIVISOR_KEY));
+
+        let share = capture_rest_share_from_settings(|key| {
+            (key == REST_IP_SHARE_DIVISOR_KEY).then(|| OsString::from("3"))
+        })
+        .expect("a named divisor configures the capture share");
+        assert_eq!(share.ip_share_divisor.get(), 3);
     }
 
     #[tokio::test(start_paused = true)]

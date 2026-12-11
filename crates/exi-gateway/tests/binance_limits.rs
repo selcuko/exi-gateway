@@ -149,8 +149,9 @@ async fn binance_funding_history_spends_the_declared_share_of_its_five_minute_wi
 
 /// A divisor that is not a positive integer, or a profile receiver that is not
 /// an http or https URL, stops EXI at boot, before it binds a listener, and the
-/// exit names the setting. An empty receiver means no profiling: the divisor
-/// cases run with one, and still stop on the divisor.
+/// exit names the setting. A rejected receiver URL is never repeated: it may
+/// carry credentials. An empty receiver means no profiling: the divisor cases
+/// run with one, and still stop on the divisor.
 #[test]
 fn exi_refuses_to_start_with_a_malformed_setting() {
     const PYROSCOPE_URL_KEY: &str = "EXI_PYROSCOPE_URL";
@@ -161,7 +162,12 @@ fn exi_refuses_to_start_with_a_malformed_setting() {
             cases.push((key, value, "is not a positive integer"));
         }
     }
-    for value in ["not a url", "localhost:9999", "ftp://127.0.0.1:9999"] {
+    for value in [
+        "not a url",
+        "localhost:9999",
+        "ftp://127.0.0.1:9999",
+        "ftp://operator:super-secret@127.0.0.1:9999/profiles?token=super-secret",
+    ] {
         cases.push((PYROSCOPE_URL_KEY, value, "is not an http or https URL"));
     }
     for (key, value, refusal) in cases {
@@ -178,14 +184,56 @@ fn exi_refuses_to_start_with_a_malformed_setting() {
             .unwrap();
         assert!(!output.status.success(), "{key}={value:?} started EXI");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains(&format!("{key}={value} {refusal}")),
-            "{key}={value:?}: {stderr}"
-        );
+        if key == PYROSCOPE_URL_KEY {
+            assert!(
+                stderr.contains(&format!("{key} {refusal}")),
+                "{key}={value:?}: {stderr}"
+            );
+            assert!(
+                stderr.contains("value redacted"),
+                "{key}={value:?}: {stderr}"
+            );
+            assert!(
+                !stderr.contains(value),
+                "{key}={value:?} echoed its rejected value: {stderr}"
+            );
+        } else {
+            assert!(
+                stderr.contains(&format!("{key}={value} {refusal}")),
+                "{key}={value:?}: {stderr}"
+            );
+        }
         assert!(
             !String::from_utf8_lossy(&output.stdout).contains("listening"),
             "{key}={value:?} bound a listener"
         );
+    }
+    // A receiver value that is not Unicode is refused without echoing its
+    // bytes either.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let output = Command::new(env!("CARGO_BIN_EXE_exi"))
+            .env("EXI_SERVICE_BIND", "127.0.0.1:0")
+            .env("EXI_MEASUREMENT_BIND", "127.0.0.1:0")
+            .env("EXI_STATE_ROOT", &root)
+            .env_remove(REST_IP_SHARE_DIVISOR_KEY)
+            .env_remove(TRADING_HEADROOM_DIVISOR_KEY)
+            .env_remove("DATABASE_URL")
+            .env(
+                PYROSCOPE_URL_KEY,
+                std::ffi::OsString::from_vec(vec![0xff, b'x']),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "a non-Unicode receiver started EXI"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("is not valid Unicode"), "{stderr}");
+        assert!(stderr.contains("value redacted"), "{stderr}");
+        assert!(!stderr.contains("\\xFF"), "receiver bytes echoed: {stderr}");
     }
 }
 

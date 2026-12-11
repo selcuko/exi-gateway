@@ -7,8 +7,8 @@ use exi_capture::capture_format::{
 use exi_contract::{public_matrix, v1};
 use exi_gateway::catalog::{CatalogObservation, CatalogObserver};
 use exi_gateway::{
-    rest_share_from_settings, CatalogDiscovery, CatalogRegistry, ExiConfig, RestAuthority,
-    SafetyReservations,
+    capture_rest_share_from_settings, CatalogDiscovery, CatalogRegistry, ExiConfig, RestAuthority,
+    RestShare, SafetyReservations,
 };
 use exi_venues::clock::receive_timestamp_now;
 use exi_venues::venue::public_seam::PhysicalTopic;
@@ -447,7 +447,11 @@ fn parameters(
     }
 }
 
-async fn observe(args: &Arguments, capture: &mut Capture) -> Fallible<Completion> {
+async fn observe(
+    args: &Arguments,
+    share: RestShare,
+    capture: &mut Capture,
+) -> Fallible<Completion> {
     let mut config = ExiConfig::public()?;
     config.bind_local_defaults()?;
     config.venues.retain(|config| config.venue == args.venue);
@@ -457,8 +461,6 @@ async fn observe(args: &Arguments, capture: &mut Capture) -> Fallible<Completion
         .ok_or("venue has no public configuration")?;
     let venue = venue_registry::venue(args.venue).ok_or("venue has no adapter")?;
     let registry = Arc::new(CatalogRegistry::new(&config)?);
-    // The capture spends the share EXI's own divisor settings give it.
-    let share = rest_share_from_settings(std::env::var_os).map_err(|error| error.to_string())?;
     let authority = RestAuthority::with_share(
         &config.venues,
         args.egress_ip,
@@ -628,8 +630,13 @@ async fn observe(args: &Arguments, capture: &mut Capture) -> Fallible<Completion
 #[tokio::main]
 async fn main() -> Fallible<()> {
     let args = Arguments::read()?;
+    // The capture spends the share EXI's own divisor settings give it, and
+    // refuses to start without the divisor: the absent default is the whole
+    // per-IP limit.
+    let share =
+        capture_rest_share_from_settings(std::env::var_os).map_err(|error| error.to_string())?;
     let mut capture = Capture::create(&args)?;
-    let result = observe(&args, &mut capture).await;
+    let result = observe(&args, share, &mut capture).await;
     let (completion, detail) = match &result {
         Ok(completion) => (
             match completion {

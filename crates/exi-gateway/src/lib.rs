@@ -45,8 +45,8 @@ pub use administration::{AdministrationBuildError, AdministrationRuntime};
 pub use binding::{BoundPrivateService, PrivateServiceBinding, ServiceBindingError};
 pub use book_delivery::BookSubscription;
 pub use boot::{
-    rest_share_from_settings, start_exi_serving, BootError, ExiBootPlan, ExiServing, RuntimeShape,
-    REST_IP_SHARE_DIVISOR_KEY, TRADING_HEADROOM_DIVISOR_KEY,
+    capture_rest_share_from_settings, rest_share_from_settings, start_exi_serving, BootError,
+    ExiBootPlan, ExiServing, RuntimeShape, REST_IP_SHARE_DIVISOR_KEY, TRADING_HEADROOM_DIVISOR_KEY,
 };
 pub use cli::{parse_process_arguments, ExiCliError, ExiCliFlags};
 pub use client::ExiClient;

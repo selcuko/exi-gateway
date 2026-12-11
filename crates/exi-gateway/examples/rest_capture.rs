@@ -14,8 +14,8 @@ use exi_capture::rest_format::{
 use exi_contract::v1;
 use exi_gateway::catalog::{CatalogObservation, CatalogObserver};
 use exi_gateway::{
-    rest_share_from_settings, CatalogDiscovery, CatalogRegistry, ExiConfig, RestAuthority,
-    SafetyReservations,
+    capture_rest_share_from_settings, CatalogDiscovery, CatalogRegistry, ExiConfig, RestAuthority,
+    RestShare, SafetyReservations,
 };
 use exi_venues::clock::{epoch_ms_now, receive_timestamp_now};
 use exi_venues::venue::historical::source_timestamp_ms;
@@ -998,6 +998,7 @@ fn narrowed(reader: &Reader, now_ms: i64) -> Option<Reader> {
 
 async fn observe(
     args: &Arguments,
+    share: RestShare,
     manifest: &mut RestManifest,
     store: Arc<Mutex<Store>>,
 ) -> Fallible<()> {
@@ -1011,8 +1012,6 @@ async fn observe(
         .endpoints();
     let adapter = venue_registry::venue(args.venue).ok_or("venue has no adapter")?;
     let registry = Arc::new(CatalogRegistry::new(&config)?);
-    // The capture spends the share EXI's own divisor settings give it.
-    let share = rest_share_from_settings(std::env::var_os).map_err(|error| error.to_string())?;
     let authority = RestAuthority::with_share(
         &config.venues,
         args.egress_ip,
@@ -1183,6 +1182,11 @@ async fn observe(
 #[tokio::main]
 async fn main() -> Fallible<()> {
     let args = Arguments::read()?;
+    // The capture spends the share EXI's own divisor settings give it, and
+    // refuses to start without the divisor: the absent default is the whole
+    // per-IP limit.
+    let share =
+        capture_rest_share_from_settings(std::env::var_os).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(args.output.join("catalogs"))?;
     std::fs::create_dir_all(args.output.join("responses"))?;
     let store = Arc::new(Mutex::new(Store {
@@ -1217,7 +1221,7 @@ async fn main() -> Fallible<()> {
             readers.join(", ")
         ));
     }
-    let result = observe(&args, &mut manifest, Arc::clone(&store)).await;
+    let result = observe(&args, share, &mut manifest, Arc::clone(&store)).await;
     match &result {
         Ok(()) => manifest.completion = Completion::Completed,
         Err(error) => manifest.failure = Some(error.to_string()),

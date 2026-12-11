@@ -7,9 +7,9 @@ use exi_capture::capture_format::{
 use exi_contract::{v1, ValidateContract};
 use exi_gateway::catalog::{CatalogObservation, CatalogObserver};
 use exi_gateway::{
-    rest_share_from_settings, CatalogDiscovery, CatalogRegistry, ExiConfig, HistoricalKlineService,
-    HistoricalObservation, HistoricalObservationKind, HistoricalObserver, RestAuthority,
-    SafetyReservations,
+    capture_rest_share_from_settings, CatalogDiscovery, CatalogRegistry, ExiConfig,
+    HistoricalKlineService, HistoricalObservation, HistoricalObservationKind, HistoricalObserver,
+    RestAuthority, RestShare, SafetyReservations,
 };
 use exi_venues::venue_registry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,7 +120,7 @@ fn timestamp(value: i64, kind: v1::TimestampKind) -> v1::Timestamp {
     }
 }
 
-async fn capture() -> Result<bool, Box<dyn Error>> {
+async fn capture(share: RestShare) -> Result<bool, Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let mut options = BTreeMap::new();
     while let Some(key) = args.next() {
@@ -221,8 +221,6 @@ async fn capture() -> Result<bool, Box<dyn Error>> {
     };
     let config = ExiConfig::public()?;
     let egress: IpAddr = required("--egress-ip")?.parse()?;
-    // The capture spends the share EXI's own divisor settings give it.
-    let share = rest_share_from_settings(std::env::var_os).map_err(|error| error.to_string())?;
     let rest = RestAuthority::with_share(
         &config.venues,
         egress,
@@ -466,7 +464,17 @@ async fn capture() -> Result<bool, Box<dyn Error>> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match capture().await {
+    // The capture spends the share EXI's own divisor settings give it, and
+    // refuses to start without the divisor: the absent default is the whole
+    // per-IP limit.
+    let share = match capture_rest_share_from_settings(std::env::var_os) {
+        Ok(share) => share,
+        Err(error) => {
+            eprintln!("history capture: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match capture(share).await {
         Ok(false) => ExitCode::SUCCESS,
         Ok(true) => ExitCode::FAILURE,
         Err(error) => {
