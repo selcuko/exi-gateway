@@ -25,6 +25,10 @@ pub enum KrakenResponseError {
     Missing(&'static str),
     #[error("Kraken authenticated response field {field} contains unsupported value {value}")]
     Unsupported { field: &'static str, value: String },
+    #[error(
+        "Kraken execution history element for order {order_id} could not be decoded: {reason}"
+    )]
+    UndecodableExecution { order_id: String, reason: String },
     #[error("Kraken authenticated response contradicts the requested order identity")]
     IdentityMismatch,
     #[error("Kraken authenticated response contains no matching order")]
@@ -150,7 +154,29 @@ fn spot_balance_row(
 
 type FuturesHistoryOrderEvent<'a> = Option<(&'a Map<String, Value>, VenueOrderState, String)>;
 pub type FuturesFillQuoteRow = (String, String, v1::ExactDecimal);
-type FuturesFillQuotePage = (Vec<FuturesFillQuoteRow>, Option<String>);
+
+/// One execution-history page: the rows EXI can express, the elements it
+/// cannot, and the continuation token.
+pub struct FuturesFillQuotePage {
+    pub rows: Vec<FuturesFillQuoteRow>,
+    pub refused: Vec<FuturesFillQuoteRefusal>,
+    pub continuation: Option<String>,
+}
+
+/// One execution-history element that did not decode, with the order it names
+/// when that order could be read.
+pub struct FuturesFillQuoteRefusal {
+    pub order_id: Option<String>,
+    pub reason: String,
+}
+
+/// The quote total of every partially filled Futures order, and the orders
+/// whose total an execution element that did not decode could change.
+#[derive(Default)]
+pub struct FuturesFillTotals {
+    pub totals: BTreeMap<String, v1::ExactDecimal>,
+    pub refused_orders: BTreeMap<String, String>,
+}
 
 pub struct FuturesOpenOrderFillScope {
     pub native_symbol: String,
@@ -378,7 +404,7 @@ impl KrakenExecutionResponseDecoder {
         request: &v1::GetOpenOrdersRequest,
         body: &[u8],
         order_ids: &mut BTreeMap<String, String>,
-        futures_fill_totals: Option<&BTreeMap<String, v1::ExactDecimal>>,
+        futures_fill_totals: Option<&FuturesFillTotals>,
         observed_at_ms: i64,
     ) -> Result<v1::OrderRecordBatch, KrakenResponseError> {
         let root = root(body)?;
@@ -490,7 +516,7 @@ impl KrakenExecutionResponseDecoder {
         request: &v1::GetOrderRequest,
         body: &[u8],
         order_ids: &mut BTreeMap<String, String>,
-        fill_totals: &BTreeMap<String, v1::ExactDecimal>,
+        fill_totals: &FuturesFillTotals,
         observed_at_ms: i64,
     ) -> Result<(Option<v1::OrderRecord>, Option<String>), KrakenResponseError> {
         let root = root(body)?;
@@ -1114,24 +1140,34 @@ impl KrakenExecutionResponseDecoder {
     ) -> Result<FuturesFillQuotePage, KrakenResponseError> {
         let root = root(body)?;
         let mut rows = Vec::new();
+        let mut refused = Vec::new();
         for value in history_elements(&root)? {
-            let element = object(value, "elements[]")?;
-            let view = futures_execution_view(element)?;
-            let execution = view.execution;
-            let order = view.order;
-            let order_id = text(order, "uid")?.to_owned();
-            let execution_id = text(execution, "uid")?.to_owned();
-            let (metadata, _) = instrument(v1::MarketType::Futures, text(order, "tradeable")?)?;
-            let quote = futures_quote_quantity(
-                &metadata,
-                &decimal_field(execution, "quantity")?,
-                &decimal_field(execution, "price")?,
-            )?;
-            rows.push((execution_id, order_id, quote));
+            let decoded = object(value, "elements[]").and_then(|element| {
+                let view = futures_execution_view(element)?;
+                let execution = view.execution;
+                let order = view.order;
+                let order_id = text(order, "uid")?.to_owned();
+                let execution_id = text(execution, "uid")?.to_owned();
+                let (metadata, _) = instrument(v1::MarketType::Futures, text(order, "tradeable")?)?;
+                let quote = futures_quote_quantity(
+                    &metadata,
+                    &decimal_field(execution, "quantity")?,
+                    &decimal_field(execution, "price")?,
+                )?;
+                Ok((execution_id, order_id, quote))
+            });
+            match decoded {
+                Ok(row) => rows.push(row),
+                Err(error) => refused.push(futures_fill_quote_refusal(value, &error)),
+            }
         }
         let continuation =
             optional_text(&root, "continuationToken")?.map(|token| format!("continuation:{token}"));
-        Ok((rows, continuation))
+        Ok(FuturesFillQuotePage {
+            rows,
+            refused,
+            continuation,
+        })
     }
 
     pub fn decode_fee_rates(
@@ -1494,6 +1530,23 @@ fn futures_execution_view(
     })
 }
 
+/// Attribute one execution element that did not decode: the order it names,
+/// when that much of its shape could be read, and the decoder's reason.
+fn futures_fill_quote_refusal(
+    value: &Value,
+    error: &KrakenResponseError,
+) -> FuturesFillQuoteRefusal {
+    let order_id = value
+        .pointer("/event/Execution/execution/order/uid")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let reason = match value.get("uid").and_then(Value::as_str) {
+        Some(uid) => format!("execution element {uid}: {error}"),
+        None => format!("execution element: {error}"),
+    };
+    FuturesFillQuoteRefusal { order_id, reason }
+}
+
 fn validate_futures_order_data(order_data: &Map<String, Value>) -> Result<(), KrakenResponseError> {
     decimal_field(order_data, "fee")?;
     decimal_field(order_data, "positionSize")?;
@@ -1519,7 +1572,7 @@ fn nullable_decimal_field(
 fn futures_open_order_record(
     scope: &v1::ExecutionAccountScope,
     row: &Map<String, Value>,
-    fill_totals: &BTreeMap<String, v1::ExactDecimal>,
+    fill_totals: &FuturesFillTotals,
     observed_at_ms: i64,
 ) -> Result<v1::OrderRecord, KrakenResponseError> {
     let (_, instrument) = instrument(v1::MarketType::Futures, text(row, "symbol")?)?;
@@ -1529,16 +1582,19 @@ fn futures_open_order_record(
     let unfilled = decimal_field(row, "unfilledSize")?;
     let original = add_venue_decimals(&filled, &unfilled)?;
     let price = optional_decimal_field(row, "limitPrice")?;
-    let cumulative = if is_zero(&filled) {
-        zero()?
-    } else {
-        fill_totals
-            .get(&exchange_order_id)
-            .cloned()
-            .ok_or(KrakenResponseError::Missing(
-                "futures_fill_totals[order_id]",
-            ))?
-    };
+    let cumulative =
+        if is_zero(&filled) {
+            zero()?
+        } else if let Some(reason) = fill_totals.refused_orders.get(&exchange_order_id) {
+            return Err(KrakenResponseError::UndecodableExecution {
+                order_id: exchange_order_id,
+                reason: reason.clone(),
+            });
+        } else {
+            fill_totals.totals.get(&exchange_order_id).cloned().ok_or(
+                KrakenResponseError::Missing("futures_fill_totals[order_id]"),
+            )?
+        };
     let order_type = futures_order_type(text(row, "orderType")?)?;
     let venue_status = text(row, "status")?;
     let state = order_state(venue_status)?;
@@ -1736,7 +1792,7 @@ pub(super) fn futures_history_order_record(
     row: &Map<String, Value>,
     state: VenueOrderState,
     venue_status: &str,
-    fill_totals: Option<&BTreeMap<String, v1::ExactDecimal>>,
+    fill_totals: Option<&FuturesFillTotals>,
     observed_at_ms: i64,
 ) -> Result<Option<v1::OrderRecord>, KrakenResponseError> {
     let Some((client_order_id, exchange_order_id, instrument)) =
@@ -1760,20 +1816,21 @@ pub(super) fn futures_history_order_record(
     let order_type_token = text(row, "orderType")?;
     let (order_type, execution_constraint) = futures_history_order_type(order_type_token)?;
     let wire_price = decimal_field(row, "limitPrice")?;
-    let cumulative = fill_totals
-        .map(|totals| {
-            if is_zero(&filled) {
-                zero()
-            } else {
-                totals
-                    .get(&exchange_order_id)
-                    .cloned()
-                    .ok_or(KrakenResponseError::Missing(
-                        "futures_fill_totals[order_id]",
-                    ))
+    let cumulative = match fill_totals {
+        None => None,
+        Some(_) if is_zero(&filled) => Some(zero()?),
+        Some(totals) => Some(match totals.refused_orders.get(&exchange_order_id) {
+            Some(reason) => {
+                return Err(KrakenResponseError::UndecodableExecution {
+                    order_id: exchange_order_id.clone(),
+                    reason: reason.clone(),
+                })
             }
-        })
-        .transpose()?;
+            None => totals.totals.get(&exchange_order_id).cloned().ok_or(
+                KrakenResponseError::Missing("futures_fill_totals[order_id]"),
+            )?,
+        }),
+    };
     let updated = timestamp(
         required_i64(row, "lastUpdateTimestamp")?,
         v1::TimestampKind::SourceEvent,

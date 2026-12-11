@@ -54,6 +54,7 @@ type PrivateFeeFacts = (
 #[derive(Debug, Default)]
 pub struct KrakenPrivateFrameDecoder {
     futures_orders: BTreeMap<String, FuturesOrderFacts>,
+    spot_order_clients: BTreeMap<String, String>,
     spot_conditionals: BTreeMap<String, v1::ConditionalOrderRecord>,
     futures_conditional_clients: BTreeMap<String, String>,
     futures_order_sequence: VecDeque<String>,
@@ -71,6 +72,7 @@ struct FuturesOrderFacts {
 impl KrakenPrivateFrameDecoder {
     pub fn reset_spot_connection(&mut self) {
         self.spot_sequences.clear();
+        self.spot_order_clients.clear();
         self.spot_conditionals.clear();
     }
 
@@ -104,7 +106,12 @@ impl KrakenPrivateFrameDecoder {
                     required_u64(root, "sequence")?,
                     frame_type == "snapshot",
                 )?;
-                decode_spot_executions(scope, root, &mut self.spot_conditionals)
+                decode_spot_executions(
+                    scope,
+                    root,
+                    &mut self.spot_order_clients,
+                    &mut self.spot_conditionals,
+                )
             }
             "balances" => {
                 self.observe_spot_sequence(
@@ -236,17 +243,27 @@ fn observe_sequence(
 /// One Kraken spot execution row is one execution fact. The row reports no
 /// cumulative order quantity, so an order fact is not provable from it and EXI
 /// derives the order's executed economics from the fill facts it records.
+///
+/// Kraken states `cl_ord_id` as an optional executions field, and its trade
+/// example omits it. A trade row that states none takes the ID an earlier row
+/// of the same order on this connection stated; until the connection has one,
+/// the fill is foreign.
 fn decode_spot_executions(
     scope: &v1::ExecutionAccountScope,
     root: &Map<String, Value>,
+    order_clients: &mut BTreeMap<String, String>,
     conditionals: &mut BTreeMap<String, v1::ConditionalOrderRecord>,
 ) -> Result<PrivateFrameOutcome, KrakenPrivateStreamDecodeError> {
     let sequence = required_u64(root, "sequence")?;
     let mut frame = collect_rows(array(root, "data")?, |value| {
         let row = object(value, "data[]")?;
-        // An order placed without a client order id states none; its fills
-        // are foreign.
-        let client_order_id = optional_text(row, "cl_ord_id")?.unwrap_or_default();
+        let order_id = optional_text(row, "order_id")?;
+        let stated_client_order_id = optional_text(row, "cl_ord_id")?;
+        if let (Some(order_id), Some(client_order_id)) = (order_id, stated_client_order_id) {
+            if !client_order_id.is_empty() {
+                order_clients.insert(order_id.to_owned(), client_order_id.to_owned());
+            }
+        }
         let exec_type = text(row, "exec_type")?;
         let fill_event = match exec_type {
             "trade" | "filled" => true,
@@ -267,13 +284,22 @@ fn decode_spot_executions(
         let (commission, commission_asset, rebate, rebate_asset) = spot_fees(row)?;
         let price = decimal_field(row, "last_price")?;
         let quantity = decimal_field(row, "last_qty")?;
+        let exchange_order_id = text(row, "order_id")?.to_owned();
+        // A trade row that states no client ID takes the order's ID from an
+        // earlier event on this connection; a connection that stated none
+        // reports the fill foreign.
+        let client_order_id = stated_client_order_id
+            .filter(|client_order_id| !client_order_id.is_empty())
+            .map(str::to_owned)
+            .or_else(|| order_clients.get(&exchange_order_id).cloned())
+            .unwrap_or_default();
         let trade_id = text(row, "exec_id")?.to_owned();
         let fill = v1::FillRecord {
             is_maker_origin: Some(v1::ValueOrigin::Venue as i32),
             quote_quantity_origin: v1::ValueOrigin::Derived as i32,
             instrument: Some(identity),
             client_order_id: client_order_id.to_owned(),
-            exchange_order_id: text(row, "order_id")?.to_owned(),
+            exchange_order_id,
             trade_id: trade_id.clone(),
             side: order_side(text(row, "side")?)? as i32,
             price: Some(price.clone()),

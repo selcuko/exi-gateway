@@ -149,6 +149,12 @@ the orders the trades name with `QueryOrders` and takes the ID from there. A
 trade whose order that read states without an ID is foreign; a trade whose
 order the read does not state is refused.
 
+A Spot `executions` trade row may state no `cl_ord_id`: Kraken documents the
+field as optional and its trade example omits it. EXI takes the ID an earlier
+`executions` row of the same order on that connection stated, and a fill whose
+order the connection has not named is foreign. A fill's owner can therefore
+arrive with the order's acceptance row rather than with its trade row.
+
 A Spot order whose `oflags` carry `viqc` states its `vol` in the quote asset,
 which Kraken supports for buy market orders, and EXI reports it as a quote
 quantity. Executed volume is in the base asset.
@@ -231,6 +237,23 @@ funding-income, fee, own-wallet transfer and Spot external-transfer reads stay
 on their existing native paths. Futures fees use the admitted derivatives
 asset-class request to Spot TradeVolume; deprecated futures fee schedules
 are not substituted.
+
+A Futures open-order read states each partially filled order's cumulative
+quote quantity from Kraken's account execution history
+([execution events](https://docs.kraken.com/api-reference/account-history/get-execution-events)).
+It reads once per native symbol that carries a partially filled order, from
+the earliest such order's `receivedTime`, filtered by `tradeable`, sorted
+ascending, and pages that account-wide history at 100 executions per page
+through Kraken's native continuation token. The `tradeable` filter does not
+narrow the answer to the snapshot's orders, so the read pages the executions
+of every order on that symbol since that time, including orders outside every
+registered namespace, and sums only the snapshot's orders. Each page is one
+signed history request.
+
+An execution element that does not decode is charged to the order it names,
+and that order's open-order row is refused with the decoder's reason; an
+element whose order cannot be read is charged to every partially filled order
+of that symbol. The rest of the open-order snapshot still applies.
 
 | Operation | Native route and behavior | Capability limit |
 | --- | --- | --- |

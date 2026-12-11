@@ -55,9 +55,9 @@ sha256 = "ab52083bd072497b8d8eea97c64e7a503076323b46587c6c104e8e8b184f743a"
 capture_source = "Spot ClosedOrders answer"
 
 [files."spot-executions-unregistered.json"]
-bytes = 831
-sha256 = "67dd38d869d28da6aecdbbf6bb3bb3df030e03af9aeb5ecf934094212eaf4ab1"
-capture_source = "Spot WebSocket v2 executions update"
+bytes = 982
+sha256 = "313a370e6df39cec4db6a8346212fd900d33c619cce702f8758451bc1a5ed917"
+capture_source = "Spot WebSocket v2 executions update; an order event states the client ID its later trade row omits"
 
 [files."futures-open-orders-unregistered.body"]
 bytes = 991
@@ -88,6 +88,11 @@ capture_source = "Futures execution-events history answer"
 bytes = 682
 sha256 = "af65e9c16be855c4c1218582841b69c563f7f91608361b8654bda50f507fcea9"
 capture_source = "Futures WebSocket fills update"
+
+[files."futures-executions-undecodable.body"]
+bytes = 5465
+sha256 = "027bffd378f749f07357f1e0f9b37ed402f3c38d13000f0072a3ab0ea02d3901"
+capture_source = "Futures execution-events history answer: one element of the snapshot's order that does not decode, one element of an order outside the snapshot, and one whose order cannot be read"
 
 [files."futures-open-orders-verbose-unregistered.json"]
 bytes = 604

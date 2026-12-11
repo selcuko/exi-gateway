@@ -35,6 +35,7 @@ pub use private_session::{
 pub use private_stream::KrakenPrivateFrameDecoder;
 pub use public::KrakenFrameDecoder;
 pub use response::{
+    FuturesFillQuotePage, FuturesFillQuoteRefusal, FuturesFillQuoteRow, FuturesFillTotals,
     FuturesOpenOrderFillScope, FuturesOrderHistoryMatch, KrakenExecutionResponseDecoder,
     KrakenResponseError,
 };
