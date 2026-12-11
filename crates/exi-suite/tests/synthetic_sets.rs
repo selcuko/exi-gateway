@@ -653,6 +653,10 @@ fn kraken_futures_open_order_fill_scopes_cover_orders_outside_the_registered_spa
 /// Proof limit: decoding of a hand-authored fixture; no Kraken account is read.
 #[test]
 fn kraken_futures_fill_quote_page_charges_undecodable_elements_to_their_orders() {
+    // The decoder resolves each execution's instrument through the
+    // process-wide Kraken catalog. Load the set's futures catalog here rather
+    // than relying on another case in this parallel binary having loaded it.
+    let _ = kraken_case(v1::MarketType::Futures);
     let page =
         venue_registry::kraken::KrakenExecutionResponseDecoder::futures_fill_quote_rows_page(
             &deterministic_fixture("kraken", "futures-executions-undecodable.body"),
