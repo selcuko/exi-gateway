@@ -14,7 +14,11 @@ from OKX's app, for which OKX states an empty `clOrdId`.
 
 The account-wide open-order read omits `instType`, so OKX returns the orders of
 every product. A row of a product EXI does not declare, such as a margin or
-option order, is refused with its `instType`.
+option order, is refused with its `instType`. A read that names an instrument
+applies the same check: a row whose `instId` matches but whose `instType` names
+another product, such as a `MARGIN` order on the Spot pair `ETH-USDT`, is
+refused with its `instType` instead of being reported as the requested
+instrument.
 
 OKX documents `tgtCcy` for Spot market orders only, and sizes such an order in
 the unit it names. EXI reports the `sz` of a `quote_ccy` order as a quote
@@ -25,11 +29,18 @@ refused. Every other order's `sz` is in base units on Spot and in contracts on
 swaps, and EXI does not read its `tgtCcy`. EXI sends `tgtCcy=base_ccy` with
 every Spot market order it places, including a conditional order's market leg.
 
+An OCO's legs share one `trade/order-algo` body, so they must agree on every
+setting either leg states; a setting only one leg states refuses the pair. A
+Spot market leg's `tgtCcy` is the exception: it sets the body's unit and does
+not refuse the pair, whichever leg comes first.
+
 A row of the `orders` channel states an order and, when it executed, a fill.
 A row whose order EXI cannot express, such as a Spot market order with no
 `tgtCcy`, still reports its fill, and the order is refused beside it. A row in
 hedge mode (`posSide` `long` or `short`) is refused whole, since its fill would
-lose its position side.
+lose its position side. A fill's commission is reported as `fillFee` states it:
+a zero commission or a maker rebate keeps its stated `fillFeeCcy`, with the
+commission zero and the rebate carried beside its asset.
 
 ## Public instrument catalog
 

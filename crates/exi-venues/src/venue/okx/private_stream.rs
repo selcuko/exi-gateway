@@ -596,10 +596,11 @@ fn current_fill_fee(
         return Ok((zero()?, None, None, None));
     }
     let fee = signed_fill_fee_fields(row, "fillFee", "fillFeeCcy")?;
-    let commission_asset = (!decimal_is_zero(&fee.commission)).then_some(fee.commission_asset);
+    // OKX states the asset even when the commission is zero, as for a maker
+    // rebate; a fill reports the fee asset the venue stated.
     Ok((
         fee.commission,
-        commission_asset,
+        Some(fee.commission_asset),
         fee.rebate,
         fee.rebate_asset,
     ))
