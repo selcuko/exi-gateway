@@ -184,6 +184,11 @@ OKX serves it from
 using the catalog's native instrument ID and at most 100 candles per request.
 EXI bounds the requested time slice to that cap before fetching, discards
 unconfirmed candles, and returns the next slice's open time as the continuation.
+Coinbase's global-derivatives gateway serves 5-minute mark-price history only
+for a subset of options; every future and perpetual returns an empty list
+([official note](https://docs.cdp.coinbase.com/api-reference/market-data/public-get_mark_price_history)).
+Its admitted instruments are perpetuals, so Coinbase futures declares no
+mark-price candle reader and the call returns the terminal capability problem.
 
 `GetHistoricalFundingRates` reads settled funding rates over a half-open
 window. A page lists each settlement time and rate as the venue states them,
@@ -214,6 +219,13 @@ not an exhausted list. Responses observed beyond that documented limit promise
 no additional retention. Both KuCoin and OKX settlement readers round financial
 tokens half to even to at most 16 fractional digits at EXI ingress, including
 long fractional tails ([financial representation](../governance.md#facts)).
+
+Coinbase reads the global-derivatives gateway's
+[`public/get_funding_rate_history`](https://docs.cdp.coinbase.com/api-reference/market-data/public-get_funding_rate_history)
+for one perpetual. The gateway documents no row cap or oldest-history
+guarantee, and it omits a row stamped exactly at `start_timestamp` while keeping
+one at `end_timestamp`. EXI bounds the page, pages the half-open window locally
+and asks from one millisecond before its start.
 
 KuCoin's current UTA route supplies separate mark and index candles. EXI reads
 `MARK_PRICE` for the existing mark call and `INDEX_PRICE` for index candles;

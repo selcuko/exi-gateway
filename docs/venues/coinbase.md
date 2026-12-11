@@ -115,14 +115,29 @@ venue publishes no oldest trade-history guarantee.
 `GetRecentIndexPrices` returns the gateway's native `1h` chart for an index and quote
 asset stated by its catalog. It carries exact observation prices and times,
 with granularity absent when unstated. The source has no absolute time cursor,
-so arbitrary index history and index candles are unavailable. Its mark-history
-endpoint serves selected options and returns no perpetual history, so EXI
-declares mark history unavailable. The funding reader maps each hourly
-`interest_1h` observation to one settled funding row
-with a one-hour interval; `interest_8h` has no projected field in the settled
-history contract and is not carried. The gateway omits a row stamped exactly at
-`start_timestamp` and keeps one at `end_timestamp`, so the reader asks from one
-millisecond before its window. It follows Coinbase's [official funding-history schema](https://docs.cdp.coinbase.com/api-reference/coinbase-deribit-app-api/adv-starbase-openapi.json).
+so arbitrary index history and index candles are unavailable.
+
+`GetHistoricalMarkPriceKlines` has no Coinbase reader. The gateway's
+[`public/get_mark_price_history`](https://docs.cdp.coinbase.com/api-reference/market-data/public-get_mark_price_history)
+returns 5-minute mark-price points only for the subset of options that
+participates in volatility-index calculations; every other instrument,
+including the admitted linear perpetuals, returns an empty list. EXI therefore
+reads no mark-price candle history for the admitted instruments, and the call
+answers the terminal unsupported-scope problem. The Advanced Trade spot lane has
+no mark price, and the Exchange and International Exchange APIs are not
+admitted lanes.
+
+`GetHistoricalFundingRates` reads the gateway's
+[`public/get_funding_rate_history`](https://docs.cdp.coinbase.com/api-reference/market-data/public-get_funding_rate_history)
+for one perpetual. Each row's `interest_1h` becomes one settled funding row
+with a one-hour interval; `interest_8h` is a projected accumulation with no
+field in the settled-rate contract and is not carried. The gateway omits a row
+stamped exactly at `start_timestamp` and keeps one at `end_timestamp`, so the
+reader asks from one millisecond before its half-open window. The endpoint
+documents no row cap or oldest-history guarantee. EXI asks for the caller's
+page size, which the contract bounds at 1,000 rows, and returns the unread part
+of the window as the continuation. An answer establishes only the rows the
+gateway returned; it does not state that no older settlement exists.
 Bankruptcy settlements still have no admitted individual-liquidation mapping.
 The [test suite](../operations/test-suite.md)
 judges the public readers against retained replies; private operations are

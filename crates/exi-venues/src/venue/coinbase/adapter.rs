@@ -119,6 +119,10 @@ impl PublicVenue for Adapter {
     ) -> Result<(Vec<v1::HistoricalKline>, bool), HistoricalVenueError> {
         super::historical::decode_klines(body, request)
     }
+    // No `mark_price_history` override: the gateway's mark-price history
+    // serves only a subset of options, and every admitted perpetual answers an
+    // empty list.
+    // https://docs.cdp.coinbase.com/api-reference/market-data/public-get_mark_price_history
     fn funding_history(
         &self,
         market: v1::MarketType,
