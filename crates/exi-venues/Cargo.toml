@@ -21,7 +21,7 @@ exi-contract = { path = "../exi-contract" }
 exi-syntax = { path = "../exi-syntax" }
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "stream"] }
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = { version = "=1.0.149", features = ["arbitrary_precision", "raw_value"] }
+serde_json = { version = "=1.0.157", features = ["arbitrary_precision", "raw_value"] }
 sha2 = "=0.10.9"
 thiserror = "=2.0.18"
 time = { version = "=0.3.41", features = ["formatting", "parsing"] }
