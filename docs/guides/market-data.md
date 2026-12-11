@@ -340,7 +340,9 @@ status. A refusal that names no topic changes only that session's statuses and
 network gaps; it removes no subscriptions. A subscription with no
 acknowledgement times out 10 seconds after the session sent it, and a ping
 with no answer times out at its answer deadline. The session reports each
-timeout when its deadline falls due. An acknowledgement timeout also
+timeout when its deadline falls due. A connection attempt that does not open
+within 10 seconds ends as a failed connection and is retried on the reconnect
+backoff. An acknowledgement timeout also
 retains its problem status, `NETWORK_INTERRUPTION` gap and existing retry
 policy; it does not retain a refusal across reconnects. Attribution remains
 available for a late reply on the same connection. Data restores continuity
