@@ -722,6 +722,7 @@ fn conditional_place(r: &v1::PlaceConditionalOrderRequest) -> Result<Plan, Dispa
         ));
     }
     let mut body: Option<Value> = None;
+    let mut settings: Option<Value> = None;
     let mut keys = BTreeSet::new();
     for leg in legs {
         let order = required(leg.order.as_ref())?;
@@ -735,9 +736,23 @@ fn conditional_place(r: &v1::PlaceConditionalOrderRequest) -> Result<Plan, Dispa
         for key in ["clOrdId", "px", "ordType"] {
             common.as_object_mut().expect("order object").remove(key);
         }
-        if let Some(current) = &body {
-            for (k, v) in common.as_object().expect("order object") {
-                if current.get(k) != Some(v) {
+        // Only a Spot market leg states `tgtCcy`, and the algo body carries one
+        // unit for both legs. It belongs to that leg, not to the settings the
+        // legs share.
+        let tgt_ccy = common
+            .as_object_mut()
+            .expect("order object")
+            .remove("tgtCcy");
+        if let Some(current) = &settings {
+            let current = current.as_object().expect("order object");
+            let common = common.as_object().expect("order object");
+            let keys: BTreeSet<&str> = current
+                .keys()
+                .map(String::as_str)
+                .chain(common.keys().map(String::as_str))
+                .collect();
+            for key in keys {
+                if current.get(key) != common.get(key) {
                     return Err(unsupported(
                         v1::ExecutionOperation::PlaceConditionalOrder,
                         "OKX OCO legs must share side, size, margin and position settings",
@@ -745,9 +760,13 @@ fn conditional_place(r: &v1::PlaceConditionalOrderRequest) -> Result<Plan, Dispa
                 }
             }
         } else {
+            settings = Some(common.clone());
             body = Some(common);
         }
         let body = body.as_mut().expect("first leg creates body");
+        if let Some(tgt_ccy) = tgt_ccy {
+            body["tgtCcy"] = tgt_ccy;
+        }
         let ord_px = if order.order_type == v1::OrderType::Market as i32 {
             "-1".to_owned()
         } else if order.order_type == v1::OrderType::Limit as i32

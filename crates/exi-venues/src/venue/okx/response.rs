@@ -1087,16 +1087,6 @@ pub(super) fn resolve_instrument(
     row: &Map<String, Value>,
     expected: Option<&v1::InstrumentIdentity>,
 ) -> Result<v1::InstrumentIdentity, OkxResponseError> {
-    if let Some(expected) = expected {
-        let mapping = native_instrument(expected)?;
-        if text(row, "instId")? != mapping.native_instrument_id {
-            return Err(OkxResponseError::Unsupported {
-                field: "instId",
-                value: text(row, "instId")?.to_owned(),
-            });
-        }
-        return Ok(expected.clone());
-    }
     let market = match text(row, "instType")? {
         "SPOT" => v1::MarketType::Spot,
         "SWAP" => v1::MarketType::Futures,
@@ -1107,6 +1097,22 @@ pub(super) fn resolve_instrument(
             })
         }
     };
+    if let Some(expected) = expected {
+        let mapping = native_instrument(expected)?;
+        if text(row, "instId")? != mapping.native_instrument_id {
+            return Err(OkxResponseError::Unsupported {
+                field: "instId",
+                value: text(row, "instId")?.to_owned(),
+            });
+        }
+        if market as i32 != expected.market_type {
+            return Err(OkxResponseError::Unsupported {
+                field: "instType",
+                value: text(row, "instType")?.to_owned(),
+            });
+        }
+        return Ok(expected.clone());
+    }
     let native = text(row, "instId")?;
     let mapping = super::catalog::native_lookup(market, native)?.resolve(
         || super::OkxCatalogError::from(crate::venue::CatalogNotRead).into(),

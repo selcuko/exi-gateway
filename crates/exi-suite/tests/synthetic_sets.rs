@@ -368,6 +368,42 @@ fn okx_open_orders_report_orders_outside_the_registered_spaces() {
     );
 }
 
+/// Rule: an OKX read that names an instrument compares a row's `instType` with the instrument's
+/// market, so a row of another product is refused with its `instType` instead of being reported
+/// as the requested instrument.
+/// Owner: the OKX response instrument resolver.
+/// Interface: `OkxExecutionResponseDecoder::decode_open_orders` for a read that names a Spot
+/// instrument.
+/// Inputs: `corpora/okx/deterministic/rest_open_orders_inst_type_mismatch.json`: a Spot ETH-USDT
+/// order and a MARGIN ETH-USDT order.
+/// Must observe: the Spot order, and the MARGIN row refused with its `instType`.
+/// Proof limit: decoding of a hand-authored fixture; no OKX account is read.
+#[test]
+fn okx_named_instrument_orders_refuse_a_row_of_another_product() {
+    let instrument = okx_spot_instrument();
+    let request = v1::GetOpenOrdersRequest {
+        context: Some(whole_account_read()),
+        account_scope: Some(okx_unified_scope()),
+        instrument: Some(instrument),
+    };
+    let batch = venue_registry::okx::OkxExecutionResponseDecoder::decode_open_orders(
+        &request,
+        &deterministic_fixture("okx", "rest_open_orders_inst_type_mismatch.json"),
+        1_700_000_000_100,
+    )
+    .expect("the open-order answer decodes");
+    assert_eq!(
+        order_client_ids(&batch.orders),
+        [Some("web75")],
+        "the Spot order is reported"
+    );
+    assert_eq!(
+        refusal_details(&batch.refused_rows),
+        ["OKX response field instType is unsupported: MARGIN"],
+        "the margin row is refused with its product"
+    );
+}
+
 /// Rule: OKX's `orders` channel reports every order and fill. A fill of an order whose `clOrdId`
 /// lies in no registered space keeps that ID; a fill of an order placed without one is foreign.
 /// Owner: the OKX private-stream decoder.
@@ -1174,6 +1210,61 @@ fn okx_private_orders_report_the_fill_of_a_refused_order() {
     );
 }
 
+/// Rule: OKX's `orders` channel reports a fill's fee as the venue states it. A zero commission,
+/// including a maker rebate, keeps its `fillFeeCcy`; the fill is not refused.
+/// Owner: the OKX private-stream decoder.
+/// Interface: `OkxPrivateFrameDecoder::decode`.
+/// Inputs: `corpora/okx/deterministic/private_orders_zero_fee.json`: a fill whose `fillFee` is
+/// zero and a fill whose positive `fillFee` is a maker rebate.
+/// Must observe: both fills with commission zero, their stated fee asset, and the rebate beside
+/// its asset; no rejected row.
+/// Proof limit: decoding of a hand-authored fixture; no OKX private session is opened.
+#[test]
+fn okx_private_orders_report_a_zero_commission_fill_with_its_fee_asset() {
+    okx_spot_instrument();
+    let outcome = venue_registry::okx::OkxPrivateFrameDecoder::new("fixture-okx-uid".to_owned())
+        .decode(
+            &okx_unified_scope(),
+            &deterministic_fixture("okx", "private_orders_zero_fee.json"),
+        )
+        .expect("the orders frame decodes");
+    let exi_venues::PrivateFrameOutcome::Data(frame) = outcome else {
+        panic!("the orders frame is data")
+    };
+    assert_eq!(frame.rejected, Vec::<String>::new(), "no row is rejected");
+    let fills: Vec<&v1::FillRecord> = frame
+        .events
+        .iter()
+        .filter_map(|event| match event.payload.payload.as_ref()? {
+            v1::private_event_payload::Payload::Fill(fill) => Some(fill.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let facts: Vec<(&str, String, &str, Option<String>)> = fills
+        .iter()
+        .map(|fill| {
+            (
+                fill.trade_id.as_str(),
+                decimal_text(
+                    fill.commission
+                        .as_ref()
+                        .expect("a fill states its commission"),
+                ),
+                fill.commission_asset.as_str(),
+                fill.rebate.as_ref().map(decimal_text),
+            )
+        })
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("9083", "0".to_owned(), "USDT", None),
+            ("9084", "0".to_owned(), "ETH", Some("0.0001".to_owned())),
+        ],
+        "each fill states its own commission and fee asset"
+    );
+}
+
 /// Rule: a Spot conditional order's market leg is sent with `tgtCcy` `base_ccy`, as a plain Spot
 /// market order is, so OKX sizes it in the base asset. OKX's place-algo-order request documents
 /// `tgtCcy` for a Spot market buy conditional order, with quote as a buy's default.
@@ -1280,6 +1371,161 @@ async fn okx_spot_conditional_market_leg_is_sent_sized_in_base() {
         ),
         "the algo order {body}"
     );
+}
+
+/// Run one OKX conditional placement through loopback and return the request body.
+async fn okx_conditional_body(
+    call: exi_venues::venue::language::ExecutionCall,
+) -> serde_json::Value {
+    let (_, requests) = venue_loopback(
+        v1::ExiVenue::Okx,
+        "okx",
+        VenueCredentials {
+            api_key: SecretValue::new("offline-okx-key".to_owned()),
+            api_secret: SecretValue::new("offline-okx-secret".to_owned()),
+            api_passphrase: Some(SecretValue::new("offline-okx-passphrase".to_owned())),
+        },
+        call,
+        Some(exi_venues::venue::language::MutationDispatch::RiskIncreasing),
+        &["rest_algo_order_placed.json"],
+    )
+    .await;
+    let request = &requests[0];
+    let body_start = request
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("the request has a body")
+        + 4;
+    serde_json::from_slice(&request[body_start..]).expect("the request body is JSON")
+}
+
+/// Rule: an OKX OCO body carries the side, size, margin and position settings both legs share,
+/// and a Spot market leg's `tgtCcy` is the body's unit whichever leg comes first.
+/// Owner: OKX conditional placement.
+/// Interface: the OKX `VenueExecution` over a loopback `trade/order-algo` answer.
+/// Inputs: `corpora/okx/deterministic/rest_algo_order_placed.json`: an algo-order
+/// acknowledgement in OKX's documented shape, requested for a Spot OCO whose legs are a GTC
+/// limit and a market order, once for each leg order.
+/// Must observe: two OCO bodies that both state `tgtCcy` `base_ccy`, `sz` 0.1, the limit leg's
+/// `slOrdPx` 3100 and the market leg's `tpOrdPx` -1.
+/// Proof limit: the requests EXI sends; OKX's acceptance is not established.
+#[tokio::test]
+async fn okx_oco_keeps_a_market_legs_target_currency_in_either_leg_order() {
+    use exi_venues::venue::language::ExecutionCall;
+
+    let instrument = okx_spot_instrument();
+    let account = v1::AccountIdentity {
+        venue: v1::ExiVenue::Okx as i32,
+        account_uid: "documented-example-account".to_owned(),
+    };
+    let scope = v1::ExecutionAccountScope {
+        account: Some(account.clone()),
+        wallet: v1::WalletKind::Unified as i32,
+    };
+    let mutation = v1::MutationIdentity {
+        command_id: "okx-oco-example".to_owned(),
+        namespace: Some("alpha".to_owned()),
+        context: Some(Box::new(v1::ExecutionContext {
+            account: Some(account),
+            namespace: "alpha".to_owned(),
+        })),
+    };
+    let leg = |client_item_id: &str,
+               client_order_id: &str,
+               order_type: v1::OrderType,
+               price: Option<&str>,
+               comparator: v1::TriggerComparator,
+               trigger_price: &str|
+     -> v1::ConditionalOrderLeg {
+        v1::ConditionalOrderLeg {
+            client_item_id: client_item_id.to_owned(),
+            order: Some(v1::PlaceOrderRequest {
+                mutation: Some(mutation.clone()),
+                account_scope: Some(scope.clone()),
+                instrument: Some(instrument.clone()),
+                side: v1::OrderSide::Sell as i32,
+                order_type: order_type as i32,
+                size: Some(v1::OrderSize {
+                    size: Some(v1::order_size::Size::BaseQuantity(exact_decimal("0.1"))),
+                }),
+                price: price.map(exact_decimal),
+                execution_constraint: (order_type == v1::OrderType::Limit)
+                    .then_some(v1::OrderExecutionConstraint::Gtc as i32),
+                reduce_only: false,
+                position_side: v1::PositionSide::OneWay as i32,
+                margin_side_effect: v1::MarginSideEffect::None as i32,
+                client_order_id: client_order_id.to_owned(),
+                risk_reducing_exit: None,
+                margin_mode: v1::MarginMode::Unspecified as i32,
+                read_back: false,
+            }),
+            trigger: Some(v1::conditional_order_leg::Trigger::PriceTrigger(
+                v1::PriceTrigger {
+                    reference: v1::TriggerReference::Last as i32,
+                    comparator: comparator as i32,
+                    price: Some(exact_decimal(trigger_price)),
+                },
+            )),
+        }
+    };
+    let limit = leg(
+        "stop-loss",
+        "oka1ETHUSDTt0123456789abcde1",
+        v1::OrderType::Limit,
+        Some("3100"),
+        v1::TriggerComparator::AtOrBelow,
+        "3050",
+    );
+    let market = leg(
+        "take-profit",
+        "oka1ETHUSDTt0123456789abcde2",
+        v1::OrderType::Market,
+        None,
+        v1::TriggerComparator::AtOrAbove,
+        "3150",
+    );
+    let call = |legs: Vec<v1::ConditionalOrderLeg>| {
+        ExecutionCall::PlaceConditionalOrder(v1::PlaceConditionalOrderRequest {
+            mutation: Some(mutation.clone()),
+            account_scope: Some(scope.clone()),
+            instrument: Some(instrument.clone()),
+            specification: Some(v1::ConditionalOrderSpecification {
+                form: Some(v1::conditional_order_specification::Form::Linked(
+                    v1::LinkedOrderGroup {
+                        kind: v1::LinkedOrderKind::Oco as i32,
+                        legs,
+                    },
+                )),
+                triggered_legs: Vec::new(),
+            }),
+            client_conditional_id: "oka1ETHUSDTt0123456789abcdee".to_owned(),
+        })
+    };
+    let bodies = [
+        okx_conditional_body(call(vec![market.clone(), limit.clone()])).await,
+        okx_conditional_body(call(vec![limit, market])).await,
+    ];
+    for body in &bodies {
+        assert_eq!(
+            (
+                body["ordType"].as_str(),
+                body["side"].as_str(),
+                body["tgtCcy"].as_str(),
+                body["sz"].as_str(),
+                body["tpOrdPx"].as_str(),
+                body["slOrdPx"].as_str(),
+            ),
+            (
+                Some("oco"),
+                Some("sell"),
+                Some("base_ccy"),
+                Some("0.1"),
+                Some("-1"),
+                Some("3100"),
+            ),
+            "the OCO body {body}"
+        );
+    }
 }
 
 /// Rule: Kraken sizes an order whose `oflags` carry `viqc` in the quote asset; any other order is
