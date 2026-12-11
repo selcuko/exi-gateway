@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::routing::{get, post};
 use exi_contract::v1;
 use exi_gateway::{
@@ -53,14 +53,17 @@ pub struct Venue {
 }
 
 /// The generated keys; the Spot open-order, USD-M open-order and USD-M position
-/// rows a case sets between correction rounds; the USD-M trade history, each row
-/// with its time in milliseconds; the USD-M orders the venue states, by order
-/// ID; and the USD-M user-stream frames it sends.
+/// rows a case sets between correction rounds; the Spot cancel answers in
+/// request order; the Spot order rows an order read states; the USD-M trade
+/// history, each row with its time in milliseconds; the USD-M orders the venue
+/// states, by order ID; and the USD-M user-stream frames it sends.
 struct Loopback {
     materials: Vec<v1::CredentialMaterial>,
     open_orders: Mutex<String>,
     futures_open_orders: Mutex<String>,
     positions: Mutex<String>,
+    cancel_answers: Mutex<VecDeque<(StatusCode, String)>>,
+    spot_orders: Mutex<BTreeMap<i64, String>>,
     futures_trades: Mutex<Vec<(i64, String)>>,
     futures_orders: Mutex<BTreeMap<i64, String>>,
     user_stream: broadcast::Sender<String>,
@@ -85,6 +88,8 @@ impl Venue {
             open_orders: Mutex::new("[]".into()),
             futures_open_orders: Mutex::new("[]".into()),
             positions: Mutex::new("[]".into()),
+            cancel_answers: Mutex::new(VecDeque::new()),
+            spot_orders: Mutex::new(BTreeMap::new()),
             futures_trades: Mutex::new(Vec::new()),
             futures_orders: Mutex::new(BTreeMap::new()),
             user_stream: user_stream_frames.clone(),
@@ -92,7 +97,7 @@ impl Venue {
         let app = axum::Router::new()
             .route("/sapi/v1/account/apiRestrictions", get(answer))
             .route("/api/v3/account", get(answer))
-            .route("/api/v3/order", get(answer))
+            .route("/api/v3/order", get(answer).delete(answer))
             .route("/api/v3/openOrders", get(answer))
             .route("/api/v3/myTrades", get(answer))
             .route("/fapi/v2/account", get(answer))
@@ -142,6 +147,24 @@ impl Venue {
     pub fn answer_rows(&self, open_orders: &str, positions: &str) {
         *self.loopback.open_orders.lock().unwrap() = open_orders.to_owned();
         *self.loopback.positions.lock().unwrap() = positions.to_owned();
+    }
+
+    /// The next Spot cancel answer, in request order; an unqueued cancel is
+    /// Binance's unknown-order refusal.
+    pub fn answer_spot_cancel(&self, status: u16, body: &str) {
+        self.loopback.cancel_answers.lock().unwrap().push_back((
+            StatusCode::from_u16(status).expect("the test status is valid"),
+            body.to_owned(),
+        ));
+    }
+
+    /// The row a Spot order read of `order_id` answers.
+    pub fn add_spot_order(&self, order_id: i64, row: String) {
+        self.loopback
+            .spot_orders
+            .lock()
+            .unwrap()
+            .insert(order_id, row);
     }
 
     /// The rows the next USD-M open-orders read answers.
@@ -280,6 +303,7 @@ pub struct Instance {
 
 async fn answer(
     State(loopback): State<Arc<Loopback>>,
+    method: Method,
     uri: Uri,
     headers: HeaderMap,
 ) -> (StatusCode, String) {
@@ -320,12 +344,25 @@ async fn answer(
             r#"{"code":-1022,"msg":"test signature refused"}"#.into(),
         );
     }
+    if method == Method::DELETE && uri.path() == "/api/v3/order" {
+        return loopback
+            .cancel_answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or((
+                StatusCode::BAD_REQUEST,
+                r#"{"code":-2011,"msg":"Unknown order sent."}"#.into(),
+            ));
+    }
     let body = match uri.path() {
         "/sapi/v1/account/apiRestrictions" => {
             r#"{"enableReading":true,"enableSpotAndMarginTrading":true,"enableWithdrawals":false,"ipRestrict":true}"#.into()
         }
         "/api/v3/account" => r#"{"uid":42}"#.into(),
-        "/api/v3/order" => ORDER_ROW.into(),
+        "/api/v3/order" => integer_parameter(query, "orderId")
+            .and_then(|order_id| loopback.spot_orders.lock().unwrap().get(&order_id).cloned())
+            .unwrap_or_else(|| ORDER_ROW.into()),
         "/api/v3/openOrders" => loopback.open_orders.lock().unwrap().clone(),
         "/fapi/v2/positionRisk" => loopback.positions.lock().unwrap().clone(),
         "/fapi/v1/openOrders" => loopback.futures_open_orders.lock().unwrap().clone(),

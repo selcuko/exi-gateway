@@ -3029,6 +3029,118 @@ fn a_command_outside_the_callers_registered_prefixes_is_refused() {
     });
 }
 
+// Two resting Spot orders of one OCO list. The first cancel answers with the
+// list object, which cancels both; the second then answers that the venue holds
+// no such order until the order is read.
+const SWEEP_ORDER_1: &str = r#"{"symbol":"BTCUSDT","orderId":71,"clientOrderId":"bn_a1_sweep_71","price":"100","origQty":"0.001","executedQty":"0","cummulativeQuoteQty":"0","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"BUY","time":1767225600000,"updateTime":1767225600000,"isWorking":true}"#;
+const SWEEP_ORDER_2: &str = r#"{"symbol":"BTCUSDT","orderId":72,"clientOrderId":"bn_a1_sweep_72","price":"100","origQty":"0.001","executedQty":"0","cummulativeQuoteQty":"0","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"BUY","time":1767225600000,"updateTime":1767225600000,"isWorking":true}"#;
+const SWEEP_ORDER_2_CANCELED: &str = r#"{"symbol":"BTCUSDT","orderId":72,"clientOrderId":"bn_a1_sweep_72","price":"100","origQty":"0.001","executedQty":"0","cummulativeQuoteQty":"0","status":"CANCELED","timeInForce":"GTC","type":"LIMIT","side":"BUY","time":1767225600000,"updateTime":1767225601000,"isWorking":false}"#;
+
+/// The documented answer to cancelling one order of the list, stating the
+/// order list object and every leg's report.
+const SWEEP_CANCEL_LIST_ANSWER: &str = r#"{"orderListId":99,"contingencyType":"OCO","listStatusType":"ALL_DONE","listOrderStatus":"ALL_DONE","listClientOrderId":"bn_a1_sweep_list","transactionTime":1767225601000,"symbol":"BTCUSDT","orders":[{"symbol":"BTCUSDT","orderId":71,"clientOrderId":"bn_a1_sweep_71"},{"symbol":"BTCUSDT","orderId":72,"clientOrderId":"bn_a1_sweep_72"}],"orderReports":[{"symbol":"BTCUSDT","origClientOrderId":"bn_a1_sweep_71","orderId":71,"orderListId":99,"clientOrderId":"bn_a1_sweep_cancel","transactTime":1767225601000,"price":"100","origQty":"0.001","executedQty":"0","cummulativeQuoteQty":"0","status":"CANCELED","timeInForce":"GTC","type":"LIMIT","side":"BUY"},{"symbol":"BTCUSDT","origClientOrderId":"bn_a1_sweep_72","orderId":72,"orderListId":99,"clientOrderId":"bn_a1_sweep_cancel","transactTime":1767225601000,"price":"100","origQty":"0.001","executedQty":"0","cummulativeQuoteQty":"0","status":"CANCELED","timeInForce":"GTC","type":"LIMIT","side":"BUY"}]}"#;
+
+// Rule: Commands and Tracking; a namespace cancel-all answers an order the
+// venue cancelled as part of an open list even though that order's own cancel
+// answers that the venue holds no such order, after one identity read states
+// the cancelled order. Module/interface: ExecutionService CancelAllOrders ->
+// Binance's per-order cancel answers and its order read. Control: the first
+// order's cancel answer is the list object, and the sibling's is -2011.
+#[test]
+fn a_namespace_cancel_all_answers_a_list_sibling_after_reading_it() {
+    postgres_support::run(|_postgres| async move {
+        let venue = Venue::start().await;
+        let instance = venue.instance();
+        apply(&instance, &venue.request(0)).await;
+        register_case_prefixes(&instance).await;
+        let (stop, worker) = start_private_worker(&instance, v1::ExiVenue::Binance);
+        venue.answer_rows(&format!("[{SWEEP_ORDER_1},{SWEEP_ORDER_2}]"), "[]");
+        let resting = corrected_open_orders(&instance, scope(), Some("alpha"), 0).await;
+        assert_eq!(
+            order_ids(&resting),
+            ["71", "72"],
+            "the picture holds both legs of the open list"
+        );
+        venue.answer_spot_cancel(200, SWEEP_CANCEL_LIST_ANSWER);
+        venue.answer_spot_cancel(400, r#"{"code":-2011,"msg":"Unknown order sent."}"#);
+        venue.add_spot_order(72, SWEEP_ORDER_2_CANCELED.into());
+
+        let answered = instance
+            .handlers
+            .cancel_all_orders(tonic::Request::new(v1::CancelAllOrdersRequest {
+                mutation: Some(v1::MutationIdentity {
+                    namespace: Some("alpha".into()),
+                    command_id: "namespace-cancel-all-once".into(),
+                    context: Some(Box::new(v1::ExecutionContext {
+                        account: scope().account,
+                        namespace: "alpha".into(),
+                    })),
+                }),
+                account_scope: Some(scope()),
+                instrument: Some(instrument()),
+                whole_account: Some(false),
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        let Some(v1::cancel_all_orders_result::Outcome::Canceled(success)) = answered.outcome
+        else {
+            panic!("the namespace cancel-all must answer its orders: {answered:?}");
+        };
+        let orders: Vec<(String, Option<i32>)> = success
+            .results
+            .iter()
+            .map(|result| {
+                result.validate_contract().expect("every result validates");
+                let Some(v1::cancel_order_result::Outcome::Canceled(canceled)) = &result.outcome
+                else {
+                    panic!("every selected order is answered as cancelled: {result:?}")
+                };
+                let order = canceled.order.as_ref().expect("a cancelled order");
+                (
+                    order
+                        .order
+                        .as_ref()
+                        .and_then(|order| order.exchange_order_id.clone())
+                        .expect("the cancelled order's exchange ID"),
+                    order.terminal_reason,
+                )
+            })
+            .collect();
+        assert_eq!(
+            orders,
+            [
+                (
+                    "71".to_owned(),
+                    Some(v1::TerminalOrderReason::Canceled as i32)
+                ),
+                (
+                    "72".to_owned(),
+                    Some(v1::TerminalOrderReason::Canceled as i32)
+                ),
+            ],
+            "the sweep answers both list legs cancelled"
+        );
+        assert!(
+            success.results[0].identity_reads.is_empty(),
+            "the first leg's list answer needs no read"
+        );
+        assert_eq!(
+            success.results[1].identity_reads.len(),
+            1,
+            "the sibling's answer is the venue's read: {success:?}"
+        );
+        assert!(success.results[1].record_problem.is_none());
+
+        stop.send(true).unwrap();
+        assert_eq!(
+            worker.await.unwrap(),
+            Ok(()),
+            "the private account worker stops"
+        );
+    });
+}
+
 // Rule: Tracking; EXI labels each fact from its client order ID against the
 // registrations it holds when it records the fact. A fact recorded before the
 // ID's prefix is registered is foreign; a later fact about the same order

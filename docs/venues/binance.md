@@ -185,10 +185,18 @@ cancel with the list's `orderReports` row for the order the request named, read
 as a single cancel's row is; an answer that reports no such order is refused.
 The cancel answer holds one order, so the list's other orders are not in it;
 their state arrives as any order's does, on the private stream or from an order
-read. The whole-account cancel-all answer
+read. A namespace cancel-all selects the namespace's open orders and sends one
+cancel for each. Cancelling one order of an open list cancels the whole list,
+so a sibling leg's cancel answers that the venue holds no such order (`-2011`).
+An answer that the venue holds no such order is settled with one read of that
+order: a cancelled terminal record is the cancel's answer, while any other
+answer leaves the venue's refusal with the read beside it. The whole-account
+cancel-all answer
 (`DELETE /api/v3/openOrders`) states each open list as the list object, and
-each order among its `orderReports` is answered as a cancelled order, as a row
-is ([cancel all open orders](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/trading-endpoints#delete-open-orders)).
+each order among its `orderReports` is answered by the state it states: a
+terminal report through its record, whose terminal reason is the venue's, and
+a report the venue has not made terminal as a cancellation submission
+([cancel all open orders](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/trading-endpoints#delete-open-orders)).
 
 A USD-M algo record names its triggered order from `actualOrderId`, and an
 `ALGO_UPDATE` event from `ai`. Binance documents that ID as a string, empty

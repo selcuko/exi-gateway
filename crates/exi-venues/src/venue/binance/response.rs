@@ -485,8 +485,9 @@ impl BinanceExecutionResponseDecoder {
     }
 
     /// Spot answers with each order it cancelled, an open order list as the
-    /// list. Futures answers with a bare acknowledgement that names no order
-    /// and no count.
+    /// list. A report the venue has not made terminal is a cancellation
+    /// submission, not a cancelled order. Futures answers with a bare
+    /// acknowledgement that names no order and no count.
     pub fn decode_cancel_all(
         request: &v1::CancelAllOrdersRequest,
         body: &[u8],
@@ -502,7 +503,9 @@ impl BinanceExecutionResponseDecoder {
             .as_ref()
             .ok_or(BinanceResponseDecodeError::Missing("instrument"))?;
         let value: serde_json::Value = authenticated_from_slice(body)?;
-        let canceled = |wire: OrderWire| -> Result<_, BinanceResponseDecodeError> {
+        let result = |wire: OrderWire| -> Result<_, BinanceResponseDecodeError> {
+            let order_id = wire.order_id.as_string();
+            let venue_status = wire.status.clone();
             let client_order_id = wire
                 .orig_client_order_id
                 .clone()
@@ -515,13 +518,31 @@ impl BinanceExecutionResponseDecoder {
                 observed_at_ms,
                 None,
             )?;
-            Ok(v1::CancelOrderResult {
-                outcome: Some(v1::cancel_order_result::Outcome::Canceled(Box::new(
-                    v1::CancelOrderSuccess { order: Some(order) },
-                ))),
+            let outcome = if order.state == v1::OrderState::Terminal as i32 {
+                v1::cancel_order_result::Outcome::Canceled(Box::new(v1::CancelOrderSuccess {
+                    order: Some(order),
+                }))
+            } else {
+                v1::cancel_order_result::Outcome::Submitted(Box::new(
+                    v1::CancelSubmissionAcknowledgement {
+                        order: Some(v1::OrderSelector {
+                            account_scope: Some(scope.clone()),
+                            instrument: Some(instrument.clone()),
+                            order_id: Some(v1::order_selector::OrderId::ExchangeOrderId(order_id)),
+                        }),
+                        venue_status,
+                        observed_at: Some(producer_timestamp(observed_at_ms)?),
+                        source_time: None,
+                    },
+                ))
+            };
+            let result = v1::CancelOrderResult {
+                outcome: Some(outcome),
                 record_problem: None,
                 identity_reads: Vec::new(),
-            })
+            };
+            result.validate_contract()?;
+            Ok(result)
         };
         match value {
             serde_json::Value::Array(rows) => {
@@ -530,10 +551,10 @@ impl BinanceExecutionResponseDecoder {
                     match order_list_reports(&mut row) {
                         Some(reports) => {
                             for wire in serde_json::from_value::<Vec<OrderWire>>(reports)? {
-                                results.push(canceled(wire)?);
+                                results.push(result(wire)?);
                             }
                         }
-                        None => results.push(canceled(serde_json::from_value(row)?)?),
+                        None => results.push(result(serde_json::from_value(row)?)?),
                     }
                 }
                 Ok(results)

@@ -405,7 +405,7 @@ another source's state, epoch or events.
 Re-reading the venue after a gap refreshes facts about orders the venue holds.
 The gap correction never asks the venue about requests the venue has not
 accepted, and never closes one; the only identity reads EXI starts on its own
-are the three named in § [The logic EXI owns](#the-logic-exi-owns).
+are the four named in § [The logic EXI owns](#the-logic-exi-owns).
 
 The mechanics that keep the picture sound are bookkeeping, not judgment.
 Events apply in venue order. An event older than the state it would change is
@@ -995,11 +995,14 @@ This is the complete list of decisions EXI makes for itself:
 - **Scope charging.** Charging each failure to the smallest scope that owns
   it, and stopping retries for an account whose credentials the venue refused
   (§ [Scope](#scope)).
-- **Three identity reads it starts itself:** on a command whose response did
-  not arrive, on an open order a snapshot omits, and on an order a venue's
+- **Four identity reads it starts itself:** on a command whose response did
+  not arrive, on an open order a snapshot omits, on an order a venue's
   cancel answer names without stating a time, so the cancel is answered with
-  the venue's record of that order (MEXC spot). In
-  each, the venue's answer is applied and nothing is decided after it.
+  the venue's record of that order (MEXC spot), and on a namespace
+  cancel-all's answer that the venue holds no such order, so an order a
+  sibling cancel in the same sweep cancelled as part of a list is answered
+  with the venue's cancelled record. In each, the venue's answer is applied
+  and nothing is decided after it.
 - **Honoring a venue's stated retry-after or ban:** answering with that
   venue fact and sending nothing until the venue's time has passed.
 - **The grid check.** Capturing an instrument's tick and step grid on demand,

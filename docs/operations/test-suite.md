@@ -761,7 +761,10 @@ or event the venue might publish.
   documented shape.
   Binance Spot order-list cancel answers and an `executionReport` with a null
   `C` use Binance's documented shapes, carrying the logged orders' values where
-  the records have them.
+  the records have them. The whole-account cancel-all answer's order-list
+  element and its unreported FILLED and PENDING_NEW report states use the
+  documented shape hand-authored in
+  `corpora/binance/deterministic/cancel-all-order-list.json`.
   Market, conditional and TP/SL order rows, and rows with no client order ID,
   use documented Bybit, Gate, KuCoin and MEXC order answers with
   documented-rule substitutions. OKX and Kraken orders and
