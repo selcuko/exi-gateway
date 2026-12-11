@@ -1,18 +1,19 @@
 venue = "binance"
-provenance = "deterministic documented assurance fixtures; not captured venue or production private data"
-capture_source = "hand-authored from Binance's public Spot user-data-stream and FIX ListStatus documentation for repeatable decoder tests"
+provenance = "deterministic documented and synthetic assurance fixtures; not captured venue or production private data"
+capture_source = "hand-authored from Binance's public Spot user-data-stream, FIX ListStatus and USD-M futures open-interest-statistics documentation for repeatable decoder and planning tests"
 contains_production_facts = false
-markets = ["spot"]
-families = ["private"]
+markets = ["spot", "futures"]
+families = ["private", "oi-history"]
 documentation_urls = [
   "https://developers.binance.com/docs/binance-spot-api-docs/user-data-stream#order-update",
   "https://developers.binance.com/docs/binance-spot-api-docs/CHANGELOG#2019-11-13",
   "https://developers.binance.com/docs/binance-spot-api-docs/fix-api#liststatus-n",
+  "https://developers.binance.com/legacy-docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest-Statistics",
 ]
 
-# The frames below are hand-authored in Binance's documented Spot private-stream
-# shape. Their values are illustrative; no venue frame or account value is
-# retained.
+# The Spot private frames below are hand-authored in Binance's documented
+# private-stream shape. Their values are illustrative; no venue frame or
+# account value is retained.
 
 [files."execution-report-stop-fill-null-c.json"]
 bytes = 505
@@ -23,3 +24,11 @@ capture_source = "the documented executionReport of an OCO stop-loss leg's filli
 bytes = 292
 sha256 = "a85663e1c200bea309af0211b723cc13b540d79502d3ca6593ae59af8cdc6f3f"
 capture_source = "the documented listStatus of an order list at EXEC_STARTED, with the optional list client order ID C stated as null"
+
+# The futures frame below is hand-authored in Binance's documented
+# openInterestHist shape; its timestamp is the end of a closed bucket.
+
+[files."futures-oi-history-5m.json"]
+bytes = 317
+sha256 = "8b75fae28a31fda4124c334d3a4c2d16ef5dc38c22f1de6646b4891736a431b9"
+capture_source = "documented openInterestHist interval rows whose timestamps are the end of each closed bucket"

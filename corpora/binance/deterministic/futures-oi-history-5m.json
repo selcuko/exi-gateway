@@ -1,0 +1,14 @@
+[
+  {
+    "symbol": "ETHUSDT",
+    "sumOpenInterest": "123456.78900000",
+    "sumOpenInterestValue": "456789012.34567890",
+    "timestamp": 1700000100000
+  },
+  {
+    "symbol": "ETHUSDT",
+    "sumOpenInterest": "123501.12500000",
+    "sumOpenInterestValue": "456950417.50000000",
+    "timestamp": 1700000400000
+  }
+]

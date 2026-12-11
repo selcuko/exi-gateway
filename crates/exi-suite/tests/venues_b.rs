@@ -2270,6 +2270,97 @@ fn binance_zero_fee_trade_updates_request_fill_repair_without_rejection() {
     }
 }
 
+/// The bytes of a synthetic fixture under `corpora/binance/deterministic/`.
+fn binance_deterministic_fixture(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpora/binance/deterministic")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{} is readable: {error}", path.display()))
+}
+
+/// Rule: a Binance USD-M open-interest history read asks for its newest closed bucket only,
+/// because Binance states that each row's timestamp is the end of its period.
+/// Owner: Binance public-supplement planner.
+/// Interface: `SupplementVenue::plan` and `SupplementVenue::decode` for
+/// `feed://binance/futures/ETHUSDT/oi_history?interval=5m`.
+/// Inputs: `corpora/binance/deterministic/futures-oi-history-5m.json`, a synthetic answer in
+/// Binance's documented shape with two consecutive closed buckets.
+/// Must observe: the plan asks for one row, and two polls whose newest available bucket advances
+/// publish each bucket once and never repeat the older one.
+/// Proof limit: the answer is synthetic and no retained capture holds two consecutive supplement
+/// polls; Binance's documented period-end timestamp is the basis for the one-row read.
+/// Sources: https://developers.binance.com/legacy-docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest-Statistics
+#[test]
+fn binance_open_interest_history_publishes_each_bucket_once() {
+    use exi_venues::venue::RawVenueFrame;
+
+    let feed = parse_feed_id("feed://binance/futures/ETHUSDT/oi_history?interval=5m")
+        .expect("Binance OI-history feed parses");
+    let adapter = venue_registry::venue(v1::ExiVenue::Binance).expect("Binance is registered");
+    let supplement = adapter
+        .supplement()
+        .expect("Binance serves public REST supplements");
+    let plan = supplement
+        .plan(
+            &endpoints(Url::parse("https://example.invalid").expect("test endpoint parses")),
+            feed.clone(),
+            1,
+            1_700_000_400_000,
+        )
+        .expect("Binance OI-history plan builds");
+    assert_eq!(plan.url.path(), "/futures/data/openInterestHist");
+    let limit: usize = plan
+        .url
+        .query_pairs()
+        .find(|(key, _)| key == "limit")
+        .expect("the plan names a limit")
+        .1
+        .parse()
+        .expect("the plan's limit is a count");
+    assert_eq!(limit, 1, "a read asks only for the newest closed bucket");
+
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&binance_deterministic_fixture("futures-oi-history-5m.json"))
+            .expect("the synthetic Binance OI-history answer parses");
+    let mut published = Vec::new();
+    for available in [1, rows.len()] {
+        let start = available.saturating_sub(limit);
+        let body = serde_json::to_vec(&rows[start..available])
+            .expect("the synthetic Binance OI-history answer serializes");
+        let receive = v1::Timestamp {
+            epoch_value: 1_700_000_100_000 + (available as i64 - 1) * 300_000,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Receive as i32,
+        };
+        let frame = RawVenueFrame::new(
+            v1::ExiVenue::Binance,
+            v1::MarketType::Futures,
+            1,
+            &receive,
+            &body,
+        )
+        .expect("the synthetic Binance response frame is valid");
+        let events = supplement
+            .decode(frame, None, &feed)
+            .expect("the synthetic Binance OI-history answer decodes");
+        for event in events {
+            published.push(
+                event
+                    .contract()
+                    .source_timestamps
+                    .first()
+                    .expect("an OI-history event carries its bucket time")
+                    .epoch_value,
+            );
+        }
+    }
+    assert_eq!(
+        published,
+        [1_700_000_100_000, 1_700_000_400_000],
+        "each open-interest bucket is published once"
+    );
+}
+
 /// Rule: a Binance Spot stop-loss or take-profit order reads as the order it places once its
 /// stop price is hit, live while Binance states it `NEW`: a `_LIMIT` type is a LIMIT order at
 /// the row's price and time in force, and `STOP_LOSS` and `TAKE_PROFIT` are MARKET orders.
