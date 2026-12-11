@@ -30,9 +30,12 @@ const SUPPLEMENT_PIPELINE_ERROR_ID: u32 = 7_626;
 const SUPPLEMENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// The soonest a feed whose venue catalog is still loading is asked again.
 pub const CATALOG_NOT_LOADED_RETRY: Duration = Duration::from_secs(1);
-// A failing feed's interval doubles per consecutive failure up to this many
-// doublings, and never exceeds the ceiling below.
-const MAX_FAILURE_BACKOFF_DOUBLINGS: u32 = 6;
+/// The delay before a failed feed's first retry. Each further consecutive
+/// failure doubles it, so a transient failure is retried inside a short
+/// window rather than one interval later.
+pub const FAILURE_RETRY_FLOOR: Duration = Duration::from_secs(1);
+// The floor needs this many doublings to pass the one-hour ceiling below.
+const MAX_FAILURE_BACKOFF_DOUBLINGS: u32 = 12;
 const MAX_FAILURE_BACKOFF: Duration = Duration::from_secs(3_600);
 /// The soonest a poll EXI's own REST budget deferred is asked again. The
 /// budget can answer "retry after 0s"; this keeps the retry from spinning.
@@ -179,8 +182,9 @@ enum PollOutcome {
 
 impl FeedSchedule {
     /// A success rejoins the UTC cadence after completion, skipping missed
-    /// boundaries. Failures keep the retry selected before the poll; a read
-    /// EXI's own budget deferred is asked again once the budget allows.
+    /// boundaries. A failure retries from the short failure floor, doubling
+    /// per consecutive failure; a read EXI's own budget deferred is asked
+    /// again once the budget allows.
     fn settle(
         &mut self,
         outcome: PollOutcome,
@@ -194,6 +198,8 @@ impl FeedSchedule {
             }
             PollOutcome::Failed => {
                 self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+                self.next_due =
+                    now.checked_add(backed_off(self.interval, self.consecutive_failures));
             }
             PollOutcome::Deferred(retry_after) => {
                 if let Some(retry) = now.checked_add(retry_after.max(BUDGET_DEFERRAL_FLOOR)) {
@@ -858,20 +864,17 @@ fn depth_snapshot_feed(
         .map_err(Into::into)
 }
 
-/// The interval one feed is polled at after consecutive failures: doubling
-/// from the asked interval, capped, so retry traffic does not compete with the
-/// feeds that are working.
+/// The delay before one feed's next read after consecutive failures: one
+/// second for the first, doubling per further failure and capped at an hour,
+/// so retry traffic does not compete with the feeds that are working.
 fn backed_off(interval: Duration, consecutive_failures: u32) -> Duration {
     if consecutive_failures == 0 {
         return interval;
     }
-    let shift = consecutive_failures.min(MAX_FAILURE_BACKOFF_DOUBLINGS);
-    interval
-        .checked_mul(1u32 << shift)
-        .map_or(MAX_FAILURE_BACKOFF, |scaled| {
-            scaled.min(MAX_FAILURE_BACKOFF)
-        })
-        .max(interval)
+    let doublings = (consecutive_failures - 1).min(MAX_FAILURE_BACKOFF_DOUBLINGS);
+    FAILURE_RETRY_FLOOR
+        .saturating_mul(1u32 << doublings)
+        .min(MAX_FAILURE_BACKOFF)
 }
 
 fn rebind_feed_key(
