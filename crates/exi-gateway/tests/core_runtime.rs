@@ -1265,7 +1265,7 @@ async fn supplement_epochs_follow_periodic_interest_and_keep_requests_shared() {
         };
         assert_eq!(gap.connection_epoch, Some(epoch));
     }
-    // A failed poll is asked again one interval after it was sent.
+    // A failed poll is retried after the one-second failure floor.
     tokio::time::advance(Duration::from_secs(1)).await;
     let (_, response) = requests.recv().await.unwrap();
     response.send(body(40)).unwrap();
@@ -1433,7 +1433,9 @@ impl LoopbackClock {
 
 #[tokio::test(start_paused = true)]
 async fn supplement_polls_rejoin_utc_cadence_after_startup_recovery_and_interval_changes() {
-    use exi_gateway::supplement::{BUDGET_DEFERRAL_FLOOR, CATALOG_NOT_LOADED_RETRY};
+    use exi_gateway::supplement::{
+        BUDGET_DEFERRAL_FLOOR, CATALOG_NOT_LOADED_RETRY, FAILURE_RETRY_FLOOR,
+    };
     use std::sync::atomic::Ordering;
     use std::time::Duration;
     use tokio::sync::{mpsc, watch};
@@ -1606,16 +1608,25 @@ async fn supplement_polls_rejoin_utc_cadence_after_startup_recovery_and_interval
     assert_aligned(b, interval);
     assert_eq!(a.as_secs() / 2, b.as_secs() / 2);
 
-    // A failed read retains its retry interval; success returns to UTC ticks.
+    // A failed read is retried from the one-second failure floor, not one
+    // interval later, and each further consecutive failure doubles the delay.
+    // A success returns to UTC ticks.
     responses[0]
         .send((reqwest::StatusCode::SERVICE_UNAVAILABLE, Duration::ZERO))
         .unwrap();
     let failed = clock.until(requests[0].recv()).await.unwrap();
+    let first_retry = clock.until(requests[0].recv()).await.unwrap();
+    let second_retry = clock.until(requests[0].recv()).await.unwrap();
+    assert!(first_retry - failed >= FAILURE_RETRY_FLOOR);
+    assert!(first_retry - failed < interval);
+    assert!(second_retry - first_retry >= 2 * FAILURE_RETRY_FLOOR);
+    assert!(second_retry - first_retry < 2 * FAILURE_RETRY_FLOOR + phase_tolerance);
     responses[0]
         .send((reqwest::StatusCode::OK, Duration::ZERO))
         .unwrap();
     let recovered = clock.until(requests[0].recv()).await.unwrap();
-    assert!(recovered - failed >= interval - phase_tolerance);
+    assert!(recovered - second_retry >= 4 * FAILURE_RETRY_FLOOR);
+    assert!(recovered - second_retry < 4 * FAILURE_RETRY_FLOOR + phase_tolerance);
     assert_aligned(clock.until(requests[0].recv()).await.unwrap(), interval);
 
     // A response spanning several ticks yields one next read, never catch-up.
