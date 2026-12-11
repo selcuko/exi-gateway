@@ -7,7 +7,7 @@ name = "Process entry points and binary roots"
 category = "lifecycle"
 hot = false
 risk = "medium"
-members = ["exi::main", "exi::profiler_url", "exi::runtime_verbosity_toggle"]
+members = ["exi::main", "exi::profiler_url", "exi::validate_profiler_url", "exi::runtime_verbosity_toggle"]
 
 [[unit]]
 id = "G08.acquisition"

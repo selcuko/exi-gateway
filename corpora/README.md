@@ -33,7 +33,9 @@ instruments, the capture window and its limits, and the size and SHA-256 of
 every retained file. The capture tools are the `public_capture`,
 `history_capture`, `rest_capture` and `private_capture` examples of
 `exi-gateway`; they record the revision actually run and write only into a new
-directory.
+directory. Each example refuses to start unless `EXI_REST_IP_SHARE_DIVISOR`
+is set: a capture run beside the running EXIs must not spend the whole per-IP
+REST limit.
 
 Raw market frames are kept in `frames.bin`, little-endian and length-prefixed:
 

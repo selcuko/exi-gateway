@@ -50,12 +50,32 @@ impl CpuProfiler {
 }
 
 impl Telemetry {
-    pub fn shutdown(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if let Some(profiles) = self.profiles {
-            profiles.shutdown()?;
+    /// Flush traces, then send the final CPU profile. A failure in either step
+    /// is logged and does not decide the process's exit result; the batch
+    /// trace flush runs even when the profile upload fails.
+    pub fn shutdown(self) {
+        run_shutdown(
+            || self.traces.shutdown().map_err(|error| error.to_string()),
+            self.profiles
+                .map(|profiles| move || profiles.shutdown().map_err(|error| error.to_string())),
+        );
+    }
+}
+
+/// Run the two shutdown steps in order, logging each failure. The steps are
+/// closures so a test can prove a failed profile upload cannot skip the trace
+/// flush, and that no failure escapes as the process's result.
+fn run_shutdown(
+    traces: impl FnOnce() -> Result<(), String>,
+    profiles: Option<impl FnOnce() -> Result<(), String>>,
+) {
+    if let Err(error) = traces() {
+        tracing::warn!(%error, "trace flush failed at telemetry shutdown");
+    }
+    if let Some(profiles) = profiles {
+        if let Err(error) = profiles() {
+            tracing::warn!(%error, "CPU profile upload failed at telemetry shutdown");
         }
-        self.traces.shutdown()?;
-        Ok(())
     }
 }
 
@@ -172,3 +192,45 @@ pub trait PostgresTraceExt<T, E>:
 
 impl<F, T, E> PostgresTraceExt<T, E> for F where F: std::future::Future<Output = Result<T, E>> + Send
 {}
+
+#[cfg(test)]
+mod tests {
+    use super::run_shutdown;
+    use std::cell::RefCell;
+
+    /// A profile upload that fails is logged rather than returned, so the
+    /// process's own exit result survives; the trace flush runs first.
+    #[test]
+    fn shutdown_flushes_traces_before_a_failing_profile_upload() {
+        let steps = RefCell::new(Vec::new());
+        run_shutdown(
+            || {
+                steps.borrow_mut().push("traces");
+                Ok(())
+            },
+            Some(|| {
+                steps.borrow_mut().push("profiles");
+                Err("receiver is unreachable".to_owned())
+            }),
+        );
+        assert_eq!(*steps.borrow(), ["traces", "profiles"]);
+    }
+
+    /// A failed trace flush is logged rather than returned, and still leaves
+    /// the final profile upload to run.
+    #[test]
+    fn shutdown_sends_the_profile_after_a_failed_trace_flush() {
+        let steps = RefCell::new(Vec::new());
+        run_shutdown(
+            || {
+                steps.borrow_mut().push("traces");
+                Err("collector is unreachable".to_owned())
+            },
+            Some(|| {
+                steps.borrow_mut().push("profiles");
+                Ok(())
+            }),
+        );
+        assert_eq!(*steps.borrow(), ["traces", "profiles"]);
+    }
+}

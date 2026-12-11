@@ -243,6 +243,8 @@ to exit unexpectedly. During normal shutdown it:
 - closes market-data subscribers;
 - signals the gRPC, rate-cache, measurements, and catalog tasks;
 - joins those tasks;
+- flushes traces and stops the CPU profiler; a failed trace flush or profile
+  upload is logged and does not change the process's exit result;
 - flushes the non-blocking logger as `main` exits.
 
 The supervisor gives each worker five seconds to finish and then aborts it.

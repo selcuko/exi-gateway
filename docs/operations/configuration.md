@@ -35,7 +35,11 @@ work.
 Each divisor must be a positive integer, and a non-empty `EXI_PYROSCOPE_URL`
 an http or https URL with a host. Any other value, an empty divisor included,
 stops EXI at boot with an error that names the setting, before it binds a
-listener.
+listener; a rejected profiler URL is reported without its value, which may
+carry credentials. A capture example requires `EXI_REST_IP_SHARE_DIVISOR` to
+be set rather than taking EXI's default of 1, because a capture run beside the
+running EXIs would otherwise spend the whole per-IP limit; `corpora/README.md`
+owns the capture format.
 
 `EXI_TRADING_HEADROOM_DIVISOR` sizes three trading reserves, each its budget
 or queue divided by the setting:

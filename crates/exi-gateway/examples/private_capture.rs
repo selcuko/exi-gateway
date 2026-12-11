@@ -7,7 +7,9 @@
 
 use exi_capture::capture_format::{file_digest, Completion, FileDigest};
 use exi_contract::v1;
-use exi_gateway::{rest_share_from_settings, ExiConfig, RestAuthority, SafetyReservations};
+use exi_gateway::{
+    capture_rest_share_from_settings, ExiConfig, RestAuthority, RestShare, SafetyReservations,
+};
 use exi_venues::clock::epoch_ms_now;
 use exi_venues::venue::capture_privacy::{contains_account_identifier, normalized_key};
 use exi_venues::venue::execution_seam::{RecordedOrderIdentities, VenueExecution, VenueFuture};
@@ -1543,7 +1545,11 @@ fn retain_frame(
     Ok(true)
 }
 
-async fn capture(args: &Arguments, manifest: &mut PrivateManifest) -> Fallible<()> {
+async fn capture(
+    args: &Arguments,
+    share: RestShare,
+    manifest: &mut PrivateManifest,
+) -> Fallible<()> {
     let credential_file = CredentialFile::read(&args.credentials)?;
     let sensitive = Arc::new(Mutex::new(SensitiveValues::default()));
     {
@@ -1598,12 +1604,14 @@ async fn capture(args: &Arguments, manifest: &mut PrivateManifest) -> Fallible<(
     let config = ExiConfig {
         venues: vec![venue_config.clone()],
     };
-    // The capture spends the share EXI's own divisor settings give it.
+    // The capture spends the share EXI's own divisor settings give it, and
+    // refuses to start without the divisor: the absent default is the whole
+    // per-IP limit.
     let authority = RestAuthority::with_share(
         &config.venues,
         args.egress_ip,
         std::slice::from_ref(&account),
-        rest_share_from_settings(std::env::var_os)?,
+        share,
         SafetyReservations::default(),
         exi_gateway::WallClock::System,
     )?;
@@ -2006,6 +2014,7 @@ async fn capture(args: &Arguments, manifest: &mut PrivateManifest) -> Fallible<(
 #[tokio::main]
 async fn main() -> Fallible<()> {
     let args = Arguments::read()?;
+    let share = capture_rest_share_from_settings(std::env::var_os)?;
     let start_ms = epoch_ms_now()?;
     let mut manifest = PrivateManifest {
         private_schema: PRIVATE_SCHEMA.to_owned(),
@@ -2026,5 +2035,5 @@ async fn main() -> Fallible<()> {
         reads: Vec::new(),
         sessions: Vec::new(),
     };
-    capture(&args, &mut manifest).await
+    capture(&args, share, &mut manifest).await
 }

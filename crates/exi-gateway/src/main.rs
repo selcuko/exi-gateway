@@ -18,14 +18,27 @@ fn profiler_url() -> Result<Option<String>, Box<dyn Error + Send + Sync>> {
         Ok(url) if url.is_empty() => return Ok(None),
         Ok(url) => url,
         Err(std::env::VarError::NotPresent) => return Ok(None),
-        Err(error) => return Err(format!("{PYROSCOPE_URL_KEY}: {error}").into()),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(format!("{PYROSCOPE_URL_KEY} is not valid Unicode (value redacted)").into())
+        }
     };
-    let valid = url::Url::parse(&url)
-        .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some());
-    if !valid {
-        return Err(format!("{PYROSCOPE_URL_KEY}={url} is not an http or https URL").into());
-    }
+    validate_profiler_url(&url)?;
     Ok(Some(url))
+}
+
+/// Check a configured profiler receiver URL. The refusal never repeats the
+/// value, which may carry credentials in its userinfo or query, or be mistaken
+/// for one; it names the setting and the required form instead.
+fn validate_profiler_url(url: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+    match url::Url::parse(url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some() => {
+            Ok(())
+        }
+        _ => Err(format!(
+            "{PYROSCOPE_URL_KEY} is not an http or https URL with a host (value redacted)"
+        )
+        .into()),
+    }
 }
 
 /// Non-blocking stdout log writer. Formatted records are handed to a bounded
@@ -201,7 +214,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             tokio::spawn(runtime_verbosity_toggle(reload_handle, base_directives));
             start_exi_serving(plan).await?.run_until_shutdown().await
         });
-    telemetry.shutdown()?;
+    telemetry.shutdown();
     result
 }
 
@@ -231,5 +244,40 @@ async fn runtime_verbosity_toggle<S>(
         if reload_handle.reload(filter).is_ok() {
             tracing::info!(verbose, directives = %directives, "runtime log verbosity toggled");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_profiler_url, PYROSCOPE_URL_KEY};
+
+    /// Every rejected value is redacted: it may carry credentials, and a
+    /// value the parser reads as a scheme can be a secret too. The refusal
+    /// still names the setting and the form it requires.
+    #[test]
+    fn profiler_url_validation_redacts_a_rejected_url() {
+        for value in [
+            "ftp://operator:super-secret@127.0.0.1:9999/profiles?token=super-secret",
+            "not a url with super-secret",
+            "super-secret",
+        ] {
+            let error = validate_profiler_url(value).unwrap_err().to_string();
+            assert!(error.contains(PYROSCOPE_URL_KEY), "{error}");
+            assert!(
+                error.contains("is not an http or https URL with a host"),
+                "{error}"
+            );
+            assert!(error.contains("value redacted"), "{error}");
+            assert!(!error.contains(value), "{value:?} is echoed: {error}");
+        }
+    }
+
+    /// An http or https URL with a host is accepted.
+    #[test]
+    fn profiler_url_validation_accepts_http_and_https_with_a_host() {
+        assert!(validate_profiler_url("http://127.0.0.1:4040").is_ok());
+        assert!(validate_profiler_url("https://pyroscope.example/profile").is_ok());
+        assert!(validate_profiler_url("ftp://127.0.0.1:9999").is_err());
+        assert!(validate_profiler_url("http://").is_err());
     }
 }
