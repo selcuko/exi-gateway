@@ -53,11 +53,16 @@ impl SupplementVenue for super::Adapter {
                 interval_token.expect("admitted Binance metric has an interval token"),
                 "1",
             ),
+            // Binance states that a history row's timestamp is the end of its
+            // period and that an omitted window returns the most recent data,
+            // so the newest row is a closed bucket. Asking for a second row
+            // republishes the bucket the previous read already returned.
+            // https://developers.binance.com/legacy-docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest-Statistics
             (v1::ExiVenue::Binance, v1::EventFamily::OiHistory) => metric_query(
                 "/futures/data/openInterestHist",
                 admission.venue_symbol(),
                 interval_token.expect("admitted Binance metric has an interval token"),
-                "2",
+                "1",
             ),
             _ => return Err(SupplementError::UnsupportedFeed),
         };

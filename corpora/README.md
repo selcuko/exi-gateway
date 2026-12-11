@@ -8,7 +8,7 @@ read them run where they are kept (see the
 
 ## The synthetic fixtures
 
-`okx/deterministic/`, `kraken/deterministic/` and `binance/deterministic/` hold
+`binance/deterministic/`, `okx/deterministic/` and `kraken/deterministic/` hold
 hand-authored payloads written from each venue's public API schema. Their
 manifests label them as synthetic assurance fixtures with
 `contains_production_facts = false`: they contain no captured or private facts

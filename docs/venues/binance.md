@@ -52,6 +52,16 @@ record, live feed or instrument-scoped history.
 | `GetHistoricalRateKlines` | USD-M premium-index rate candles. They are neither index prices nor settled funding. |
 | OI, global/top ratios and taker history | USD-M instrument statistics. Top-account and top-position populations stay distinct. Top USD-M ratios require a served key. |
 
+The USD-M statistic feeds that publish interval rows ask for their newest row
+only (`limit=1`). Binance states in its
+[open-interest statistics](https://developers.binance.com/legacy-docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest-Statistics)
+documentation that each row's `timestamp` is the end of its period and that an
+omitted window returns the most recent data, so the newest row is a closed
+bucket. The answer contains no open bucket, so a later read has no in-progress
+value to revise, and a second row would repeat the bucket the previous read
+already returned. A failed read leaves a gap; `GetHistoricalOpenInterest`
+reads the bucket the feed missed.
+
 A candle or mark-candle request sends as `limit` the caller's page size,
 capped at the candles its window can hold. USD-M weighs a
 [candle](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Kline-Candlestick-Data)
