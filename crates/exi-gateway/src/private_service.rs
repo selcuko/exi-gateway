@@ -2234,6 +2234,17 @@ pub(crate) fn attribute_order(
     Ok(())
 }
 
+/// Whether a refused venue row may still be expressed by a later read. A
+/// refusal a dependency owns, such as a catalog that has not been read, can;
+/// a contract refusal cannot, because re-reading the row gives the same
+/// refusal.
+pub(crate) fn refusal_holds_coverage(refusal: &v1::RowRefusal) -> bool {
+    refusal
+        .problem
+        .as_ref()
+        .is_some_and(|problem| problem.retry_disposition == v1::RetryDisposition::Retryable as i32)
+}
+
 /// Attribute one private payload to its owning namespace, which the event
 /// envelope carries.
 fn attribute_payload(

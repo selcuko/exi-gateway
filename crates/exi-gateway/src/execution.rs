@@ -2498,13 +2498,22 @@ impl ExecutionRuntime {
                     );
                     record_problem = Some(problem);
                 }
-                None if !venue_refused_rows.is_empty() => {
+                None if venue_refused_rows
+                    .iter()
+                    .any(crate::private_service::refusal_holds_coverage) =>
+                {
                     tracing::warn!(
-                        "a named fill window has refused rows; coverage does not advance"
+                        "a named fill window has a refused row a later read may express; coverage does not advance"
                     );
                 }
                 None if native_entries_only => {}
                 None => {
+                    if !venue_refused_rows.is_empty() {
+                        tracing::warn!(
+                            rows = venue_refused_rows.len(),
+                            "a named fill window refused rows the record will never express; coverage advances"
+                        );
+                    }
                     record_problem = record_named_coverage(&runtime, &request).await;
                 }
             }

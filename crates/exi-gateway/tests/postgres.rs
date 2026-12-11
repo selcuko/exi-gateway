@@ -3712,6 +3712,21 @@ impl PastCap {
         .map(|problem| problem.detail)
     }
 
+    /// The instrument's recorded fills coverage end in epoch seconds, while
+    /// Postgres runs.
+    async fn coverage_end(&self, postgres: &postgres_support::Postgres) -> Option<f64> {
+        let client = postgres.client().await;
+        client
+            .query_opt(
+                "SELECT EXTRACT(EPOCH FROM end_time_exclusive)::double precision
+                   FROM exi.account_corrections WHERE instrument_id = $1",
+                &[&"instrument://binance/futures/BTCUSDT"],
+            )
+            .await
+            .unwrap()
+            .map(|row| row.get(0))
+    }
+
     /// Start Postgres again and read the venue fresh once: one round, which
     /// flushes the queue before it reads. Answers the picture's freshness and
     /// the written trades, sorted.
@@ -3912,17 +3927,19 @@ fn a_refused_row_does_not_hold_a_fill_past_the_cap() {
     });
 }
 
-// Rule: a row the venue answered that EXI cannot express may be expressed on a
-// later read, so it holds back the read of a fill past the cap, and the
-// problem and the gap stay (implementation/streams.md). Module/interfaces: a
-// USD-M user stream during a Postgres outage -> the pending cap -> the
-// correction's fills read, whose row of that fill names an order EXI cannot
-// read -> the source status. Control: the 4,096 queued fills are written, so
-// the round ran and read the instrument.
+// Rule: a contract refusal is reported and does not hold the instrument's
+// coverage back, because re-reading the row gives the same refusal; a fill no
+// queue kept still holds its read, so its problem and the gap stay
+// (implementation/streams.md). Module/interfaces: a USD-M user stream during a
+// Postgres outage -> the pending cap -> the correction's fills read, whose row
+// of that fill names an order EXI cannot read -> the source status and the
+// recorded coverage. Control: the 4,096 queued fills are written, so the round
+// ran and read the instrument.
 #[test]
 fn an_inexpressible_row_holds_a_fill_past_the_cap() {
     postgres_support::run(|postgres| async move {
         let case = PastCap::start().await;
+        let covered_before = case.coverage_end(&postgres).await;
         let during = case
             .overflow_at(&postgres, now_ms() - 2_000, |row| {
                 row.replace(r#""orderId":5097"#, r#""orderId":9097"#)
@@ -3947,6 +3964,15 @@ fn an_inexpressible_row_holds_a_fill_past_the_cap() {
             "the inexpressible row keeps the fill's problem: {after}"
         );
         assert!(freshness.gap, "the source is not settled");
+        let covered_after = case
+            .coverage_end(&postgres)
+            .await
+            .expect("the refused round records the instrument's coverage");
+        assert!(
+            covered_before.is_none_or(|before| covered_after > before),
+            "a row the record will never express does not hold coverage: \
+             {covered_before:?} -> {covered_after}"
+        );
         case.stop().await;
     });
 }

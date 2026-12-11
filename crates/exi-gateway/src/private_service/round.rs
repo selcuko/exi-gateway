@@ -211,27 +211,53 @@ pub(super) fn finish_round(shared: &SourceShared, publisher: &Publisher, outcome
         .send_modify(|rounds| *rounds = rounds.wrapping_add(1));
 }
 
-/// One problem naming every instrument whose fills correction stopped.
-pub(super) fn failed_instruments_problem(
+/// One problem naming every instrument whose fills correction stopped and
+/// every instrument whose read refused a row the record will never express.
+/// The refusal is reported here; it does not stop the instrument's coverage.
+fn fills_round_problem(
     failed: &[(CorrectionInstrument, v1::Problem)],
+    inexpressible: &[(CorrectionInstrument, usize, v1::Problem)],
 ) -> Option<v1::Problem> {
-    let (_, first) = failed.first()?;
-    let mut problem = first.clone();
-    let instruments = failed
-        .iter()
-        .map(|(selection, problem)| {
-            format!(
-                "{} in wallet {}: {}",
-                selection.instrument.instrument_id,
-                wallet_name(selection.scope.wallet),
-                problem.detail
-            )
-        })
-        .collect::<Vec<_>>();
-    problem.detail = format!(
-        "fills correction stopped for {}; other instruments advanced",
-        instruments.join("; ")
-    );
+    let mut problem = failed
+        .first()
+        .map(|(_, problem)| problem.clone())
+        .or_else(|| inexpressible.first().map(|(_, _, problem)| problem.clone()))?;
+    let mut details = Vec::new();
+    if !failed.is_empty() {
+        let stopped = failed
+            .iter()
+            .map(|(selection, problem)| {
+                format!(
+                    "{} in wallet {}: {}",
+                    selection.instrument.instrument_id,
+                    wallet_name(selection.scope.wallet),
+                    problem.detail
+                )
+            })
+            .collect::<Vec<_>>();
+        details.push(format!(
+            "fills correction stopped for {}; other instruments advanced",
+            stopped.join("; ")
+        ));
+    }
+    if !inexpressible.is_empty() {
+        let refused = inexpressible
+            .iter()
+            .map(|(selection, count, problem)| {
+                format!(
+                    "{} in wallet {}: {count} row(s) the record will never express: {}",
+                    selection.instrument.instrument_id,
+                    wallet_name(selection.scope.wallet),
+                    problem.detail
+                )
+            })
+            .collect::<Vec<_>>();
+        details.push(format!(
+            "the venue refused fill rows for {}; coverage advanced past them",
+            refused.join("; ")
+        ));
+    }
+    problem.detail = details.join("; ");
     Some(problem)
 }
 
@@ -489,13 +515,16 @@ pub(super) async fn apply_correction(
     let mut failed = read.fills.failed;
     let mut unrecorded_instruments: Vec<CorrectionInstrument> = Vec::new();
     let mut covered: Vec<(CorrectionInstrument, v1::Timestamp, v1::Timestamp)> = Vec::new();
-    // The complete windows with no row EXI could not express whose every fact
-    // the store answered, recorded or refused, and the instruments with a
-    // window that is not such. A fact the store refuses is reported where its
-    // instrument is read and is never retried, so it does not keep a fact no
-    // queue kept unread.
+    // The complete windows with no refusal a later read may still express,
+    // and whose every fact the store answered, recorded or refused, and the
+    // instruments with a window that is not such. A fact the store refuses is
+    // reported where its instrument is read and is never retried, so it does
+    // not keep a fact no queue kept unread.
     let mut answered: Vec<(CorrectionInstrument, v1::Timestamp, v1::Timestamp)> = Vec::new();
     let mut unanswered: Vec<CorrectionInstrument> = Vec::new();
+    // Per instrument, the rows the venue refused that the record will never
+    // express and their reasons, reported on this round's fills problem.
+    let mut inexpressible: Vec<(CorrectionInstrument, usize, v1::Problem)> = Vec::new();
     // Where each instrument's read ended: the end of its last window.
     let mut read_ends: Vec<(CorrectionInstrument, v1::Timestamp)> = Vec::new();
     for window in &read.fills.windows {
@@ -576,9 +605,17 @@ pub(super) async fn apply_correction(
             // posting-window coverage cannot certify ordinary account recovery.
             continue;
         }
-        // A row the venue answered that EXI could not express, such as a fill
-        // whose order it could not read, may be expressed on the next read, so
-        // its window does not count.
+        // A refused row is a source fact the record does not hold. One a
+        // dependency may still resolve, such as an unread catalog, may be
+        // expressed on the next read, so its window does not count. One the
+        // record will never express, because re-reading the row gives the
+        // same refusal, is reported and does not hold the window's coverage.
+        let retryable = window
+            .refused_rows
+            .iter()
+            .filter(|refused| refusal_holds_coverage(refused))
+            .count();
+        let never = window.refused_rows.len() - retryable;
         if window_unanswered || !window.refused_rows.is_empty() {
             if !unanswered.contains(&selection) {
                 unanswered.push(selection.clone());
@@ -586,16 +623,34 @@ pub(super) async fn apply_correction(
         } else if window.freshness.is_none() {
             answered.push((selection.clone(), start.clone(), end.clone()));
         }
-        // A refused row is a source fact the record does not hold.
-        if !window.refused_rows.is_empty() {
+        if retryable > 0 {
             unrecorded.get_or_insert_with(|| {
                 dependency_problem(&format!(
-                    "the venue returned {} fill rows EXI cannot express",
-                    window.refused_rows.len()
+                    "the venue returned {retryable} fill rows EXI cannot express yet"
                 ))
             });
         }
-        // Coverage never advances past a fact the record does not hold.
+        if never > 0 {
+            let problem = window
+                .refused_rows
+                .iter()
+                .filter(|refused| !refusal_holds_coverage(refused))
+                .find_map(|refused| refused.problem.clone())
+                .unwrap_or_else(|| {
+                    dependency_problem(&format!(
+                        "the venue returned {never} fill rows EXI cannot express"
+                    ))
+                });
+            match inexpressible
+                .iter_mut()
+                .find(|(candidate, _, _)| *candidate == selection)
+            {
+                Some((_, count, _)) => *count += never,
+                None => inexpressible.push((selection.clone(), never, problem)),
+            }
+        }
+        // Coverage never advances past a fact the store did not answer for or
+        // a refusal a later read may express.
         if unrecorded_instruments.contains(&selection) {
             continue;
         }
@@ -780,7 +835,95 @@ pub(super) async fn apply_correction(
             .fills
             .problem
             .or(read.evidence_problem)
-            .or_else(|| failed_instruments_problem(&failed)),
+            .or_else(|| fills_round_problem(&failed, &inexpressible)),
         fills_pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn selection() -> CorrectionInstrument {
+        CorrectionInstrument {
+            scope: v1::ExecutionAccountScope {
+                account: Some(v1::AccountIdentity {
+                    venue: v1::ExiVenue::Kraken as i32,
+                    account_uid: "kraken-account".into(),
+                }),
+                wallet: v1::WalletKind::Futures as i32,
+            },
+            instrument: v1::InstrumentIdentity {
+                venue: v1::ExiVenue::Kraken as i32,
+                market_type: v1::MarketType::Futures as i32,
+                venue_symbol: "PF_XBTUSD".into(),
+                instrument_id: "instrument://kraken/futures/PF_XBTUSD".into(),
+            },
+        }
+    }
+
+    fn refusal(disposition: v1::RetryDisposition) -> v1::RowRefusal {
+        v1::RowRefusal {
+            row: "{}".into(),
+            problem: Some(v1::Problem {
+                error_id: 7_333,
+                category: v1::ProblemCategory::Contract as i32,
+                title: "venue row cannot be expressed in the contract".into(),
+                detail: "Missing(execution.orderData)".into(),
+                retry_disposition: disposition as i32,
+                ..Default::default()
+            }),
+        }
+    }
+
+    // Rule: a refusal a dependency owns may be expressed on a later read, so
+    // it holds the instrument's coverage; a contract refusal cannot be, so it
+    // does not. Module/interface: `refusal_holds_coverage` over the row's
+    // problem. Control: a refusal with no problem is a contract refusal.
+    #[test]
+    fn only_a_refusal_a_later_read_may_express_holds_coverage() {
+        assert!(refusal_holds_coverage(&refusal(
+            v1::RetryDisposition::Retryable
+        )));
+        assert!(!refusal_holds_coverage(&refusal(
+            v1::RetryDisposition::Terminal
+        )));
+        assert!(!refusal_holds_coverage(&v1::RowRefusal {
+            row: "{}".into(),
+            problem: None,
+        }));
+    }
+
+    // Rule: a round reports a row the record will never express on its fills
+    // problem, naming the instrument and the row's reason, while the
+    // instrument's coverage advances. Module/interface: `fills_round_problem`.
+    // Control: a round with neither a stopped instrument nor such a row
+    // reports nothing.
+    #[test]
+    fn a_row_the_record_will_never_express_is_reported_without_stopping_coverage() {
+        let selection = selection();
+        assert!(fills_round_problem(&[], &[]).is_none());
+        let reported = fills_round_problem(
+            &[],
+            &[(
+                selection.clone(),
+                2,
+                refusal(v1::RetryDisposition::Terminal)
+                    .problem
+                    .expect("the refusal names its reason"),
+            )],
+        )
+        .expect("the refusal is reported");
+        assert_eq!(reported.category, v1::ProblemCategory::Contract as i32);
+        assert!(
+            reported
+                .detail
+                .contains(&selection.instrument.instrument_id)
+                && reported.detail.contains("2 row(s)")
+                && reported.detail.contains("Missing(execution.orderData)")
+                && reported.detail.contains("coverage advanced past them"),
+            "the report names the instrument, its count and reason: {}",
+            reported.detail
+        );
     }
 }
