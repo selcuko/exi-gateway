@@ -1,0 +1,180 @@
+//! Cases over the synthetic set `corpora/kucoin/deterministic/`.
+//!
+//! The set is hand-authored in KuCoin's documented public shapes and holds no
+//! captured or production facts. A KuCoin catalog is process-wide, so these
+//! cases run in a test binary of their own, where no retained catalog is
+//! loaded over the set's catalog.
+
+use exi_contract::v1;
+use exi_venues::venue::declaration::{DepthContinuity, StaleDeltaRule};
+use exi_venues::venue::{RawVenueFrame, VenueFrameDecoder};
+use exi_venues::venue_registry;
+use std::path::Path;
+
+fn deterministic_fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpora/kucoin/deterministic")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{} is readable: {error}", path.display()))
+}
+
+fn receive_timestamp() -> v1::Timestamp {
+    v1::Timestamp {
+        epoch_value: 1_700_000_000_000,
+        unit: v1::TimeUnit::Milliseconds as i32,
+        kind: v1::TimestampKind::Receive as i32,
+    }
+}
+
+fn install_spot_catalog() {
+    venue_registry::kucoin::decode_catalog(
+        v1::MarketType::Spot,
+        &deterministic_fixture("spot-catalog.json"),
+        receive_timestamp(),
+    )
+    .expect("the synthetic KuCoin Spot catalog decodes");
+}
+
+fn decode_spot_depth(name: &str) -> v1::NormalizedMarketEvent {
+    let payload = deterministic_fixture(name);
+    let received = receive_timestamp();
+    let frame = RawVenueFrame::new(
+        v1::ExiVenue::Kucoin,
+        v1::MarketType::Spot,
+        1,
+        &received,
+        &payload,
+    )
+    .expect("the synthetic KuCoin Spot frame satisfies the raw-frame contract");
+    let mut decoder = venue_registry::kucoin::KucoinFrameDecoder;
+    let mut events = decoder
+        .decode(frame)
+        .unwrap_or_else(|error| panic!("{name} decodes: {error}"))
+        .into_iter()
+        .map(exi_venues::UnsequencedMarketEvent::into_contract)
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 1, "{name} carries one KuCoin depth event");
+    events.pop().expect("the depth event was collected")
+}
+
+fn depth_delta(event: &v1::NormalizedMarketEvent) -> &v1::DepthDeltaPayload {
+    match event
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.payload.as_ref())
+    {
+        Some(v1::normalized_event_payload::Payload::DepthDelta(delta)) => delta,
+        other => panic!("expected a depth delta, got {other:?}"),
+    }
+}
+
+fn decimal_text(value: &v1::ExactDecimal) -> String {
+    exi_venues::venue::format_venue_decimal(value).expect("the fixture decimal is exact")
+}
+
+fn levels(levels: &[v1::DepthLevel]) -> Vec<(String, String)> {
+    levels
+        .iter()
+        .map(|level| {
+            (
+                decimal_text(
+                    level
+                        .price
+                        .as_ref()
+                        .expect("a depth level states its price"),
+                ),
+                decimal_text(
+                    level
+                        .quantity
+                        .as_ref()
+                        .expect("a depth level states its quantity"),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// Rule: KuCoin states a spot depth change with price 0 as a sequence-only
+/// update, so its book keeps the message's sequence and gains no level from
+/// that row.
+/// Owner: the KuCoin spot public frame decoder.
+/// Interface: `KucoinFrameDecoder::decode` after the synthetic Spot catalog
+/// installs its wire symbols.
+/// Inputs: `corpora/kucoin/deterministic/spot_level2_price_zero.json`, a
+/// documented level 2 update whose first ask row states price 0 and size 0.
+/// Must observe: the message's `sequenceStart` and `sequenceEnd` survive, and
+/// its bids and asks hold only the two priced rows.
+/// Proof limit: decoding of a hand-authored fixture; no KuCoin connection is
+/// opened. KuCoin's page:
+/// https://www.kucoin.com/docs-new/3470068w0.md
+#[test]
+fn kucoin_spot_price_zero_change_is_a_sequence_only_update() {
+    install_spot_catalog();
+    let event = decode_spot_depth("spot_level2_price_zero.json");
+    let delta = depth_delta(&event);
+    assert_eq!(
+        levels(&delta.bid_levels),
+        [("2699.99".to_owned(), "2.5".to_owned())],
+        "the priced bid survives the price-0 ask row"
+    );
+    assert_eq!(
+        levels(&delta.ask_levels),
+        [("2700.55".to_owned(), "1.852509".to_owned())],
+        "the price-0 ask row emits no level"
+    );
+    assert_eq!(event.source_sequence_first, Some(23_311_897_485));
+    assert_eq!(event.source_sequence_last, Some(23_311_897_487));
+}
+
+/// Rule: a spot depth message whose every change row states price 0 still
+/// advances the book's sequence and changes no level.
+/// Owner: the KuCoin spot public frame decoder.
+/// Interface: `KucoinFrameDecoder::decode` after the synthetic Spot catalog
+/// installs its wire symbols.
+/// Inputs: `corpora/kucoin/deterministic/spot_level2_sequence_only.json`, a
+/// documented level 2 update whose ask and bid rows both state price 0.
+/// Must observe: a depth delta with no bid or ask level and the message's
+/// `sequenceStart` and `sequenceEnd`.
+/// Proof limit: decoding of a hand-authored fixture; no KuCoin connection is
+/// opened. KuCoin's page:
+/// https://www.kucoin.com/docs-new/3470068w0.md
+#[test]
+fn kucoin_spot_sequence_only_frame_keeps_its_sequence() {
+    install_spot_catalog();
+    let event = decode_spot_depth("spot_level2_sequence_only.json");
+    let delta = depth_delta(&event);
+    assert!(delta.bid_levels.is_empty(), "no bid level is emitted");
+    assert!(delta.ask_levels.is_empty(), "no ask level is emitted");
+    assert_eq!(event.source_sequence_first, Some(23_311_897_488));
+    assert_eq!(event.source_sequence_last, Some(23_311_897_489));
+}
+
+/// Rule: KuCoin's documented join procedure discards a depth delta whose
+/// `sequenceEnd` is at or below the REST snapshot's sequence, on Spot and
+/// Futures alike.
+/// Owner: the KuCoin depth declaration read by EXI's books and depth relay.
+/// Interface: `DECLARATION.market(..).depth`.
+/// Inputs: KuCoin's spot and futures level 2 join procedures, which discard
+/// the feed data at or below the snapshot sequence.
+/// Must observe: both markets declare the instrument's continuous sequence and
+/// the stale rule that drops a delta until the connection has applied its
+/// first delta.
+/// Proof limit: the declared rule only; the book's use of it is proven by the
+/// book-source tests.
+#[test]
+fn kucoin_depth_discards_deltas_the_snapshot_includes() {
+    for market in [v1::MarketType::Spot, v1::MarketType::Futures] {
+        let market_declaration = venue_registry::kucoin::declaration::DECLARATION
+            .market(market)
+            .unwrap_or_else(|| panic!("KuCoin declares {market:?}"));
+        assert_eq!(
+            market_declaration.depth.continuity,
+            DepthContinuity::InstrumentSequence,
+            "KuCoin {market:?} depth keeps the book's own sequence"
+        );
+        assert!(
+            market_declaration.depth.stale_delta == StaleDeltaRule::BeforeFirstDelta,
+            "KuCoin {market:?} discards a delta the joined snapshot includes"
+        );
+    }
+}

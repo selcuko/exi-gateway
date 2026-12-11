@@ -1,0 +1,1 @@
+{"topic":"/market/level2:ETH-USDT","type":"message","subject":"trade.l2update","data":{"changes":{"asks":[["0","0","23311897485"],["2700.55","1.852509","23311897486"]],"bids":[["2699.99","2.5","23311897487"]]},"sequenceEnd":23311897487,"sequenceStart":23311897485,"symbol":"ETH-USDT","time":1791177407189}}

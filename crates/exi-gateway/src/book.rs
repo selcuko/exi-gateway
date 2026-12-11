@@ -585,6 +585,52 @@ mod tests {
         assert_eq!(live.ask_levels, vec![level("101", "4")]);
     }
 
+    /// KuCoin's join procedure discards a delta whose sequence ends at or below
+    /// the REST snapshot it joins, and applies the first delta past it. The
+    /// book stays current instead of breaking its chain on the discarded delta.
+    /// Both of KuCoin's depth markets declare that rule.
+    #[tokio::test]
+    async fn kucoin_book_discards_a_delta_the_snapshot_includes() {
+        for (market, symbol) in [
+            (v1::MarketType::Spot, "BTC_USDT"),
+            (v1::MarketType::Futures, "XBTUSDTM"),
+        ] {
+            let books = Arc::new(BookRuntime::new(Arc::new(DemandManager::new([
+                v1::ExiVenue::Kucoin,
+            ]))));
+            let sequencer = MarketEventSequencer::new(v1::ProducerIdentity {
+                instance_id: "kucoin-book-test".to_owned(),
+            })
+            .unwrap();
+            let observe = |draft| {
+                let event = sequencer.sequence(draft).unwrap();
+                books
+                    .observe(&event, Ok(NativeBook::NotMaintained))
+                    .unwrap();
+            };
+            let mut book =
+                SeededBook::open_market(&books, v1::ExiVenue::Kucoin, market, "kucoin", symbol)
+                    .await;
+            // The REST snapshot answered ahead of the stream, so its sequence
+            // already includes the delta the stream delivers next.
+            observe(book.snapshot(40986347594));
+            assert_eq!(
+                book.next().await.venue_sequence,
+                Some(40986347594),
+                "{market:?} book joined its snapshot"
+            );
+            observe(book.delta(40986347543));
+            assert!(
+                book.view.next().now_or_never().is_none(),
+                "{market:?} book neither applied nor broke on a delta the snapshot includes"
+            );
+            observe(book.delta(40986347595));
+            let live = book.next().await;
+            assert_eq!(live.state, v1::BookState::Current as i32);
+            assert_eq!(live.venue_sequence, Some(40986347595));
+        }
+    }
+
     /// A view whose waker panics makes the observation that publishes to it
     /// panic while the owner lock is held.
     struct PanicOnWake;
@@ -611,10 +657,25 @@ mod tests {
             path: &str,
             symbol: &str,
         ) -> Self {
+            Self::open_market(books, venue, v1::MarketType::Spot, path, symbol).await
+        }
+
+        async fn open_market(
+            books: &Arc<BookRuntime>,
+            venue: v1::ExiVenue,
+            market: v1::MarketType,
+            path: &str,
+            symbol: &str,
+        ) -> Self {
+            let market_label = match market {
+                v1::MarketType::Spot => "spot",
+                v1::MarketType::Futures => "futures",
+                v1::MarketType::Unspecified => unreachable!("a book names its venue market"),
+            };
             let instrument = v1::InstrumentIdentity {
-                instrument_id: format!("instrument://{path}/spot/{symbol}"),
+                instrument_id: format!("instrument://{path}/{market_label}/{symbol}"),
                 venue: venue as i32,
-                market_type: v1::MarketType::Spot as i32,
+                market_type: market as i32,
                 venue_symbol: symbol.to_owned(),
             };
             let plan = exi_venues::venue_registry::venue(venue)

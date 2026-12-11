@@ -1,0 +1,24 @@
+venue = "kucoin"
+provenance = "deterministic synthetic assurance fixtures; not captured venue or production private data"
+capture_source = "hand-authored from KuCoin's public symbol and level 2 documentation for repeatable decoder tests"
+contains_production_facts = false
+markets = ["spot"]
+families = ["catalog", "depth-delta"]
+
+[files."spot-catalog.json"]
+bytes = 420
+sha256 = "3a18f653d73e2df6f08cb78939850b0ff5ae49696f66dbfe0dc07f90cb99a0fd"
+capture_source = "Spot /api/v2/symbols answer listing ETH-USDT"
+documentation_url = "https://www.kucoin.com/docs-new/rest/spot-trading/market-data/get-all-symbols"
+
+[files."spot_level2_price_zero.json"]
+bytes = 307
+sha256 = "9858ff6fbdd7ece3aa571f0bb6689e7a363d009f99919ee57d2aa10fea11b3ed"
+capture_source = "Spot /market/level2 trade.l2update whose first ask row states price 0 and size 0"
+documentation_url = "https://www.kucoin.com/docs-new/3470068w0.md"
+
+[files."spot_level2_sequence_only.json"]
+bytes = 262
+sha256 = "d80d29f20a44cdaf835b0afd5745ea20d3e72ee8555858a80b3cf6f044371ce8"
+capture_source = "Spot /market/level2 trade.l2update whose every change row states price 0 and size 0"
+documentation_url = "https://www.kucoin.com/docs-new/3470068w0.md"

@@ -1,0 +1,19 @@
+{
+  "code": "200000",
+  "data": [
+    {
+      "symbol": "ETH-USDT",
+      "name": "ETH-USDT",
+      "baseCurrency": "ETH",
+      "quoteCurrency": "USDT",
+      "feeCurrency": "USDT",
+      "baseMinSize": "0.0001",
+      "baseMaxSize": "10000000000",
+      "baseIncrement": "0.0000001",
+      "priceIncrement": "0.01",
+      "minFunds": "0.1",
+      "enableTrading": true,
+      "callauctionIsEnabled": false
+    }
+  ]
+}

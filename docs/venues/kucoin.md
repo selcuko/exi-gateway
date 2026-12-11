@@ -11,6 +11,23 @@ KuCoin's spot and futures candle topics never mark a candle final. EXI
 publishes each candle with `is_final=false` and publishes no final. A consumer
 reads the closed candles from KuCoin's history through EXI.
 
+## Depth
+
+EXI builds the spot and futures books from the venue's level 2 increment
+topics and joins each to the REST full-order-book snapshot by KuCoin's own
+procedure. The snapshot can answer ahead of the stream, so the first deltas
+after it can carry sequences the snapshot already contains. The book discards
+a delta whose `sequenceEnd` is at or below the joined snapshot's sequence and
+applies the first delta that passes it. KuCoin states the rule for
+[spot](https://www.kucoin.com/docs-new/3470068w0.md) and
+[futures](https://www.kucoin.com/docs-new/3470082w0.md).
+
+A spot change row whose price is 0 is a sequence-only update: the
+[level 2 guide](https://www.kucoin.com/docs-new/3470068w0.md) says to ignore
+the row and advance the sequence. EXI drops the row while decoding, so the
+message keeps its sequence and no zero-price level reaches a book or the depth
+relay. A change row whose size is 0 removes the price it names.
+
 ## Public history
 
 `GetHistoricalTrades` reads Classic's recent spot or futures trades. It retains
