@@ -1,0 +1,181 @@
+{
+  "accountUid": "fixture-kraken-futures-account",
+  "len": 4,
+  "serverTime": "2023-11-14T22:14:00.000Z",
+  "elements": [
+    {
+      "uid": "execution-b",
+      "timestamp": 1700000005000,
+      "event": {
+        "Execution": {
+          "execution": {
+            "uid": "fill-b",
+            "timestamp": 1700000005000,
+            "quantity": "0.01",
+            "price": "2100",
+            "markPrice": "2099.5",
+            "limitFilled": true,
+            "usdValue": "21",
+            "order": {
+              "uid": "f0000000-0000-4000-8000-00000000000b",
+              "accountUid": "fixture-kraken-futures-account",
+              "tradeable": "PF_ETHUSD",
+              "direction": "Sell",
+              "quantity": "0.02",
+              "filled": "0.01",
+              "timestamp": 1700000001000,
+              "limitPrice": "2100",
+              "orderType": "lmt",
+              "clientId": "web-order-2",
+              "reduceOnly": false,
+              "lastUpdateTimestamp": 1700000005000,
+              "spotData": null
+            },
+            "orderData": {
+              "fee": "0.0042",
+              "positionSize": "-0.01",
+              "feeCalculationInfo": [
+                {
+                  "percentageFee": "0.02",
+                  "userFeeDiscountApplied": null,
+                  "marketShareRebateCredited": null
+                }
+              ]
+            }
+          },
+          "takerReducedQuantity": ""
+        }
+      }
+    },
+    {
+      "uid": "execution-b-undecodable",
+      "timestamp": 1700000005500,
+      "event": {
+        "Execution": {
+          "execution": {
+            "uid": "fill-b-2",
+            "timestamp": 1700000005500,
+            "quantity": "0.01",
+            "price": "2100",
+            "markPrice": "2099.5",
+            "limitFilled": true,
+            "order": {
+              "uid": "f0000000-0000-4000-8000-00000000000b",
+              "accountUid": "fixture-kraken-futures-account",
+              "tradeable": "PF_ETHUSD",
+              "direction": "Sell",
+              "quantity": "0.02",
+              "filled": "0.02",
+              "timestamp": 1700000001000,
+              "limitPrice": "2100",
+              "orderType": "lmt",
+              "clientId": "web-order-2",
+              "reduceOnly": false,
+              "lastUpdateTimestamp": 1700000005500,
+              "spotData": null
+            },
+            "orderData": {
+              "fee": "0.0042",
+              "positionSize": "-0.02",
+              "feeCalculationInfo": [
+                {
+                  "percentageFee": "0.02",
+                  "userFeeDiscountApplied": null,
+                  "marketShareRebateCredited": null
+                }
+              ]
+            }
+          },
+          "takerReducedQuantity": ""
+        }
+      }
+    },
+    {
+      "uid": "execution-d",
+      "timestamp": 1700000006000,
+      "event": {
+        "Execution": {
+          "execution": {
+            "uid": "fill-d",
+            "timestamp": 1700000006000,
+            "quantity": "0.02",
+            "price": "1900",
+            "markPrice": "1900.5",
+            "limitFilled": true,
+            "usdValue": "38",
+            "order": {
+              "uid": "f0000000-0000-4000-8000-00000000000d",
+              "accountUid": "fixture-kraken-futures-account",
+              "tradeable": "PF_ETHUSD",
+              "direction": "Buy",
+              "quantity": "0.02",
+              "filled": "0.02",
+              "timestamp": 1700000002000,
+              "limitPrice": "1900",
+              "orderType": "lmt",
+              "clientId": "",
+              "reduceOnly": false,
+              "lastUpdateTimestamp": 1700000006000,
+              "spotData": null
+            },
+            "orderData": {
+              "fee": "0.0076",
+              "positionSize": "0.01",
+              "feeCalculationInfo": [
+                {
+                  "percentageFee": "0.02",
+                  "userFeeDiscountApplied": null,
+                  "marketShareRebateCredited": null
+                }
+              ]
+            }
+          },
+          "takerReducedQuantity": ""
+        }
+      }
+    },
+    {
+      "uid": "execution-unattributed",
+      "timestamp": 1700000007000,
+      "event": {
+        "Execution": {
+          "execution": {
+            "uid": "fill-unattributed",
+            "timestamp": 1700000007000,
+            "quantity": "0.01",
+            "price": "2000",
+            "markPrice": "2000",
+            "limitFilled": true,
+            "usdValue": "20",
+            "order": {
+              "accountUid": "fixture-kraken-futures-account",
+              "tradeable": "PF_ETHUSD",
+              "direction": "Buy",
+              "quantity": "0.01",
+              "filled": "0.01",
+              "timestamp": 1700000003000,
+              "limitPrice": "2000",
+              "orderType": "lmt",
+              "clientId": "",
+              "reduceOnly": false,
+              "lastUpdateTimestamp": 1700000007000,
+              "spotData": null
+            },
+            "orderData": {
+              "fee": "0.004",
+              "positionSize": "0.01",
+              "feeCalculationInfo": [
+                {
+                  "percentageFee": "0.02",
+                  "userFeeDiscountApplied": null,
+                  "marketShareRebateCredited": null
+                }
+              ]
+            }
+          },
+          "takerReducedQuantity": ""
+        }
+      }
+    }
+  ]
+}

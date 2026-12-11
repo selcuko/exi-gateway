@@ -550,10 +550,13 @@ fn kraken_futures_open_orders_report_orders_outside_the_registered_spaces() {
         account_scope: Some(scope),
         instrument: Some(instrument),
     };
-    let totals = BTreeMap::from([(
-        "f0000000-0000-4000-8000-00000000000b".to_owned(),
-        exact_decimal("21"),
-    )]);
+    let totals = venue_registry::kraken::FuturesFillTotals {
+        totals: BTreeMap::from([(
+            "f0000000-0000-4000-8000-00000000000b".to_owned(),
+            exact_decimal("21"),
+        )]),
+        refused_orders: BTreeMap::new(),
+    };
     let batch = venue_registry::kraken::KrakenExecutionResponseDecoder::decode_open_orders(
         &request,
         &deterministic_fixture("kraken", "futures-open-orders-unregistered.body"),
@@ -600,6 +603,116 @@ fn kraken_futures_open_order_fill_scopes_cover_orders_outside_the_registered_spa
     );
 }
 
+/// Rule: Kraken's Futures fill-quote page reports the executions it can express and charges each
+/// execution it cannot to the order that element names; an element whose order cannot be read
+/// names none.
+/// Owner: the Kraken Futures execution-history page decoder.
+/// Interface: `KrakenExecutionResponseDecoder::futures_fill_quote_rows_page`.
+/// Inputs: `corpora/kraken/deterministic/futures-executions-undecodable.body`: one execution of
+/// the partially filled order that decodes, one of that order that does not, one of an order
+/// outside the snapshot, and one whose order carries no `uid`.
+/// Must observe: the two decodable rows, a refusal naming the snapshot's order, and a refusal
+/// naming no order.
+/// Proof limit: decoding of a hand-authored fixture; no Kraken account is read.
+#[test]
+fn kraken_futures_fill_quote_page_charges_undecodable_elements_to_their_orders() {
+    let page =
+        venue_registry::kraken::KrakenExecutionResponseDecoder::futures_fill_quote_rows_page(
+            &deterministic_fixture("kraken", "futures-executions-undecodable.body"),
+        )
+        .expect("the execution page decodes");
+    assert_eq!(
+        page.rows
+            .iter()
+            .map(|(execution_id, order_id, quote)| (
+                execution_id.as_str(),
+                order_id.as_str(),
+                decimal_text(quote)
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "fill-b",
+                "f0000000-0000-4000-8000-00000000000b",
+                "21".to_owned()
+            ),
+            (
+                "fill-d",
+                "f0000000-0000-4000-8000-00000000000d",
+                "38".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(page.refused.len(), 2, "each undecodable element is refused");
+    assert_eq!(
+        page.refused[0].order_id.as_deref(),
+        Some("f0000000-0000-4000-8000-00000000000b"),
+        "the element that names an order is charged to it"
+    );
+    assert!(
+        page.refused[0].reason.contains("execution-b-undecodable"),
+        "the refusal names the element: {}",
+        page.refused[0].reason
+    );
+    assert_eq!(
+        page.refused[1].order_id, None,
+        "an element whose order cannot be read is charged to no order"
+    );
+    assert!(
+        page.continuation.is_none(),
+        "the page states its continuation"
+    );
+}
+
+/// Rule: a Kraken Futures open-order read refuses only the partially filled orders an
+/// undecodable execution could change; the other rows of the snapshot still answer.
+/// Owner: the Kraken Futures open-order decoder and execution dispatch.
+/// Interface: the Kraken `VenueExecution` over an open-order answer and its execution history.
+/// Inputs: `corpora/kraken/deterministic/futures-open-orders-unregistered.body` and
+/// `futures-executions-undecodable.body`.
+/// Must observe: the two unfilled orders and one refused row naming the partially filled order.
+/// Proof limit: request dispatch and decoding of a hand-authored fixture; no Kraken account.
+#[tokio::test]
+async fn kraken_futures_open_order_read_refuses_only_the_orders_an_undecodable_execution_could_change(
+) {
+    let (scope, instrument) = kraken_case(v1::MarketType::Futures);
+    let request = v1::GetOpenOrdersRequest {
+        context: Some(whole_account_read()),
+        account_scope: Some(scope),
+        instrument: Some(instrument),
+    };
+    let reply = kraken_loopback(
+        exi_venues::venue::language::ExecutionCall::GetOpenOrders(request),
+        None,
+        &[
+            "futures-open-orders-unregistered.body",
+            "futures-executions-undecodable.body",
+        ],
+    )
+    .await;
+    let exi_venues::venue::language::ExecutionReply::GetOpenOrders(result) = reply else {
+        panic!("an open-order read answers with open orders")
+    };
+    let Some(v1::get_open_orders_result::Outcome::Batch(batch)) = result.outcome else {
+        panic!("the open-order read answers with a batch")
+    };
+    assert_eq!(
+        order_client_ids(&batch.orders),
+        [Some("kra3mabcdefghijklm"), None],
+        "the orders an undecodable execution cannot change still answer"
+    );
+    assert_eq!(
+        refusal_details(&batch.refused_rows).len(),
+        1,
+        "only the charged order row is refused"
+    );
+    assert!(
+        refusal_details(&batch.refused_rows)[0].contains("could not be decoded"),
+        "the refusal states the undecodable execution: {:?}",
+        refusal_details(&batch.refused_rows)
+    );
+}
+
 /// Rule: Kraken's Futures order read finds an order in its order history by venue ID whatever
 /// its `clientId`.
 /// Owner: the Kraken Futures order-history decoder.
@@ -630,7 +743,7 @@ fn kraken_futures_order_read_finds_orders_outside_the_registered_spaces() {
             &request,
             &body,
             &mut BTreeMap::new(),
-            &BTreeMap::new(),
+            &venue_registry::kraken::FuturesFillTotals::default(),
             1_700_000_010_000,
         )
         .expect("the order history decodes");
@@ -702,12 +815,14 @@ fn kraken_futures_fills_report_fills_of_orders_outside_the_registered_spaces() {
     assert_eq!(refusal_details(&batch.refused_rows), Vec::<&str>::new());
 }
 
-/// Rule: Kraken's Spot `executions` channel reports every trade. A fill of an order whose
-/// `cl_ord_id` lies in no registered space keeps that ID; a fill of an order with none is foreign.
+/// Rule: Kraken's Spot `executions` channel reports every trade. A trade row that omits
+/// `cl_ord_id` takes the ID the order's earlier event on the connection stated; an order the
+/// connection never named states none and is foreign.
 /// Owner: the Kraken private-stream decoder.
 /// Interface: `KrakenPrivateFrameDecoder::decode_spot`.
-/// Inputs: `corpora/kraken/deterministic/spot-executions-unregistered.json`: one trade of each such
-/// order.
+/// Inputs: `corpora/kraken/deterministic/spot-executions-unregistered.json`: an order event that
+/// states a `cl_ord_id` in no registered space whose later trade row omits it, and a trade of an
+/// order the frame never names.
 /// Must observe: both fills with their owners, and no rejected row.
 /// Proof limit: decoding of a hand-authored fixture; no Kraken private session is opened.
 #[test]

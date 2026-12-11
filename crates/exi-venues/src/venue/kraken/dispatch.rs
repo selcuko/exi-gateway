@@ -11,6 +11,7 @@ use exi_contract::ValidateContract;
 
 use super::catalog::decode_instrument_rules;
 use super::{
+    FuturesFillQuotePage, FuturesFillQuoteRefusal, FuturesFillQuoteRow, FuturesFillTotals,
     FuturesOpenOrderFillScope, FuturesOrderHistoryMatch, KrakenApiFailure, KrakenExecutionCodec,
     KrakenExecutionResponseDecoder, KrakenFailureKind, KrakenResponseError, KrakenRestCall,
     KrakenRestClient, KrakenRestClientError,
@@ -841,7 +842,7 @@ pub(super) async fn kraken_order_record(
                             next: Some(Some(next)),
                         });
                     }
-                    FuturesOrderHistoryMatch::Unfilled => BTreeMap::new(),
+                    FuturesOrderHistoryMatch::Unfilled => FuturesFillTotals::default(),
                     FuturesOrderHistoryMatch::Filled(scope) => {
                         kraken_futures_fill_totals(
                             client,
@@ -957,7 +958,7 @@ async fn kraken_futures_open_order_fill_totals(
     caller: CallScope<'_>,
     account: &v1::AccountIdentity,
     open_orders_body: &[u8],
-) -> Result<BTreeMap<String, v1::ExactDecimal>, DispatchFailure> {
+) -> Result<FuturesFillTotals, DispatchFailure> {
     let scopes = KrakenExecutionResponseDecoder::futures_open_order_fill_scopes(open_orders_body)
         .map_err(|error| decode_error(None, Some(&error)))?;
     kraken_futures_fill_totals(client, authority, caller, account, &scopes).await
@@ -969,8 +970,8 @@ async fn kraken_futures_fill_totals(
     caller: CallScope<'_>,
     account: &v1::AccountIdentity,
     scopes: &[FuturesOpenOrderFillScope],
-) -> Result<BTreeMap<String, v1::ExactDecimal>, DispatchFailure> {
-    let mut totals = BTreeMap::new();
+) -> Result<FuturesFillTotals, DispatchFailure> {
+    let mut totals = FuturesFillTotals::default();
     let mut seen_executions = BTreeSet::new();
     for scope in scopes {
         (totals, seen_executions) = page_history(
@@ -986,18 +987,23 @@ async fn kraken_futures_fill_totals(
                 )
                 .map_err(|error| plan_failure(&error, None))?;
                 let body = send_kraken(client, authority, caller, account, &call, None).await?;
-                let (rows, next) =
-                    KrakenExecutionResponseDecoder::futures_fill_quote_rows_page(&body)
-                        .map_err(|error| decode_error(None, Some(&error)))?;
+                let page = KrakenExecutionResponseDecoder::futures_fill_quote_rows_page(&body)
+                    .map_err(|error| decode_error(None, Some(&error)))?;
+                let FuturesFillQuotePage {
+                    rows,
+                    refused,
+                    continuation,
+                } = page;
                 accumulate_kraken_fill_quote_rows(
                     &mut totals,
                     &mut seen_executions,
                     rows,
-                    Some(&scope.order_ids),
+                    refused,
+                    &scope.order_ids,
                 )?;
                 Ok(HistoryPage::token(
                     (totals, seen_executions),
-                    next,
+                    continuation,
                     super::declaration::DECLARATION.history_paging,
                 ))
             },
@@ -1007,25 +1013,47 @@ async fn kraken_futures_fill_totals(
     Ok(totals)
 }
 
+/// Charge every execution element that did not decode to the orders whose
+/// total it could change. An element that names no readable order could
+/// belong to any of the scope's orders, so it charges every one of them.
 fn accumulate_kraken_fill_quote_rows(
-    totals: &mut BTreeMap<String, v1::ExactDecimal>,
+    totals: &mut FuturesFillTotals,
     seen_executions: &mut BTreeSet<String>,
-    rows: Vec<(String, String, v1::ExactDecimal)>,
-    order_filter: Option<&BTreeSet<String>>,
+    rows: Vec<FuturesFillQuoteRow>,
+    refused: Vec<FuturesFillQuoteRefusal>,
+    order_ids: &BTreeSet<String>,
 ) -> Result<(), DispatchFailure> {
     for (execution_id, order_id, quote) in rows {
-        if order_filter.is_some_and(|order_ids| !order_ids.contains(&order_id))
-            || !seen_executions.insert(execution_id)
-        {
+        if !order_ids.contains(&order_id) || !seen_executions.insert(execution_id) {
             continue;
         }
-        match totals.get_mut(&order_id) {
+        match totals.totals.get_mut(&order_id) {
             Some(total) => {
                 *total = add_venue_decimals(total, &quote)
                     .map_err(|error| decode_error(None, Some(&error)))?;
             }
             None => {
-                totals.insert(order_id, quote);
+                totals.totals.insert(order_id, quote);
+            }
+        }
+    }
+    for refusal in refused {
+        match refusal.order_id {
+            Some(order_id) => {
+                if order_ids.contains(&order_id) {
+                    totals
+                        .refused_orders
+                        .entry(order_id)
+                        .or_insert(refusal.reason);
+                }
+            }
+            None => {
+                for order_id in order_ids {
+                    totals
+                        .refused_orders
+                        .entry(order_id.clone())
+                        .or_insert_with(|| refusal.reason.clone());
+                }
             }
         }
     }
