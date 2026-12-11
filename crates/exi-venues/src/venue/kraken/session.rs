@@ -217,8 +217,11 @@ impl SessionVenue for KrakenSession {
             KrakenWsRoute::Futures => (
                 Some(Heartbeat {
                     interval: self.config.heartbeat_interval,
-                    // Read silence replaces the connection first; sending a ping
-                    // does not extend the time allowed without a received frame.
+                    // A silent connection reaches its read-idle bound before the
+                    // ping's own deadline. A connection still receiving frames
+                    // renews that bound, so an unanswered ping then replaces it
+                    // when its deadline passes. Sending a ping does not extend
+                    // the time allowed without a received frame.
                     timeout: self.config.futures_read_idle_timeout,
                     ping: Self::ping,
                 }),

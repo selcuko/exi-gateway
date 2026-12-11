@@ -72,6 +72,17 @@ fails instead of hanging. A loopback venue's own delay before it answers is a
 timer, and the clock may move to it. With nothing in transit, the clock may
 move to the next timer.
 
+The Kraken futures session case, `exi-suite/tests/kraken_keepalive.rs`, reads an
+`exi-public-keepalive-probe/1` capture; `corpora/README.md` owns that schema
+and its files. A loopback peer replays the captured subscription
+acknowledgement and snapshot, withholds Kraken's unsolicited server pings so
+only EXI's own heartbeat is tested, answers the first three pings with the
+captured protocol pongs, then stops answering. The case asserts one connection
+epoch, one acknowledgement, one snapshot, four pings, three pongs, and that the
+unanswered ping loses to the Futures read-idle replacement. It judges one
+retained protocol sample, not a live venue session; the shared driver's timer
+matrix stays in `session_timers.rs`.
+
 The supplement-epoch, catalog-miss, catalog-ban, KuCoin bucket-grid and
 history-reserve cases in `core_runtime.rs` and `venues_b.rs`, and the catalog
 discovery cases in `exi-gateway`'s `boot.rs`, also run on a paused clock. From
@@ -740,7 +751,8 @@ or event the venue might publish.
 
 - A misassignment inside one frame that keeps both values within the magnitude
   band and breaks no book rule.
-- Behavior only a live venue shows: subscription limits, keepalive, signing.
+- Behavior only a live venue session shows: subscription limits, signing, and
+  keepalive against a real venue's own timing.
 - Live private authentication and account effects. Unit cases can judge private
   decoding against explicitly labelled documentation examples; Bybit execution
   types use retained REST and stream examples with documented-type controls.

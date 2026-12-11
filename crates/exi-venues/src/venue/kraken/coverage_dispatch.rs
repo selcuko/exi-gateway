@@ -521,19 +521,9 @@ pub(super) async fn execute(
     match call {
         ExecutionCall::EditOrder(r) => {
             let selector = r.order.as_ref().expect("validated selector");
-            let before = read_order(&c, selector, now).await?;
-            // AmendOrder states only amend_id: the identity comes from this native read.
-            if let Some(reference) = &before.order {
-                if let (Some(id), Some(client)) =
-                    (&reference.exchange_order_id, &reference.client_order_id)
-                {
-                    c.order_ids
-                        .lock()
-                        .map_err(|_| crate::venue::dispatch::dependency_failure(c.mutation))?
-                        .client_order_ids
-                        .insert(id.clone(), client.clone());
-                }
-            }
+            // AmendOrder states only amend_id; this native read remembers the
+            // order's identity in the order-id cache for the acknowledgement.
+            read_order(&c, selector, now).await?;
             let body = send_kraken(
                 c.client,
                 c.authority,
