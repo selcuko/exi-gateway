@@ -131,8 +131,12 @@ the session.
 
 The lane's `PublicSupplementPoller` reads each REST-served feed at the shortest of its key's
 snapshot cadence and the refresh intervals open streams declare, and nothing
-else. A failing feed backs off by doubling up to an hour; a success resets it.
-A read EXI's own REST budget defers is not a failure: the feed is asked again
+else. A failed read is retried one second later. The delay doubles for each
+further consecutive failure, up to an hour; after it passes the feed's
+interval, the feed is read less often than it asked. A success resets it and
+rejoins the cadence. The short first retry keeps a transient failure at the
+start of a feed's life from leaving the feed unread for a whole interval. A
+read EXI's own REST budget defers is not a failure: the feed is asked again
 once the budget allows, at least a second later, with no problem reported and
 its failure streak unchanged. The poller classifies each read as trading or
 ordinary from the declared demand of the feed, or of the delta feed a snapshot
