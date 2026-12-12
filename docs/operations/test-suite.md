@@ -500,11 +500,14 @@ capture with both controls starts three EXI processes plus one per applicable
 subscription trial:
 one for the full run, then two for the concurrent demand and read controls, then
 one per concurrent subscription trial. The reports print in discovery order.
-Until every demanded feed has reached its second connected epoch, the
-three-minute bound resets only when a demanded feed reaches that epoch for the
-first time. Each feed can reset it once; market events, later epochs, repeated
-status and gap items do not extend it. Expiry before all feeds reconnect fails
-the replay instead of judging it.
+Until every demanded feed has reported a connected epoch above the first
+connection's epoch, the three-minute bound resets only when a demanded feed
+does so for the first time. A loaded host can miss the first connection's
+connected status; the reconnect's epoch still proves the reconnect, so one
+epoch above the first connection is the evidence rather than two observed
+epochs. Each feed can reset the bound once; market events, later epochs,
+repeated status and gap items do not extend it. Expiry before all feeds
+reconnect fails the replay instead of judging it.
 
 Once every demanded feed has reconnected, the full run ends on completion:
 EXI has finished with every frame loopback wrote, and the suite holds every
@@ -524,8 +527,11 @@ uncounted and hold the run until its bound, which names how many frames EXI
 applied. No retained capture or trial does either.
 
 Completion cannot hold while loopback's script still runs: while a connection
-is still writing its frames, or a connection loopback closed after its first
-pass has not been replaced by EXI's reconnect. Once the script has finished,
+is still writing its frames, or a route loopback closed after its first
+connection has not been replaced by EXI's reconnect. Loopback counts a route's
+physical connections, not the subscription set its 100 ms settle collected, so
+a subscription burst a loaded host splits cannot leave a completed route
+looking unreplaced. Once the script has finished,
 the suite reads EXI's `/metrics` every 20 ms. Completion holds when EXI's count
 for the capture's venue and market equals loopback's and then, in a later
 scrape, the suite's stream reports an empty queue in
@@ -581,7 +587,11 @@ read it starts, is read only where the table waits for it. No stage waits for
 an EXI deadline. Two short fixed waits remain: loopback lets a new
 connection's remaining subscription requests arrive for 100 ms before it
 writes data, and EXI waits 125 to 250 ms before each reconnect, which every
-full run and every stage marked R includes.
+full run and every stage marked R includes. The 100 ms settle no longer
+decides a connection's generation, so a split burst delays no stage's end.
+Coinbase spot reads subscription requests until one second of silence, ten
+times the former wait, so a subscription a loaded host delivers slowly is read
+rather than reported as a missing one.
 
 DataFirst still depends on the real clock. It withholds the target
 subscription's acknowledgement on the first connection in stage 0 until the
@@ -697,6 +707,10 @@ and the operator's initial transport-fact snapshot followed by stream changes.
 A reordered pair of retained deltas exercises the raw relay's venue-order rule.
 These depth cases establish Bybit behavior; the eight-venue Rust replay keeps
 its existing Trade/BBO coverage and limits.
+
+The SDK cases wait up to 180 seconds for one stream item. That bound is a
+hang detector rather than a timing requirement, and it leaves room for a host
+that runs the tier several times slower than its peers.
 
 One case runs in the SDK tier's `Surface` class, so its setup opens a client on
 the loopback EXI, but it sends no request and never reaches a venue. It builds a

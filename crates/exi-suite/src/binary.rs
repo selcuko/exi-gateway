@@ -489,7 +489,14 @@ fn findings(
                 format!("no event reached the consumer for demanded retained subject: {feed}"),
             ));
         }
-        if observed.epochs.get(feed).map_or(0, BTreeSet::len) < 2 {
+        // A loaded host can miss the first connection's connected status, so
+        // the reconnect's epoch above 1 is the evidence, not two observed
+        // epochs.
+        if !observed
+            .epochs
+            .get(feed)
+            .is_some_and(|epochs| epochs.iter().any(|epoch| *epoch > 1))
+        {
             failures.push((
                 "epoch",
                 format!("feed did not report a new connected epoch after the forced close: {feed}"),
@@ -1175,6 +1182,10 @@ async fn collect(
     let mut stage_start = 0;
     let mut requested_in_stage = false;
     let mut connected: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    // Each feed renews the stall bound once, when it first reports a connected
+    // epoch above the first connection's epoch 1. A missed first status does
+    // not hide the reconnect.
+    let mut progressed: BTreeSet<String> = BTreeSet::new();
     let mut all_connected = wanted.is_empty();
     loop {
         if !completes && all_connected {
@@ -1323,8 +1334,12 @@ async fn collect(
                         {
                             let feed = feed_id(key)?;
                             if wanted.contains(&feed) {
-                                let epochs = connected.entry(feed).or_default();
-                                if epochs.insert(status.connection_epoch) && epochs.len() == 2 {
+                                let epoch = status.connection_epoch;
+                                let epochs = connected.entry(feed.clone()).or_default();
+                                if epochs.insert(epoch)
+                                    && epoch > 1
+                                    && progressed.insert(feed)
+                                {
                                     last_progress = Instant::now();
                                 }
                             }
@@ -1339,9 +1354,11 @@ async fn collect(
                 if trial == "read" && event {
                     break;
                 }
-                all_connected = wanted
-                    .iter()
-                    .all(|feed| connected.get(feed).is_some_and(|epochs| epochs.len() > 1));
+                all_connected = wanted.iter().all(|feed| {
+                    connected
+                        .get(feed)
+                        .is_some_and(|epochs| epochs.iter().any(|epoch| *epoch > 1))
+                });
                 if all_connected && awaited.is_none() {
                     awaited = Some(Instant::now());
                 }
@@ -1591,7 +1608,7 @@ async fn one(
         observed
             .epochs
             .values()
-            .filter(|epochs| epochs.len() > 1)
+            .filter(|epochs| epochs.iter().any(|epoch| *epoch > 1))
             .count()
     );
     emit!(&mut output, "      judged: requested feed admission, consumer delivery, connected-epoch advancement{}{}",if non_json {""} else {", stated prices"},if partial {", no composite after authentic one-sided reconnect input"} else {""});
@@ -1788,7 +1805,7 @@ async fn one(
                 && observed
                     .epochs
                     .get(*feed)
-                    .is_some_and(|epochs| epochs.len() > 1)
+                    .is_some_and(|epochs| epochs.iter().any(|epoch| *epoch > 1))
                 && observed.events.iter().any(|event| {
                     event
                         .feed_key
