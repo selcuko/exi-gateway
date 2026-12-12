@@ -3433,7 +3433,7 @@ where
 
 /// A consumer's kline read waits for two rate permits and sends two venue
 /// requests: the venue clock, then the candles. The loopback venue sends each
-/// answer's headers 550 ms after the request and its body 1 s later.
+/// answer's headers 550 ms after the request and its body 2 s later.
 #[tokio::test]
 async fn venue_rest_reads_have_permit_and_request_spans_and_a_response_time() {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -3441,7 +3441,7 @@ async fn venue_rest_reads_have_permit_and_request_spans_and_a_response_time() {
     use tracing_subscriber::layer::SubscriberExt;
 
     const HEADERS_AFTER: Duration = Duration::from_millis(550);
-    const BODY_AFTER: Duration = Duration::from_millis(1_000);
+    const BODY_AFTER: Duration = Duration::from_millis(2_000);
     fn epoch_ms() -> i64 {
         i64::try_from(
             SystemTime::now()
@@ -3579,9 +3579,12 @@ async fn venue_rest_reads_have_permit_and_request_spans_and_a_response_time() {
     let value = |series: String| exposition_value(&text, &series);
     for item in ["get_exchange_time", "get_historical_klines"] {
         let cell = format!(r#"venue="binance",market="futures",item="{item}""#);
-        // The response time ends at the headers: 550 ms lies above 0.5 s, and a
-        // loaded runner has 450 ms before 1 s; through the body it would be 1.55 s.
-        for (le, count) in [("0.5", 0.0), ("1", 1.0), ("+Inf", 1.0)] {
+        // The response time ends at the headers. The 550 ms headers lie above
+        // 0.5 s; the 1.55 s sum bound leaves a loaded runner a full second of
+        // scheduling slack where the former 1 s bucket left 450 ms. The body
+        // follows 2 s later, so a measurement through it would be 2.55 s and
+        // land in the 5 s bucket, past both bounds.
+        for (le, count) in [("0.5", 0.0), ("1.5", 1.0), ("2.5", 1.0), ("+Inf", 1.0)] {
             assert_eq!(
                 value(format!(r#"{histogram}_bucket{{{cell},le="{le}"}}"#)),
                 count
@@ -3589,7 +3592,7 @@ async fn venue_rest_reads_have_permit_and_request_spans_and_a_response_time() {
         }
         assert_eq!(value(format!("{histogram}_count{{{cell}}}")), 1.0);
         let sum = value(format!("{histogram}_sum{{{cell}}}"));
-        assert!((0.55..=1.0).contains(&sum), "{sum}");
+        assert!((0.55..=1.55).contains(&sum), "{sum}");
         assert_eq!(
             value(format!(
                 r#"exi_venue_inputs_total{{venue="binance",market="futures",surface="rest",item="{item}",outcome="decoded"}}"#
