@@ -242,15 +242,13 @@ pub async fn execute_kraken(
                 )
                 .map_err(|error| decode_error(None, Some(&error)))?
             };
-            // An open order EXI cannot express cannot be cancelled by it; no
-            // cancel is sent.
-            if let Some(refused) = batch.refused_rows.first() {
-                tracing::warn!(row = %refused.row, "Kraken cancel-all found an open order it cannot express");
-                return Err(decode_error(None, None));
-            }
             // The spot market has no per-instrument cancel-all: every listed
             // order gets its own cancel, and each cancel's answer is reported.
-            let mut results = Vec::with_capacity(batch.orders.len());
+            // An open order EXI cannot express cannot be cancelled by it and
+            // must not block the orders it can express; that row's own refusal
+            // is reported beside them, and no cancel is sent for it.
+            let mut results =
+                Vec::with_capacity(batch.orders.len().saturating_add(batch.refused_rows.len()));
             for order in batch.orders {
                 let reference = order.order.ok_or_else(|| decode_error(None, None))?;
                 let exchange_order_id = reference
@@ -278,6 +276,31 @@ pub async fn execute_kraken(
                 )
                 .await;
                 results.push(cancel_leg_result(outcome));
+            }
+            for refusal in batch.refused_rows {
+                tracing::warn!(row = %refusal.row, "Kraken cancel-all found an open order it cannot express");
+                let reason = refusal
+                    .problem
+                    .as_ref()
+                    .map(|problem| format!("{}: {}", problem.title, problem.detail))
+                    .unwrap_or_default();
+                let problem = crate::venue::language::problem(
+                    crate::venue::language::EXECUTION_ERROR_BASE + 9,
+                    v1::ProblemCategory::Capability,
+                    "Kraken open order row is not expressible",
+                    &format!(
+                        "Kraken could not express this open order and sent no cancel for it: {}; {reason}",
+                        refusal.row
+                    ),
+                    v1::RetryDisposition::Terminal,
+                );
+                results.push(v1::CancelOrderResult {
+                    outcome: Some(v1::cancel_order_result::Outcome::Failure(terminal_failure(
+                        problem,
+                    ))),
+                    record_problem: None,
+                    identity_reads: Vec::new(),
+                });
             }
             Ok(cancel_all_reply(results, now))
         }

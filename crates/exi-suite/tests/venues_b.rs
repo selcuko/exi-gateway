@@ -10649,3 +10649,274 @@ fn kucoin_public_required_members_refuse_as_missing() {
         }
     }
 }
+
+/// Rule: MEXC refuses an account-configuration setting it cannot apply with the setting's own
+/// operation, not an unspecified one, so the typed refusal survives contract validation.
+/// Owner: MEXC account-configuration adapter.
+/// Interface: `VenueAccountConfiguration::apply_account_configuration` against a loopback
+/// open-position answer.
+/// Inputs: a margin-mode setting, a position-mode setting that names an instrument, and a
+/// leverage setting whose open-position answer lists neither side.
+/// Must observe: each refusal is an `Unsupported` failure naming SET_MARGIN_MODEL,
+/// DERIVATIVES_CONFIGURATION and SET_LEVERAGE respectively, and each validates whole.
+/// Proof limit: refusals only; no MEXC mutation is attempted.
+#[tokio::test]
+async fn mexc_account_configuration_refusals_name_their_operation() {
+    let account = v1::AccountIdentity {
+        venue: v1::ExiVenue::Mexc as i32,
+        account_uid: "offline-mexc-account".to_owned(),
+    };
+    let (origin, server) = serve_http_once(r#"{"success":true,"code":0,"data":[]}"#).await;
+    let config = config_for(
+        v1::ExiVenue::Mexc,
+        &account.account_uid,
+        VenueCredentials {
+            api_key: SecretValue::new("offline-mexc-key".to_owned()),
+            api_secret: SecretValue::new("offline-mexc-secret".to_owned()),
+            api_passphrase: None,
+        },
+        origin,
+    );
+    let administration = venue_registry::venue(v1::ExiVenue::Mexc)
+        .expect("MEXC is registered")
+        .account_configuration(Some((
+            &config,
+            authority_for(&config, &account, WallClock::System),
+        )))
+        .expect("MEXC account configuration builds")
+        .expect("MEXC declares account configuration");
+    let scope = v1::ExecutionAccountScope {
+        account: Some(account.clone()),
+        wallet: v1::WalletKind::Futures as i32,
+    };
+    let instrument = v1::InstrumentIdentity {
+        instrument_id: "instrument://mexc/futures/ETHUSDT".to_owned(),
+        venue: v1::ExiVenue::Mexc as i32,
+        market_type: v1::MarketType::Futures as i32,
+        venue_symbol: "ETHUSDT".to_owned(),
+    };
+    let context = v1::ExecutionContext {
+        account: Some(account),
+        namespace: "alpha".to_owned(),
+    };
+    let apply = |command_id: &str, setting: v1::apply_account_configuration_request::Setting| {
+        let request = v1::ApplyAccountConfigurationRequest {
+            mutation: Some(v1::MutationIdentity {
+                namespace: Some("alpha".to_owned()),
+                command_id: command_id.to_owned(),
+                context: Some(Box::new(context.clone())),
+            }),
+            account_scope: Some(scope.clone()),
+            setting: Some(setting),
+        };
+        request
+            .validate_contract()
+            .expect("the settings apply satisfies the EXI contract");
+        request
+    };
+    let refused_operation = |result: v1::ApplyAccountConfigurationResult| -> i32 {
+        let Some(v1::apply_account_configuration_result::Outcome::Failure(failure)) =
+            result.outcome
+        else {
+            panic!("the unsupported setting is refused")
+        };
+        failure
+            .validate_contract()
+            .expect("the refusal is a valid contract response");
+        let Some(v1::operation_failure::Failure::Unsupported(unsupported)) = failure.failure else {
+            panic!("the refusal is typed as unsupported")
+        };
+        unsupported.operation
+    };
+
+    let margin = apply(
+        "offline-mexc-margin",
+        v1::apply_account_configuration_request::Setting::MarginMode(
+            v1::AccountMarginModeSetting {
+                instrument: Some(instrument.clone()),
+                margin_mode: v1::MarginMode::Isolated as i32,
+            },
+        ),
+    );
+    assert_eq!(
+        refused_operation(
+            administration
+                .apply_account_configuration("offline-mexc-client", &margin)
+                .await
+        ),
+        v1::ExecutionOperation::SetMarginModel as i32
+    );
+
+    let position = apply(
+        "offline-mexc-position",
+        v1::apply_account_configuration_request::Setting::PositionMode(
+            v1::AccountPositionModeSetting {
+                instrument: Some(instrument.clone()),
+                position_mode: v1::PositionMode::OneWay as i32,
+            },
+        ),
+    );
+    assert_eq!(
+        refused_operation(
+            administration
+                .apply_account_configuration("offline-mexc-client", &position)
+                .await
+        ),
+        v1::ExecutionOperation::DerivativesConfiguration as i32
+    );
+
+    let leverage = apply(
+        "offline-mexc-leverage",
+        v1::apply_account_configuration_request::Setting::Leverage(v1::AccountLeverageSetting {
+            instrument: Some(instrument),
+            long_leverage: Some(exact_decimal("10")),
+            short_leverage: Some(exact_decimal("10")),
+        }),
+    );
+    assert_eq!(
+        refused_operation(
+            administration
+                .apply_account_configuration("offline-mexc-client", &leverage)
+                .await
+        ),
+        v1::ExecutionOperation::SetLeverage as i32
+    );
+    let request = server.await.expect("MEXC loopback server finishes");
+    assert!(
+        !request.is_empty(),
+        "the leverage refusal reads the open positions first"
+    );
+}
+
+/// Rule: a Kraken Spot whole-account cancel-all cancels every open order it can express and
+/// reports each open row it cannot express, instead of sending no cancel at all.
+/// Owner: Kraken execution dispatch.
+/// Interface: `VenueExecution::execute` for `CancelAllOrders` against loopback answers.
+/// Inputs: `corpora/kraken/deterministic/spot-open-orders-cancel-all.body`: two expressible
+/// limit orders and one stop-loss row EXI cannot express; the documented CancelOrder answer and
+/// `spot-query-canceled-orders-cancel-all.body` for each cancel's identity read.
+/// Must observe: two cancelled results, one terminal failure naming the stop-loss row, every
+/// result valid, and cancel requests for both expressible orders and none for the refused one.
+/// Proof limit: synthetic answers only; no Kraken account is read or changed.
+#[cfg(feature = "corpora")]
+#[tokio::test]
+async fn kraken_spot_cancel_all_cancels_expressible_orders_beside_a_refused_row() {
+    use exi_venues::venue::language::{CallScope, ExecutionCall, ExecutionReply};
+    const OPEN: &str =
+        include_str!("../../../corpora/kraken/deterministic/spot-open-orders-cancel-all.body");
+    const CANCEL: &str =
+        include_str!("../../../corpora/kraken/deterministic/spot-cancel-order.body");
+    const CANCELED: &str = include_str!(
+        "../../../corpora/kraken/deterministic/spot-query-canceled-orders-cancel-all.body"
+    );
+    let account = v1::AccountIdentity {
+        venue: v1::ExiVenue::Kraken as i32,
+        account_uid: "offline-kraken-account".to_owned(),
+    };
+    let (origin, server) =
+        serve_http_sequence(vec![OPEN, CANCEL, CANCELED, CANCEL, CANCELED]).await;
+    let config = config_for(
+        v1::ExiVenue::Kraken,
+        &account.account_uid,
+        VenueCredentials {
+            api_key: SecretValue::new("offline-kraken-key".to_owned()),
+            api_secret: SecretValue::new(BASE64.encode(b"offline Kraken cancel-all secret")),
+            api_passphrase: None,
+        },
+        origin,
+    );
+    let execution = execution_for(v1::ExiVenue::Kraken, &config, &account, WallClock::System);
+    let context = v1::ExecutionContext {
+        account: Some(account.clone()),
+        namespace: "alpha".to_owned(),
+    };
+    let instrument = captured_instrument(&CAPTURES[0]);
+    let request = v1::CancelAllOrdersRequest {
+        mutation: Some(v1::MutationIdentity {
+            namespace: Some("alpha".to_owned()),
+            command_id: "offline-kraken-cancel-all".to_owned(),
+            context: Some(Box::new(context.clone())),
+        }),
+        account_scope: Some(v1::ExecutionAccountScope {
+            account: Some(account.clone()),
+            wallet: v1::WalletKind::Spot as i32,
+        }),
+        instrument: Some(instrument),
+        whole_account: Some(true),
+    };
+    request
+        .validate_contract()
+        .expect("the cancel-all request satisfies the EXI contract");
+    let call = ExecutionCall::CancelAllOrders(request);
+    let mut fill_history = None;
+    let reply = execution
+        .execute(
+            CallScope::new("offline-kraken-client", None).with_execution_context(Some(&context)),
+            &account,
+            &call,
+            None,
+            &mut fill_history,
+            &NoRecordedOrders,
+        )
+        .await
+        .unwrap_or_else(|_| panic!("the cancel-all answers its loopback sequence"));
+    let ExecutionReply::CancelAllOrders(result) = reply else {
+        panic!("Kraken cancel-all answered another operation")
+    };
+    let Some(v1::cancel_all_orders_result::Outcome::Canceled(success)) = result.outcome else {
+        panic!("Kraken cancel-all reported a command failure")
+    };
+    success
+        .validate_contract()
+        .expect("the cancel-all answer satisfies the contract");
+    let cancelled = success
+        .results
+        .iter()
+        .filter_map(|result| match &result.outcome {
+            Some(v1::cancel_order_result::Outcome::Canceled(success)) => success
+                .order
+                .as_ref()
+                .and_then(|order| order.order.as_ref())
+                .and_then(|reference| reference.exchange_order_id.as_deref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cancelled,
+        ["OKRAAA-AAAAA-AAAAAA", "OKRCCC-CCCCC-CCCCCC"],
+        "every expressible order is cancelled in the list's order"
+    );
+    let refused = success
+        .results
+        .iter()
+        .filter_map(|result| match &result.outcome {
+            Some(v1::cancel_order_result::Outcome::Failure(failure)) => Some(failure),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(refused.len(), 1, "the unexpressible row is reported once");
+    refused[0]
+        .validate_contract()
+        .expect("the row refusal satisfies the contract");
+    let detail = refused[0]
+        .failure
+        .as_ref()
+        .and_then(|failure| match failure {
+            v1::operation_failure::Failure::Terminal(terminal) => terminal.problem.as_ref(),
+            _ => None,
+        })
+        .map(|problem| problem.detail.as_str())
+        .unwrap_or_default();
+    assert!(
+        detail.contains("OKRDDD-DDDDD-DDDDDD") && detail.contains("stop-loss"),
+        "the refusal names the row it could not express: {detail}"
+    );
+    for request in server.await.expect("Kraken loopback server finishes") {
+        let (line, _, body) = request_parts(&request);
+        let body = String::from_utf8_lossy(body);
+        assert!(
+            !body.contains("OKRDDD-DDDDD-DDDDDD"),
+            "no cancel is sent for the refused row: {line}"
+        );
+    }
+}

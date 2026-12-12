@@ -113,3 +113,12 @@ capture_source = "Spot AssetPairs answer"
 bytes = 272
 sha256 = "69bfa3d854b1e0e5440cc38b23059493ed9219480b2fab9f31d259c09a71913a"
 capture_source = "Futures instruments answer"
+
+
+[files."spot-open-orders-cancel-all.body"]
+bytes = 1504
+sha256 = "def5bed9d3e99de26fc8c7e9cd1386bad4473e3f19c558b06dbc96fe3a606bf8"
+
+[files."spot-query-canceled-orders-cancel-all.body"]
+bytes = 1098
+sha256 = "39ef07fd5f6822abeda93820138d5d7a9c92fed141edf19236822416d11f2ca0"

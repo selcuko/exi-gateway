@@ -355,11 +355,11 @@ request does not select, so that request is refused. Margin-mode changes,
 position-margin movement and the disabled risk-level mutation are outside the
 represented setting actions.
 
-Several of these refusals name no operation, so EXI's own response check
-rejects them and the consumer receives gRPC `INTERNAL` instead of the typed
-refusal: the read and the apply on a wallet that is not futures, a position
-mode with an instrument, a leverage that lacks a position target, and any
-margin mode.
+Each refusal names the setting operation it cannot serve:
+`DERIVATIVES_CONFIGURATION` for a wallet that is not futures and for a
+position mode that names an instrument, `SET_LEVERAGE` for a leverage setting
+without a native position target, and `SET_MARGIN_MODEL` for any margin-mode
+change.
 
 Closed-position notifications support the explicit position-history opt-in.
 The published plan/stop filter names lack frame schemas, so their conditional
