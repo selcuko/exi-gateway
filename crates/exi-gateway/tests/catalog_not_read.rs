@@ -12,7 +12,10 @@ use exi_gateway::scheduler::SafetyReservations;
 use exi_gateway::venue::CATALOG_NOT_DISCOVERED_ERROR_ID;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The stated wall clock every case uses, so no request or loopback answer
+/// depends on the host clock.
+const WALL_CLOCK_MS: i64 = 1_791_434_672_138;
 
 fn instrument(venue: v1::ExiVenue, market: v1::MarketType) -> v1::InstrumentIdentity {
     v1::InstrumentIdentity {
@@ -23,14 +26,8 @@ fn instrument(venue: v1::ExiVenue, market: v1::MarketType) -> v1::InstrumentIden
     }
 }
 
-fn now_ms() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("the clock is after the epoch")
-            .as_millis(),
-    )
-    .expect("the clock fits milliseconds")
+fn wall_clock_ms() -> i64 {
+    WALL_CLOCK_MS
 }
 
 /// A loopback origin that answers every request with OKX's server time.
@@ -44,7 +41,7 @@ fn okx_time_origin() -> url::Url {
             let _ = stream.read(&mut request);
             let body = format!(
                 r#"{{"code":"0","msg":"","data":[{{"ts":"{}"}}]}}"#,
-                now_ms()
+                wall_clock_ms()
             );
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -97,7 +94,7 @@ fn source(epoch_value: i64) -> v1::Timestamp {
 
 fn hour_ago() -> (i64, i64) {
     let hour = 3_600_000;
-    let end = now_ms() / hour * hour - hour;
+    let end = wall_clock_ms() / hour * hour - hour;
     (end - hour, end)
 }
 

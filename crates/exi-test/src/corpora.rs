@@ -15,6 +15,16 @@ pub fn root() -> PathBuf {
     )
 }
 
+/// The corpora directory: `EXI_CORPORA` when it is set, otherwise the
+/// checkout's `corpora/`, so a case that also runs over the repository's
+/// fixtures needs no environment.
+pub fn dir() -> PathBuf {
+    std::env::var_os("EXI_CORPORA").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpora"),
+        PathBuf::from,
+    )
+}
+
 /// The bytes of the capture file at `relative` under the corpora directory.
 pub fn read(relative: impl AsRef<Path>) -> Vec<u8> {
     let path = root().join(relative);

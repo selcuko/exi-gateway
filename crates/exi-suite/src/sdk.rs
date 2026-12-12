@@ -1,6 +1,6 @@
 //! SDK calls against the same unmodified binary and loopback venue as replay.
 
-use crate::binary::{launch, JUDGE_DEADLINE};
+use crate::binary::launch;
 use crate::evidence::{self, CorpusKind};
 use base64::Engine;
 use exi_contract::v1;
@@ -9,6 +9,11 @@ use serde_json::{json, Value};
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::Command;
+
+/// How long one stream item may take. This is a hang detector, not a timing
+/// requirement: a loaded host has run the tier four to five times slower than
+/// its peers, so the binary tier's stage bound leaves too little room.
+const ITEM_DEADLINE_SECONDS: u64 = 180;
 
 pub fn run(exi: PathBuf, root: PathBuf) -> Result<bool, Box<dyn Error>> {
     let directories = if root.join("manifest.toml").is_file() {
@@ -85,7 +90,7 @@ pub fn run(exi: PathBuf, root: PathBuf) -> Result<bool, Box<dyn Error>> {
                 "successor_target": successor.endpoint.trim_start_matches("http://"),
                 "successor_venue": successor.venue_endpoint,
                 "successor_log": successor.root.join("exi.log"),
-                "observation_seconds": JUDGE_DEADLINE.as_secs(),
+                "observation_seconds": ITEM_DEADLINE_SECONDS,
                 "feeds": feeds,
                 "frames": frames,
                 "catalogs": catalogs,

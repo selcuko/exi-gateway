@@ -177,9 +177,10 @@ pub fn capture_frames(path: &Path) -> Vec<Vec<u8>> {
     frames
 }
 
-/// The retained captures' directory.
+/// The retained captures' directory: `EXI_CORPORA` when set, else the
+/// checkout's `corpora/`, as every other retained-capture case reads it.
 pub fn corpora() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpora")
+    exi_test::corpora::dir()
 }
 
 /// Raw deflate of one message with the tail removed. Without a kept context

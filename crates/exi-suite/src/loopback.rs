@@ -215,8 +215,8 @@ impl Plan {
     }
 
     /// Whether every connection's script has finished: none is still writing
-    /// its scripted frames and, without playback control, every connection
-    /// closed after its first generation has been replaced by EXI's reconnect.
+    /// its scripted frames and, without playback control, every route that
+    /// carried a connection has been replaced by EXI's reconnect.
     pub(crate) fn finished(&self) -> Result<bool, Box<dyn Error>> {
         if self.writing.load(Ordering::SeqCst) > 0 {
             return Ok(false);
@@ -439,6 +439,11 @@ fn subscription_identity(text: &str) -> Result<String, Box<dyn Error + Send + Sy
     Ok(request.to_string())
 }
 
+/// The generation of a physical connection on its route. The route alone keys
+/// it: the settle before data can split a subscription burst on a loaded host,
+/// and a key built from that partial set would never recur, so a completed run
+/// would keep counting a route EXI had already replaced. The stream judges
+/// each feed's own reconnect.
 fn connection_generation(
     plan: &Plan,
     route: &str,
@@ -447,12 +452,18 @@ fn connection_generation(
     if subscriptions.is_empty() {
         return Err("physical connection supplied no subscription subjects".into());
     }
-    let key = format!("{route}|{}", serde_json::to_string(subscriptions)?);
-    let mut connections = plan
-        .connections
+    next_route_generation(&plan.connections, route)
+}
+
+/// Counts one physical connection on `route`.
+fn next_route_generation(
+    connections: &Mutex<BTreeMap<String, usize>>,
+    route: &str,
+) -> Result<usize, Box<dyn Error + Send + Sync>> {
+    let mut connections = connections
         .lock()
         .map_err(|_| "connection counter poisoned")?;
-    let count = connections.entry(key).or_default();
+    let count = connections.entry(route.to_owned()).or_default();
     *count += 1;
     Ok(*count)
 }
@@ -488,9 +499,14 @@ async fn coinbase_spot(
         .as_u64()
         .filter(|number| *number > 0)
         .ok_or("spot input has no sequence space for its missing subscription control")?;
+    // EXI writes its subscription requests back to back, but a loaded host can
+    // preempt it between them. A second of silence is ten times the previous
+    // wait and far above the observed slowdown, so a slow subscription is read
+    // rather than reported as a missing one.
+    const SUBSCRIPTION_SETTLE: Duration = Duration::from_secs(1);
     let mut subscriptions = serde_json::Map::new();
     loop {
-        let next = tokio::time::timeout(Duration::from_millis(100), socket.next()).await;
+        let next = tokio::time::timeout(SUBSCRIPTION_SETTLE, socket.next()).await;
         let Ok(Some(Ok(message))) = next else {
             break;
         };
@@ -751,7 +767,9 @@ async fn connection(
             }
         }
         // Let the remaining subscription controls arrive before data; this
-        // changes no captured fact and serves no captured stale request id.
+        // changes no captured fact and serves no captured stale request id. It
+        // does not decide the connection generation, so a burst a loaded host
+        // splits after it changes only which subjects this connection listed.
         let settle = tokio::time::sleep(Duration::from_millis(100));
         tokio::pin!(settle);
         loop {
@@ -930,5 +948,21 @@ pub(crate) async fn serve(listener: TcpListener, plan: Arc<Plan>) {
 pub(crate) async fn reject(listener: TcpListener) {
     while let Ok((mut stream, _)) = listener.accept().await {
         let _ = http_reply(&mut stream, 404, b"").await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_generation_counts_physical_connections_on_one_route() {
+        let connections = Mutex::new(BTreeMap::new());
+        assert_eq!(next_route_generation(&connections, "/public").unwrap(), 1);
+        // A reconnect whose subscription burst the settle split still advances
+        // the same route generation; it is not a new connection identity.
+        assert_eq!(next_route_generation(&connections, "/public").unwrap(), 2);
+        assert_eq!(next_route_generation(&connections, "/business").unwrap(), 1);
+        assert_eq!(next_route_generation(&connections, "/public").unwrap(), 3);
     }
 }

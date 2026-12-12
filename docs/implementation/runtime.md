@@ -91,9 +91,11 @@ up in a catalog EXI has not read yet is answered with the retryable problem
 sent. A venue answer that names an instrument of such a catalog refuses the
 read with 7614, or only that row where the read refuses rows one by one; an
 answer to a command already sent stays ambiguous. When the catalog was read and
-lacks the instrument, each path keeps the refusal it had. A request whose path
-reads no catalog, such as an account read answered from the picture, is
-answered whether or not its catalog has been read.
+lacks the instrument, the read is refused before any venue request: the candle,
+mark-price and funding paths answer the unsupported-scope problem 7642, and the
+risk-tier path reports its reader's unresolved instrument as 7646. A request
+whose path reads no catalog, such as an account read answered from the picture,
+is answered whether or not its catalog has been read.
 
 The durable fact store keeps a small connection pool, one connection per
 private source an account can run plus one for commands and reads, and
