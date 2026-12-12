@@ -112,11 +112,14 @@ fill or native execution entry that a private source did not record, whether
 the fact was past its queue or still in it when the source stopped
 ([private path](../implementation/streams.md#private-path)). An entry holds the
 account, wallet and instrument, the oldest fact it covers and that fact's venue
-time, and `earliest`, the venue time the instrument's read starts from. An
-entry that covers a queued fact also carries `queued: true`. EXI removes an
-entry once a correction has read the instrument from there, or once the
-flush writes the instrument's last queued fact when no past-cap fact keeps it.
-EXI rewrites the file whole on each change, so stop EXI before you change the file.
+time, whether every fact it names is a native execution entry, and `earliest`,
+the venue time the instrument's read starts from. An entry that covers a queued
+fact also carries `queued: true`. EXI removes an entry once a correction has
+read the instrument from there and the store answered every fact of that read,
+or once the flush writes the instrument's last queued fact when no past-cap fact
+keeps it; a read that returned only native execution entries carries an entry
+whose every fact is one, and no other. EXI rewrites the file whole on each
+change, so stop EXI before you change the file.
 
 **EXI refuses to start on the file.** The error names the file and why: it
 does not parse whole, or it is a format version this EXI does not read, which a
@@ -126,9 +129,10 @@ without it:
 
 - To repair it, write the entries the kept bytes still show as
   `{"version":1,"entries":[…]}`, each entry with its `selection`, `oldest`,
-  `oldest_time` and `earliest`, and with `queued` when the kept bytes say it,
-  to `private-overflow.json`, and start EXI. For a later version, starting the
-  EXI that wrote it also reads it.
+  `oldest_time` and `earliest`, with `queued` when the kept bytes say it,
+  and with `native_entries_only` when every fact it names is a native execution
+  entry, to `private-overflow.json`, and start EXI. For a later version,
+  starting the EXI that wrote it also reads it.
 - To start without it, start EXI with no `private-overflow.json`. No source
   then reads those instruments for the facts the file named, and no problem
   reports them: a fact the venue still serves stays unrecorded until a read
@@ -137,9 +141,9 @@ without it:
   still serves.
 
 **An entry that cannot clear.** An entry stays while its read cannot complete:
-the venue answers a row EXI cannot express, the source reads only native
-execution entries, or the account's key is gone, which EXI logs at start as an
-entry no source takes up. Its source's problem and gap stay. To dismiss it,
+the venue answers a row EXI cannot express, or the account's key is gone, which
+EXI logs at start as an entry no source takes up. Its source's problem and gap
+stay. To dismiss it,
 first record what the venue still serves with a venue-fresh `GetFillsWindow` of
 the instrument from the entry's `earliest` to now, while the account is served.
 Then stop EXI, copy the file aside, remove the entry from `entries`, and start

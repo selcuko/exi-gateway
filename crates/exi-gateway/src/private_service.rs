@@ -668,6 +668,10 @@ struct OverflowInstrument {
     /// the last of them read and recorded. Coverage read before a fact arrived
     /// does not stand for it.
     earliest: Option<v1::Timestamp>,
+    /// Every fact here is a native execution entry. A native-entry-only fills
+    /// read answers those without proving ordinary fill coverage, so its
+    /// windows can move this evidence on where they cannot move coverage.
+    native_entries_only: bool,
     /// A process before this one held the evidence, so `unqueued` does not
     /// count its facts.
     restored: bool,
@@ -1274,6 +1278,10 @@ impl SourceState {
         {
             Some(instrument) => {
                 instrument.last_ms = now;
+                instrument.native_entries_only &= matches!(
+                    payload,
+                    v1::private_event_payload::Payload::NativeExecutionEntry(_)
+                );
                 let oldest = older(time.as_ref(), instrument.oldest_time.as_ref());
                 if oldest {
                     instrument.oldest_time = time.clone();
@@ -1292,6 +1300,10 @@ impl SourceState {
                     oldest_time: time.clone(),
                     oldest: fact_name(scope, payload),
                     earliest: time,
+                    native_entries_only: matches!(
+                        payload,
+                        v1::private_event_payload::Payload::NativeExecutionEntry(_)
+                    ),
                     restored: false,
                     from_queue: false,
                 });

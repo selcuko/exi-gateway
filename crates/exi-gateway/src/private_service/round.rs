@@ -364,6 +364,29 @@ pub(super) async fn flush_pending(shared: &SourceShared, publisher: &Publisher) 
     }
 }
 
+/// Whether the window from `start` to `end` of `candidate` carries the read
+/// start of `instrument`'s past-cap evidence to its end. An ordinary answered
+/// window carries evidence of either kind. A native-entry-only window answers
+/// only evidence whose every fact is a native entry: it cannot certify that
+/// the ordinary fills of the window were read.
+fn window_carries_evidence(
+    instrument: &OverflowInstrument,
+    candidate: &CorrectionInstrument,
+    start: &v1::Timestamp,
+    end: &v1::Timestamp,
+    native_entries_only: bool,
+) -> bool {
+    if native_entries_only && !instrument.native_entries_only {
+        return false;
+    }
+    let from = instrument.earliest.as_ref().and_then(picture::nanos);
+    candidate == &instrument.selection
+        && matches!(
+            (picture::nanos(start), from, picture::nanos(end)),
+            (Some(start), Some(from), Some(end)) if start <= from && from < end
+        )
+}
+
 pub(super) async fn apply_correction(
     shared: &Arc<SourceShared>,
     publisher: &Publisher,
@@ -505,6 +528,10 @@ pub(super) async fn apply_correction(
     // instrument is read and is never retried, so it does not keep a fact no
     // queue kept unread.
     let mut answered: Vec<(CorrectionInstrument, v1::Timestamp, v1::Timestamp)> = Vec::new();
+    // Native-entry-only windows whose every entry the store answered. They
+    // answer a native entry's past-cap evidence but record no ordinary fills
+    // coverage, so only that evidence may read them as answered.
+    let mut native_answered: Vec<(CorrectionInstrument, v1::Timestamp, v1::Timestamp)> = Vec::new();
     let mut unanswered: Vec<CorrectionInstrument> = Vec::new();
     // Where each instrument's read ended: the end of its last window.
     let mut read_ends: Vec<(CorrectionInstrument, v1::Timestamp)> = Vec::new();
@@ -575,9 +602,20 @@ pub(super) async fn apply_correction(
             }
         }
         if window.native_entries_only {
-            let mut state = shared.state.lock();
-            state.picture.native_entries_only = true;
-            state.picture.gap = true;
+            {
+                let mut state = shared.state.lock();
+                state.picture.native_entries_only = true;
+                state.picture.gap = true;
+                // A native-entry-only history answers for the entries it
+                // returned without recording ordinary fills coverage. The
+                // store answered every fact here when it answered every
+                // entry, and a window EXI could not express holds no answer.
+                if !window_unanswered && window.refused_rows.is_empty() {
+                    native_answered.push((selection.clone(), start.clone(), end.clone()));
+                } else if !unanswered.contains(&selection) {
+                    unanswered.push(selection.clone());
+                }
+            }
             failed.push((
                 selection,
                 dependency_problem("native source-entry correction coverage is not established"),
@@ -699,7 +737,9 @@ pub(super) async fn apply_correction(
     // Only a round that started after the last fact no queue kept overflowed
     // counts for those facts: coverage read before a fact arrived does not
     // stand for it. Each answered window such a round read that covers the
-    // instrument's read start moves that start to the window's end. The
+    // instrument's read start moves that start to the window's end. A
+    // native-entry-only window answers the same way for evidence whose every
+    // fact is a native entry, although it records no ordinary coverage. The
     // evidence leaves once this round has carried the start to the end of the
     // instrument's read and that read did not stop; a fact with no venue time
     // leaves it once such a read answered every fact. Each move and each
@@ -726,17 +766,24 @@ pub(super) async fn apply_correction(
             }
             let mut carried = false;
             for (candidate, start, end) in &answered {
-                let from = instrument.earliest.as_ref().and_then(picture::nanos);
-                if candidate == selection
-                    && matches!(
-                        (picture::nanos(start), from, picture::nanos(end)),
-                        (Some(start), Some(from), Some(end)) if start <= from && from < end
-                    )
-                {
+                if window_carries_evidence(instrument, candidate, start, end, false) {
                     instrument.earliest = Some(end.clone());
                     carried = true;
                 }
             }
+            for (candidate, start, end) in &native_answered {
+                if window_carries_evidence(instrument, candidate, start, end, true) {
+                    instrument.earliest = Some(end.clone());
+                    carried = true;
+                }
+            }
+            let answered_here = answered
+                .iter()
+                .any(|(candidate, _, _)| candidate == selection)
+                || (instrument.native_entries_only
+                    && native_answered
+                        .iter()
+                        .any(|(candidate, _, _)| candidate == selection));
             let read_through = match &instrument.earliest {
                 Some(from) => {
                     carried
@@ -745,12 +792,7 @@ pub(super) async fn apply_correction(
                             (Some(from), Some(end)) if from >= end
                         )
                 }
-                None => {
-                    answered
-                        .iter()
-                        .any(|(candidate, _, _)| candidate == selection)
-                        && !unanswered.contains(selection)
-                }
+                None => answered_here && !unanswered.contains(selection),
             };
             let kept = stopped.contains(selection) || !read_through;
             if !kept {
@@ -795,5 +837,122 @@ pub(super) async fn apply_correction(
             .or(read.evidence_problem)
             .or_else(|| failed_instruments_problem(&failed)),
         fills_pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn selection(instrument_id: &str) -> CorrectionInstrument {
+        CorrectionInstrument {
+            scope: v1::ExecutionAccountScope {
+                account: Some(v1::AccountIdentity {
+                    venue: v1::ExiVenue::Coinbase as i32,
+                    account_uid: "round-evidence".into(),
+                }),
+                wallet: v1::WalletKind::Spot as i32,
+            },
+            instrument: v1::InstrumentIdentity {
+                venue: v1::ExiVenue::Coinbase as i32,
+                market_type: v1::MarketType::Spot as i32,
+                venue_symbol: "BTC-USD".into(),
+                instrument_id: instrument_id.into(),
+            },
+        }
+    }
+
+    fn time(ms: i64) -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value: ms,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::SourceTransaction as i32,
+        }
+    }
+
+    fn evidence(
+        selection: CorrectionInstrument,
+        earliest: Option<v1::Timestamp>,
+        native_entries_only: bool,
+    ) -> OverflowInstrument {
+        OverflowInstrument {
+            selection,
+            last_ms: 1,
+            oldest_time: earliest.clone(),
+            oldest: "native execution entry entry-1".into(),
+            earliest,
+            native_entries_only,
+            restored: false,
+        }
+    }
+
+    // Rule: a native-entry-only fills read answers a native entry's past-cap
+    // evidence, which is the only evidence it can carry; a fill's evidence
+    // waits for a window that proves ordinary fills coverage
+    // (implementation/streams.md). Control: the same window carries native
+    // evidence and the same native evidence is not carried by a window that
+    // ends before its read start.
+    #[test]
+    fn a_native_entry_only_window_carries_native_evidence_only() {
+        let native = selection("instrument://coinbase/spot/BTC-USD");
+        let fill = native.clone();
+        let (start, end) = (time(1_000), time(2_000));
+        let native_evidence = evidence(native.clone(), Some(time(1_500)), true);
+        let fill_evidence = evidence(fill.clone(), Some(time(1_500)), false);
+
+        assert!(
+            window_carries_evidence(&native_evidence, &native, &start, &end, true),
+            "the answered native-entry-only window carries native evidence"
+        );
+        assert!(
+            !window_carries_evidence(&fill_evidence, &fill, &start, &end, true),
+            "a native-entry-only window does not certify a fill was read"
+        );
+        assert!(
+            window_carries_evidence(&fill_evidence, &fill, &start, &end, false),
+            "an ordinary answered window carries fill evidence"
+        );
+        assert!(
+            !window_carries_evidence(&native_evidence, &native, &time(0), &time(1_200), true),
+            "a window that ends before the read start does not carry it"
+        );
+        assert!(
+            !window_carries_evidence(
+                &native_evidence,
+                &selection("instrument://coinbase/spot/ETH-USD"),
+                &start,
+                &end,
+                true
+            ),
+            "another instrument's window does not carry it"
+        );
+    }
+
+    // Rule: only a window that covers where the evidence's read starts carries
+    // it. Control: the same evidence is carried by a window that starts before
+    // its read start and ends after it.
+    #[test]
+    fn only_a_window_covering_the_read_start_carries_evidence() {
+        let native = selection("instrument://coinbase/spot/BTC-USD");
+        assert!(
+            window_carries_evidence(
+                &evidence(native.clone(), Some(time(1_000)), true),
+                &native,
+                &time(1_000),
+                &time(2_000),
+                true
+            ),
+            "a window that starts at the read start carries it"
+        );
+        assert!(
+            !window_carries_evidence(
+                &evidence(native.clone(), Some(time(2_000)), true),
+                &native,
+                &time(1_000),
+                &time(2_000),
+                true
+            ),
+            "the half-open window does not cover its end"
+        );
     }
 }

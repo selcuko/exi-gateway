@@ -417,7 +417,12 @@ Only a complete window that a round started after the last such fact reads,
 and whose every fact the store answered, moves the read on, and only when it
 covers where the read starts. A fact the store refuses there is reported as a
 refusal and does not hold the read back, because the store refuses it again on
-every read. A row the venue answered that EXI could not express, such as a
+every read. A fills read that returns only native execution entries cannot
+record ordinary fills coverage, so its window moves on only evidence whose
+every fact is a native execution entry, and only when the store answered every
+entry in the window; a fill's evidence still waits for a window that proves
+the ordinary fills were read. A row the venue answered that EXI could not
+express, such as a
 fill whose order EXI could not read, holds the read back, because a later read
 may express it; while such a row stays, the problem and the gap stay with it.
 Coverage only advances over a window whose every fact was recorded, so the
@@ -429,8 +434,9 @@ venue's therefore keeps it until the read reaches the fact's venue time. The
 read finds the fact only while the venue still serves its history. Order and
 transfer updates are always queued, because no correction reads them again.
 
-The evidence outlasts a restart. Each instrument's evidence, the name and
-venue time of its oldest fact and where its read starts, is kept in
+The evidence outlasts a restart. Each instrument's evidence, whether every
+fact it holds is a native execution entry, the name and venue time of its
+oldest fact and where its read starts, is kept in
 `private-overflow.json` under EXI's state root
 ([where state lives](../operations/configuration.md#where-state-lives)),
 outside Postgres, because Postgres is the store that did not answer. Each
