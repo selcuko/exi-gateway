@@ -2459,6 +2459,64 @@ fn the_baseline_equals_the_adopted_schema() {
     });
 }
 
+// Rule: EXI's shape describes an index's validity and readiness, a table's
+// replica identity and a relation's inheritance, so an adopted schema that
+// differs from the baseline in one of them is refused instead of adopted
+// (implementation/runtime.md). Module/interface: schema/shape.sql on a
+// database built from the schema an earlier deployment created. Control: the
+// same properties at their baseline values add no line.
+#[test]
+fn the_shape_describes_index_validity_replica_identity_and_inheritance() {
+    postgres_support::run_on_adopted_schema(|postgres| async move {
+        let client = postgres.client().await;
+        let before = shape(&client).await;
+        assert!(
+            !before.iter().any(|line| {
+                line.contains(" invalid")
+                    || line.contains(" not ready")
+                    || line.contains("replica identity")
+                    || line.starts_with("inherits ")
+            }),
+            "the adopted schema holds these at their baseline values: {before:?}"
+        );
+        client
+            .batch_execute(
+                "UPDATE pg_index SET indisvalid = false
+                     WHERE indexrelid = 'exi.account_corrections_pkey'::regclass;
+                 ALTER TABLE exi.account_corrections REPLICA IDENTITY FULL;
+                 CREATE TABLE exi.account_correction_children ()
+                     INHERITS (exi.account_corrections);",
+            )
+            .await
+            .unwrap();
+        let after = shape(&client).await;
+        assert!(
+            after.iter().any(|line| {
+                line.starts_with("index CREATE UNIQUE INDEX account_corrections_pkey")
+                    && line.ends_with(" invalid")
+            }),
+            "the invalid index states its validity: {after:?}"
+        );
+        assert!(
+            after
+                .iter()
+                .any(|line| line == "relation account_corrections kind r replica identity f"),
+            "the table states its replica identity: {after:?}"
+        );
+        assert!(
+            after
+                .iter()
+                .any(|line| line == "inherits account_correction_children account_corrections"),
+            "the child states its parent: {after:?}"
+        );
+        let observation = FactStore::from_env(1).observe().await;
+        assert!(
+            observation.detail.contains("differs from EXI's baseline"),
+            "a schema that differs in these properties is refused: {observation:?}"
+        );
+    });
+}
+
 // Rule: The rest; a migration waits a bounded time for a lock another session
 // holds and then fails with that reason, so a booting EXI's stored-key load
 // fails and its listener binds instead of waiting. Module/interface:

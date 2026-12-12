@@ -120,7 +120,10 @@ the schema already holds objects, the baseline records itself and changes
 nothing, but only if those objects are exactly the ones it creates.
 `schema/shape.sql` describes the schema one line per relation, column in
 table order, constraint, index, comment, trigger, rule, policy, function and
-type, leaving out owners, grants and storage, and the description must equal
+type, leaving out owners, grants and storage. A relation also states its
+replica identity when it is not the default, and a relation that inherits or
+is a partition states its parent; an index states when it is invalid or not
+ready. The description must equal
 the baseline's line for line. This is how EXI adopts an `exi` schema that a
 deployment built before EXI managed it. Any other schema is refused with its
 first differing line, and the transaction writes nothing.

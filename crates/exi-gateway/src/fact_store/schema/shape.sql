@@ -1,10 +1,14 @@
 -- One line per object of the exi schema and per property that defines it:
 -- relations, columns in table order, constraints, indexes, comments, and any
--- trigger, rule, policy, function or type. Owners, grants, storage and
--- statistics are not part of the shape. EXI's own migration ledger is left
--- out, so a schema reads the same before and after EXI records its baseline.
+-- trigger, rule, policy, function or type. A relation also states its replica
+-- identity when it is not the default, and an index whether it is valid and
+-- ready; a relation that inherits or is a partition states its parent. Owners,
+-- grants, storage and statistics are not part of the shape. EXI's own
+-- migration ledger is left out, so a schema reads the same before and after
+-- EXI records its baseline.
 WITH relations AS (
-    SELECT c.oid, c.relname, c.relkind, c.relpersistence, c.relrowsecurity, c.reloptions
+    SELECT c.oid, c.relname, c.relkind, c.relpersistence, c.relrowsecurity, c.relreplident,
+           c.reloptions
     FROM pg_class AS c
     JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE n.nspname = 'exi'
@@ -25,6 +29,8 @@ SELECT line FROM (
     SELECT concat_ws(' ', 'relation', relname, 'kind ' || relkind::text,
                      CASE WHEN relpersistence <> 'p' THEN 'persistence ' || relpersistence::text END,
                      CASE WHEN relrowsecurity THEN 'row security' END,
+                     CASE WHEN relkind IN ('r', 'p') AND relreplident <> 'd'
+                          THEN 'replica identity ' || relreplident::text END,
                      'options ' || array_to_string(reloptions, ',')) AS line
     FROM relations
     UNION ALL
@@ -44,9 +50,17 @@ SELECT line FROM (
     FROM relations AS r
     JOIN pg_constraint AS k ON k.conrelid = r.oid
     UNION ALL
-    SELECT concat_ws(' ', 'index', pg_get_indexdef(i.indexrelid))
+    SELECT concat_ws(' ', 'index', pg_get_indexdef(i.indexrelid),
+                     CASE WHEN NOT i.indisvalid THEN 'invalid' END,
+                     CASE WHEN NOT i.indisready THEN 'not ready' END,
+                     CASE WHEN i.indisreplident THEN 'replica identity' END)
     FROM relations AS r
     JOIN pg_index AS i ON i.indexrelid = r.oid
+    UNION ALL
+    SELECT concat_ws(' ', 'inherits', child.relname, parent.relname)
+    FROM relations AS child
+    JOIN pg_inherits AS h ON h.inhrelid = child.oid
+    JOIN pg_class AS parent ON parent.oid = h.inhparent
     UNION ALL
     SELECT concat_ws(' ', 'comment', r.relname || COALESCE('.' || a.attname, ''), d.description)
     FROM relations AS r
