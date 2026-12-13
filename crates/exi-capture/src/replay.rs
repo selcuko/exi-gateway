@@ -337,41 +337,43 @@ fn decode_pass(corpus: &Corpus, demand: &[v1::FeedKey], kind: PassKind) -> Falli
     Ok(Pass { kind, frames })
 }
 
+fn normalize_recorded_demand(corpus: &Corpus, feeds: &[v1::FeedKey]) -> (Vec<v1::FeedKey>, String) {
+    let mut demand = feeds.to_vec();
+    let kraken_full_book =
+        corpus.venue == v1::ExiVenue::Kraken && corpus.market == v1::MarketType::Futures;
+    if kraken_full_book {
+        // Older captures requested EXI's former 1,000-level view.
+        // Their raw Kraken bytes are replayed as the native-full
+        // product; the retained demand remains historical evidence.
+        for feed in &mut demand {
+            if matches!(
+                feed.family(),
+                v1::EventFamily::DepthDelta | v1::EventFamily::DepthSnapshot
+            ) {
+                feed.parameters = Some(v1::FeedParameters {
+                    depth_extent: Some(v1::DepthExtent::NativeFull as i32),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    let label = if kraken_full_book {
+        format!(
+            "{} recorded feeds; Kraken book replayed native-full",
+            feeds.len()
+        )
+    } else {
+        format!("{} feeds recorded by the capture", feeds.len())
+    };
+    (demand, label)
+}
+
 pub fn capture_demand_with_views(
     corpus: &Corpus,
     views: &[FrameView],
 ) -> (Vec<v1::FeedKey>, String) {
     match &corpus.recorded_demand {
-        Some(feeds) => {
-            let mut demand = feeds.clone();
-            let kraken_full_book =
-                corpus.venue == v1::ExiVenue::Kraken && corpus.market == v1::MarketType::Futures;
-            if kraken_full_book {
-                // Older captures requested EXI's former 1,000-level view.
-                // Their raw Kraken bytes are replayed as the native-full
-                // product; the retained demand remains historical evidence.
-                for feed in &mut demand {
-                    if matches!(
-                        feed.family(),
-                        v1::EventFamily::DepthDelta | v1::EventFamily::DepthSnapshot
-                    ) {
-                        feed.parameters = Some(v1::FeedParameters {
-                            depth_extent: Some(v1::DepthExtent::NativeFull as i32),
-                            ..Default::default()
-                        });
-                    }
-                }
-            }
-            let label = if kraken_full_book {
-                format!(
-                    "{} recorded feeds; Kraken book replayed native-full",
-                    feeds.len()
-                )
-            } else {
-                format!("{} feeds recorded by the capture", feeds.len())
-            };
-            (demand, label)
-        }
+        Some(feeds) => normalize_recorded_demand(corpus, feeds),
         None => implied_demand(corpus, views),
     }
 }
@@ -379,12 +381,15 @@ pub fn capture_demand_with_views(
 /// Demand from the manifest or the suite's envelope readers, shared by both
 /// tiers. A legacy payload with no independent address gives no demand.
 pub fn capture_demand(corpus: &Corpus) -> Vec<v1::FeedKey> {
+    if let Some(feeds) = &corpus.recorded_demand {
+        return normalize_recorded_demand(corpus, feeds).0;
+    }
     let views: Vec<FrameView> = corpus
         .frames
         .iter()
         .map(|frame| view(corpus, &frame.payload))
         .collect();
-    capture_demand_with_views(corpus, &views).0
+    implied_demand(corpus, &views).0
 }
 
 pub fn replay(corpus: &Corpus) -> Fallible<Replay> {

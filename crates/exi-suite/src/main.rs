@@ -17,6 +17,7 @@ mod coverage;
 #[cfg(all(test, feature = "corpora"))]
 mod gate_rest;
 mod loopback;
+mod okx_recovery;
 mod registry;
 mod reseed;
 mod rest;

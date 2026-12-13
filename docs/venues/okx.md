@@ -90,6 +90,11 @@ The official [funding-rate history](https://www.okx.com/docs-v5/en/#public-data-
 serves up to three months. Funding history refuses an older window with
 `OUTSIDE_VENUE_RETENTION` and the derived first retained instant.
 
+The live trade feeds subscribe to OKX's `trades-all` channel on the business
+WebSocket route and tag each event with `SOURCE_CHANNEL_OKX_TRADES`. Unlike
+aggregated trade streams such as Binance's `@aggTrade`, `trades-all` delivers
+individual trades (one record per trade).
+
 The live candle feeds use OKX's UTC channels for every admitted interval of six
 hours or longer: `candle6Hutc`, `candle12Hutc` and `candle1Dutc`. OKX lists the
 `utc` channel names separately from the UTC+8 channels in its [WebSocket

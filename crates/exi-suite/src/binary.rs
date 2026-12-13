@@ -2256,6 +2256,7 @@ pub fn run(exi: PathBuf, root: PathBuf) -> Result<bool, Box<dyn Error>> {
     let mut history_corpora = Vec::new();
     let mut history_service_corpus = None;
     let mut reseed_corpus = None;
+    let mut okx_recovery_corpus = None;
     for directory in directories {
         let corpus = evidence::read(&directory)?;
         selected.insert(corpus.venue as i32);
@@ -2315,6 +2316,12 @@ pub fn run(exi: PathBuf, root: PathBuf) -> Result<bool, Box<dyn Error>> {
             && crate::reseed::book_frames(&corpus).is_some()
         {
             reseed_corpus.get_or_insert(directory.clone());
+        }
+        if corpus.venue == v1::ExiVenue::Okx
+            && unretained.is_empty()
+            && crate::okx_recovery::book_frames(&corpus).is_some()
+        {
+            okx_recovery_corpus.get_or_insert(directory.clone());
         }
         if !unretained.is_empty() {
             tasks.push(Task::Ready(
@@ -2477,6 +2484,23 @@ pub fn run(exi: PathBuf, root: PathBuf) -> Result<bool, Box<dyn Error>> {
             }
         }
         None => println!("handover reseed: not judged; no Kraken futures book capture selected"),
+    }
+    match okx_recovery_corpus {
+        Some(directory) => {
+            let corpus = evidence::read(&directory)?;
+            let name = corpus.name();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            match runtime.block_on(crate::okx_recovery::run(&exi, &corpus)) {
+                Ok(message) => println!("{name} okx book recovery: {message}"),
+                Err(error) => {
+                    println!("{name} okx book recovery: ERROR {error}");
+                    failed = true;
+                }
+            }
+        }
+        None => println!("okx book recovery: not judged; no OKX books capture selected"),
     }
     for declaration in exi_venues::venue_registry::declarations() {
         if !selected.contains(&(declaration.venue as i32)) {

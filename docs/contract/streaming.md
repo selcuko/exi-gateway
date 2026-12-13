@@ -42,7 +42,10 @@ feed, with sequence identity `(producer, FeedKey, feed_sequence)`, or the
 answer to its open-span demand, which has none. A depth delta
 feed's stream also carries the events, gaps and connection statuses of its
 paired snapshot feed, the one with the same instrument and depth, in venue
-order.
+order. Each `NormalizedMarketEvent.source_channel` names the venue feed the
+event came from; in particular, `SOURCE_CHANNEL_OKX_TRADES` comes from OKX's
+individual `trades-all` channel and carries one record per trade rather than
+aggregated trades.
 
 EXI sends current continuity observations and new live events. There is no
 replay or resume cursor. A disconnected consumer marks its local projection
