@@ -628,23 +628,33 @@ struct SourceState {
     fills_pending: FillsPending,
 }
 
-/// The fills and native execution entries of one source that no queue keeps.
-/// Each one's instrument is correction evidence, read from where its recorded
-/// coverage ends, so the record gains the fact from the venue.
+/// The fills and native execution entries of one source that no queue keeps
+/// or that its queue still waits to write. Each one's instrument is correction
+/// evidence, read from where its recorded coverage ends, so the record gains
+/// the fact from the venue.
 struct Overflow {
     /// Fills and native execution entries the store did not answer for since
     /// this process started.
     unqueued: usize,
-    /// Each instrument with a fact here.
+    /// Each instrument with a fact no queue keeps.
     instruments: Vec<OverflowInstrument>,
-    /// Where each change to `instruments` is written, so a restart keeps it.
+    /// Each instrument with a fact still in the queue. It is written with the
+    /// same file, so a restart reads the instrument from the queue's oldest
+    /// fact even though the queue itself dies with the process.
+    queued: Vec<QueuedInstrument>,
+    /// The queue's evidence changed since its last write, because a fact left
+    /// the queue. The next flush, round or correction writes it again.
+    queued_dirty: bool,
+    /// Where each change to `instruments` and `queued` is written, so a
+    /// restart keeps it.
     file: Arc<OverflowFile>,
-    /// Why the last write of `instruments` failed. Until a write succeeds,
-    /// the next fact past the cap and each round write them again.
+    /// Why the last write of `instruments` or `queued` failed. Until a write
+    /// succeeds, the next fact past the cap and each round write them again.
     unwritten: Option<String>,
 }
 
 /// One instrument with facts no queue holds.
+#[derive(Clone)]
 struct OverflowInstrument {
     selection: CorrectionInstrument,
     /// When the last of them overflowed.
@@ -661,8 +671,61 @@ struct OverflowInstrument {
     /// A process before this one held the evidence, so `unqueued` does not
     /// count its facts.
     restored: bool,
+    /// The evidence includes facts that were queued. The instrument is read
+    /// after a restart even though the queue itself does not survive it.
+    from_queue: bool,
 }
 
+/// One instrument's queued facts: the facts wait in the source's queue, and
+/// the oldest of them is evidence that a restart reads the instrument from
+/// there. The evidence leaves the file once the last of them is written.
+struct QueuedInstrument {
+    selection: CorrectionInstrument,
+    /// The queued facts the pending cap counts.
+    count: usize,
+    /// The venue time of the oldest queued fact; the instrument's read starts
+    /// no later.
+    earliest: Option<v1::Timestamp>,
+    /// The venue time and the name of the oldest queued fact, which a
+    /// restarted source's problem names.
+    oldest_time: Option<v1::Timestamp>,
+    oldest: String,
+}
+
+/// Whether `time` is older than `than`. A fact without a venue time is never
+/// older than one with a time, and any time is older than an unknown one.
+fn older(time: Option<&v1::Timestamp>, than: Option<&v1::Timestamp>) -> bool {
+    time.is_some_and(|time| than.is_none_or(|than| picture::nanos(time) < picture::nanos(than)))
+}
+
+impl OverflowInstrument {
+    /// Merge one instrument's queued evidence into the evidence of its facts
+    /// no queue held: the read starts at the older of the two, and the problem
+    /// names the older fact.
+    fn merge_queued(&mut self, queued: &QueuedInstrument) {
+        if older(queued.oldest_time.as_ref(), self.oldest_time.as_ref()) {
+            self.oldest_time = queued.oldest_time.clone();
+            self.oldest = queued.oldest.clone();
+        }
+        if older(queued.earliest.as_ref(), self.earliest.as_ref()) {
+            self.earliest = queued.earliest.clone();
+        }
+        self.from_queue = true;
+    }
+
+    /// The evidence of an instrument with only queued facts.
+    fn of_queue(queued: &QueuedInstrument) -> Self {
+        Self {
+            selection: queued.selection.clone(),
+            last_ms: 0,
+            oldest_time: queued.oldest_time.clone(),
+            oldest: queued.oldest.clone(),
+            earliest: queued.earliest.clone(),
+            restored: false,
+            from_queue: true,
+        }
+    }
+}
 /// Instruments whose fills read failed and moved assets whose spot pairs EXI
 /// could not name. A round consumes its evidence when it applies its snapshot,
 /// so evidence it could not read is kept here until a round reads it.
@@ -741,6 +804,8 @@ impl SourceState {
             overflow: Overflow {
                 unqueued: 0,
                 instruments: Vec::new(),
+                queued: Vec::new(),
+                queued_dirty: false,
                 file: overflow_file,
                 unwritten: None,
             },
@@ -757,8 +822,13 @@ impl SourceState {
     fn record_problem(&self, scope: RecordScope<'_>) -> Option<v1::Problem> {
         // The count of facts no queue holds comes first: a fact goes past the
         // cap only while the queue is full, and the queue's own problem would
-        // hide the count for the whole outage.
+        // hide the count for the whole outage. Evidence of queued facts that
+        // could not be written comes next, because a restart loses those facts
+        // without a trace.
         if let Some(problem) = self.overflow_problem(scope) {
+            return Some(problem);
+        }
+        if let Some(problem) = self.queued_evidence_problem(scope) {
             return Some(problem);
         }
         let pending = self.pending.iter().find(|fact| {
@@ -804,7 +874,9 @@ impl SourceState {
     /// The facts the store did not answer for that no queue keeps, reported on
     /// the source and on each of their instruments until a correction has read
     /// them. The problem names the oldest of them in the read's scope. Facts a
-    /// process before this one held are not counted.
+    /// process before this one held are not counted. Evidence a restarted
+    /// source takes up may name facts that were queued rather than past the
+    /// cap; `from_queue` keeps the problem truthful about them.
     fn overflow_problem(&self, scope: RecordScope<'_>) -> Option<v1::Problem> {
         let overflow = &self.overflow;
         let restored = overflow
@@ -814,6 +886,10 @@ impl SourceState {
         if overflow.unqueued == 0 && !restored {
             return None;
         }
+        let restored_from_queue = overflow
+            .instruments
+            .iter()
+            .any(|instrument| instrument.restored && instrument.from_queue);
         let oldest = overflow
             .instruments
             .iter()
@@ -831,7 +907,13 @@ impl SourceState {
             (None, Some(_)) => return None,
             (None, None) => String::new(),
         };
-        let counted = if restored {
+        let counted = if restored && restored_from_queue {
+            format!(
+                "facts the store did not answer for were not recorded, before this source started \
+                 and {} since",
+                overflow.unqueued
+            )
+        } else if restored {
             format!(
                 "facts the store did not answer for were not queued, before this source started \
                  and {} since",
@@ -856,14 +938,64 @@ impl SourceState {
         )))
     }
 
-    /// Write this source's overflow evidence, without `cleared`, and keep
-    /// why the write failed until one succeeds.
+    /// The queue's evidence could not be written to the state root, so a
+    /// restart before the queue is flushed loses the queued facts without
+    /// leaving their instruments to read.
+    fn queued_evidence_problem(&self, scope: RecordScope<'_>) -> Option<v1::Problem> {
+        if scope.instrument_id.is_some_and(|id| {
+            !self
+                .overflow
+                .queued
+                .iter()
+                .any(|queued| queued.selection.instrument.instrument_id == id)
+        }) {
+            return None;
+        }
+        let error = self.overflow.unwritten.as_ref()?;
+        let (count, _) = self.pending_capped;
+        if count == 0 || self.overflow.queued.is_empty() {
+            return None;
+        }
+        Some(dependency_problem(&format!(
+            "{count} facts the store did not answer for are queued and EXI could not write their \
+             instruments to its state root, so a restart before they are written loses them: \
+             {error}"
+        )))
+    }
+
+    /// Write this source's evidence, without `cleared`, and keep why the write
+    /// failed until one succeeds. The queue's evidence is written with the
+    /// evidence of facts no queue kept, so a restart reads every instrument
+    /// whose facts this source never recorded.
     fn write_overflow(&mut self, cleared: &[CorrectionInstrument]) {
-        self.overflow.unwritten = self
+        let mut current = self.overflow.instruments.clone();
+        for queued in self
             .overflow
-            .file
-            .write(&self.overflow.instruments, cleared)
-            .err();
+            .queued
+            .iter()
+            .filter(|queued| queued.count > 0)
+        {
+            match current
+                .iter_mut()
+                .find(|instrument| instrument.selection == queued.selection)
+            {
+                Some(instrument) => instrument.merge_queued(queued),
+                None => current.push(OverflowInstrument::of_queue(queued)),
+            }
+        }
+        // An instrument whose queued evidence still names a fact keeps its
+        // entry even when a correction read through its facts past the cap:
+        // the queued fact dies with the process and the read did not cover it.
+        let cleared: Vec<CorrectionInstrument> = cleared
+            .iter()
+            .filter(|selection| {
+                !current
+                    .iter()
+                    .any(|instrument| instrument.selection == **selection)
+            })
+            .cloned()
+            .collect();
+        self.overflow.unwritten = self.overflow.file.write(&current, &cleared).err();
     }
 
     fn freshness(
@@ -906,6 +1038,7 @@ impl SourceState {
                         return;
                     }
                     self.pending_capped = (count + 1, bytes + size);
+                    self.queue_evidence(scope, payload);
                 }
                 self.pending.push_back(PendingFact {
                     scope: scope.clone(),
@@ -914,7 +1047,11 @@ impl SourceState {
                     problem: problem.clone(),
                 });
             }
-            None | Some(FactRecordProblem::Refused(_)) => self.unqueue(payload),
+            None | Some(FactRecordProblem::Refused(_)) => {
+                if self.unqueue(payload) {
+                    self.overflow.queued_dirty = true;
+                }
+            }
         }
         self.settle_refused(identity, scope, payload, written);
     }
@@ -973,18 +1110,29 @@ impl SourceState {
         }
     }
 
-    /// Remove every queued copy of exactly this payload.
-    fn unqueue(&mut self, payload: &v1::private_event_payload::Payload) {
-        let capped = &mut self.pending_capped;
-        self.pending.retain(|fact| {
-            if fact.payload != *payload {
-                return true;
+    /// Remove every queued copy of exactly this payload. Answers whether a
+    /// copy the pending cap counts left the queue, so the caller marks the
+    /// queue's evidence for its next write.
+    fn unqueue(&mut self, payload: &v1::private_event_payload::Payload) -> bool {
+        let mut removed = false;
+        let mut index = 0;
+        while index < self.pending.len() {
+            if self.pending[index].payload != *payload {
+                index += 1;
+                continue;
             }
-            if let Some(size) = capped_size(&fact.payload) {
-                *capped = (capped.0 - 1, capped.1 - size);
-            }
-            false
-        });
+            let Some(fact) = self.pending.remove(index) else {
+                break;
+            };
+            let Some(size) = capped_size(&fact.payload) else {
+                continue;
+            };
+            let (count, bytes) = self.pending_capped;
+            self.pending_capped = (count - 1, bytes - size);
+            self.release_queue_evidence(&fact.scope, &fact.payload);
+            removed = true;
+        }
+        removed
     }
 
     /// Whether the queue holds exactly this payload at `index`.
@@ -994,14 +1142,113 @@ impl SourceState {
             .is_some_and(|fact| fact.payload == *payload)
     }
 
-    /// Remove the queued fact at `index`.
-    fn dequeue(&mut self, index: usize) {
+    /// Remove the queued fact at `index`. Answers whether it is one the
+    /// pending cap counts.
+    fn dequeue(&mut self, index: usize) -> bool {
         let Some(fact) = self.pending.remove(index) else {
+            return false;
+        };
+        let Some(size) = capped_size(&fact.payload) else {
+            return false;
+        };
+        let (count, bytes) = self.pending_capped;
+        self.pending_capped = (count - 1, bytes - size);
+        self.release_queue_evidence(&fact.scope, &fact.payload);
+        true
+    }
+
+    /// Make a queued fact's instrument evidence before the fact waits for the
+    /// store: a restart then reads the instrument from the oldest fact the
+    /// queue held. The first queued fact of an instrument, and a fact older
+    /// than the one its evidence names, are written before the source relies
+    /// on them; a later fact of the same instrument changes nothing.
+    fn queue_evidence(
+        &mut self,
+        scope: &v1::ExecutionAccountScope,
+        payload: &v1::private_event_payload::Payload,
+    ) {
+        let Some(selection) = correction_instrument(scope, payload) else {
             return;
         };
-        if let Some(size) = capped_size(&fact.payload) {
-            let (count, bytes) = self.pending_capped;
-            self.pending_capped = (count - 1, bytes - size);
+        let time = fact_time(payload);
+        let changed = match self
+            .overflow
+            .queued
+            .iter_mut()
+            .find(|queued| queued.selection == selection)
+        {
+            Some(queued) => {
+                queued.count += 1;
+                let mut changed = false;
+                if older(time.as_ref(), queued.oldest_time.as_ref()) {
+                    queued.oldest_time = time.clone();
+                    queued.oldest = fact_name(scope, payload);
+                    changed = true;
+                }
+                if older(time.as_ref(), queued.earliest.as_ref()) {
+                    queued.earliest = time;
+                    changed = true;
+                }
+                changed
+            }
+            None => {
+                self.overflow.queued.push(QueuedInstrument {
+                    selection,
+                    count: 1,
+                    earliest: time.clone(),
+                    oldest_time: time,
+                    oldest: fact_name(scope, payload),
+                });
+                true
+            }
+        };
+        if changed {
+            self.write_overflow(&[]);
+        }
+    }
+
+    /// The queue's evidence no longer counts a fact that left it. The
+    /// instrument's entry leaves the file when the next refresh finds its
+    /// count at zero.
+    fn release_queue_evidence(
+        &mut self,
+        scope: &v1::ExecutionAccountScope,
+        payload: &v1::private_event_payload::Payload,
+    ) {
+        let Some(selection) = correction_instrument(scope, payload) else {
+            return;
+        };
+        let Some(queued) = self
+            .overflow
+            .queued
+            .iter_mut()
+            .find(|queued| queued.selection == selection)
+        else {
+            return;
+        };
+        queued.count = queued.count.saturating_sub(1);
+        self.overflow.queued_dirty = true;
+    }
+
+    /// Drop the queue evidence of an instrument whose last queued fact left
+    /// the queue. The write happens with the next flush, round or correction;
+    /// until then the file names a fact already written, which only makes a
+    /// restart read more.
+    fn refresh_queue_evidence(&mut self) {
+        if !self.overflow.queued_dirty {
+            return;
+        }
+        let cleared: Vec<CorrectionInstrument> = self
+            .overflow
+            .queued
+            .iter()
+            .filter(|queued| queued.count == 0)
+            .map(|queued| queued.selection.clone())
+            .collect();
+        self.overflow.queued.retain(|queued| queued.count > 0);
+        self.overflow.queued_dirty = false;
+        if !cleared.is_empty() {
+            self.write_overflow(&cleared);
         }
     }
 
@@ -1019,12 +1266,6 @@ impl SourceState {
         };
         let now = epoch_ms();
         let time = fact_time(payload);
-        let older = |than: &Option<v1::Timestamp>| {
-            time.as_ref().is_some_and(|time| {
-                than.as_ref()
-                    .is_none_or(|than| picture::nanos(time) < picture::nanos(than))
-            })
-        };
         let changed = match self
             .overflow
             .instruments
@@ -1033,12 +1274,12 @@ impl SourceState {
         {
             Some(instrument) => {
                 instrument.last_ms = now;
-                let oldest = older(&instrument.oldest_time);
+                let oldest = older(time.as_ref(), instrument.oldest_time.as_ref());
                 if oldest {
                     instrument.oldest_time = time.clone();
                     instrument.oldest = fact_name(scope, payload);
                 }
-                let earliest = older(&instrument.earliest);
+                let earliest = older(time.as_ref(), instrument.earliest.as_ref());
                 if earliest {
                     instrument.earliest = time;
                 }
@@ -1052,6 +1293,7 @@ impl SourceState {
                     oldest: fact_name(scope, payload),
                     earliest: time,
                     restored: false,
+                    from_queue: false,
                 });
                 true
             }

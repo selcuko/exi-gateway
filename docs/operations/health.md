@@ -114,8 +114,9 @@ the fact was past its queue or still in it when the source stopped
 account, wallet and instrument, the oldest fact it covers and that fact's venue
 time, and `earliest`, the venue time the instrument's read starts from. An
 entry that covers a queued fact also carries `queued: true`. EXI removes an
-entry once a correction has read the instrument from there. EXI rewrites the
-file whole on each change, so stop EXI before you change the file.
+entry once a correction has read the instrument from there, or once the
+flush writes the instrument's last queued fact when no past-cap fact keeps it.
+EXI rewrites the file whole on each change, so stop EXI before you change the file.
 
 **EXI refuses to start on the file.** The error names the file and why: it
 does not parse whole, or it is a format version this EXI does not read, which a
