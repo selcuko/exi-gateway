@@ -602,15 +602,19 @@ pub(super) async fn apply_correction(
             }
         }
         if window.native_entries_only {
+            let window_stopped = window
+                .freshness
+                .as_ref()
+                .is_some_and(|freshness| freshness.gap);
             {
                 let mut state = shared.state.lock();
                 state.picture.native_entries_only = true;
                 state.picture.gap = true;
-                // A native-entry-only history answers for the entries it
-                // returned without recording ordinary fills coverage. The
-                // store answered every fact here when it answered every
-                // entry, and a window EXI could not express holds no answer.
-                if !window_unanswered && window.refused_rows.is_empty() {
+                // A complete native-entry-only history answers for the entries it
+                // returned without recording ordinary fills coverage. An
+                // incomplete read or one whose store did not answer, or with a row
+                // EXI could not express, holds no answer.
+                if !window_stopped && !window_unanswered && window.refused_rows.is_empty() {
                     native_answered.push((selection.clone(), start.clone(), end.clone()));
                 } else if !unanswered.contains(&selection) {
                     unanswered.push(selection.clone());
@@ -843,6 +847,7 @@ pub(super) async fn apply_correction(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::venue_execution::FillsCorrection;
 
     fn selection(instrument_id: &str) -> CorrectionInstrument {
         CorrectionInstrument {
@@ -883,6 +888,7 @@ mod tests {
             earliest,
             native_entries_only,
             restored: false,
+            from_queue: false,
         }
     }
 
@@ -954,5 +960,179 @@ mod tests {
             ),
             "the half-open window does not cover its end"
         );
+    }
+
+    fn round_shared(root: &std::path::Path) -> Arc<SourceShared> {
+        let scopes = vec![v1::PrivateStreamScope {
+            wallet: v1::WalletKind::Spot as i32,
+            market_type: v1::MarketType::Spot as i32,
+        }];
+        let file = Arc::new(
+            OverflowFile::load(root).expect("an empty directory loads empty overflow evidence"),
+        );
+        let state = SourceState::new(false, file);
+        Arc::new(SourceShared {
+            source: PrivateSource {
+                label: "test",
+                wallet: v1::WalletKind::Spot,
+                markets: &[v1::MarketType::Spot],
+                rest_scopes: &[],
+            },
+            scopes,
+            markets: vec![v1::MarketType::Spot as i32].into(),
+            wallets: vec![v1::WalletKind::Spot],
+            state: TrackedMutex::new(state),
+            rounds: watch::channel(0).0,
+            queued: tokio::sync::Notify::new(),
+        })
+    }
+
+    fn round_publisher(account: v1::AccountIdentity) -> Publisher {
+        let (sender, _) = tokio::sync::broadcast::channel(8);
+        Publisher {
+            account,
+            store: Arc::new(FactStore::from_env(1)),
+            sender,
+            pending: Arc::new(SyncMutex::new(AccountPending::default())),
+            transport_facts: Arc::new(exi_venues::TransportFacts::default()),
+        }
+    }
+
+    fn native_window(
+        selection: &CorrectionInstrument,
+        start_ms: i64,
+        end_ms: i64,
+        stopped: bool,
+    ) -> v1::FillsWindowBatch {
+        v1::FillsWindowBatch {
+            account_scope: Some(selection.scope.clone()),
+            instrument: Some(selection.instrument.clone()),
+            start_time: Some(time(start_ms)),
+            end_time_exclusive: Some(time(end_ms)),
+            native_entries_only: true,
+            freshness: Some(Box::new(v1::AccountFreshness {
+                gap: stopped,
+                native_entries_only: true,
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    // Rule: a complete native-entry-only correction round clears past-cap
+    // evidence whose every fact is a native execution entry from memory and
+    // from disk, while leaving mixed/fill evidence and incomplete (stopped)
+    // native-only evidence intact without advancing earliest
+    // (implementation/streams.md). Module/interface: `apply_correction` over
+    // `OverflowFile` on disk. Control: a stopped (`gap: true`) native-only
+    // window keeps the entry and its `earliest`, and mixed evidence is not
+    // cleared by a complete native-only window.
+    #[tokio::test]
+    async fn apply_correction_clears_only_complete_native_only_overflow_evidence() {
+        let root = std::env::temp_dir().join(format!(
+            "exi-round-native-clear-{}-{}",
+            std::process::id(),
+            epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let native_sel = selection("instrument://coinbase/spot/BTC-USD");
+        let mixed_sel = selection("instrument://coinbase/spot/ETH-USD");
+        let account = native_sel.scope.account.clone().unwrap();
+        let publisher = round_publisher(account);
+        let shared = round_shared(&root);
+
+        {
+            let mut state = shared.state.lock();
+            state.round_started_ms = 5_000;
+            state.overflow.instruments = vec![
+                evidence(native_sel.clone(), Some(time(1_500)), true),
+                OverflowInstrument {
+                    oldest: "fill fill-1".into(),
+                    ..evidence(mixed_sel.clone(), Some(time(1_500)), false)
+                },
+            ];
+            state.write_overflow(&[]);
+        }
+
+        // Stopped native-only read (`gap: true` + `failed`) must neither advance
+        // `earliest` nor remove the entry.
+        let stopped_read = AccountProjectionRead {
+            snapshots: Vec::new(),
+            open_orders: Vec::new(),
+            refused_orders: Vec::new(),
+            refused_positions: BTreeMap::new(),
+            absences: Vec::new(),
+            fills: FillsCorrection {
+                declared: vec![native_sel.clone()],
+                windows: vec![native_window(&native_sel, 1_000, 2_000, true)],
+                problem: None,
+                failed: vec![(
+                    native_sel.clone(),
+                    dependency_problem("native entry acquisition did not establish bounded source-window exhaustion"),
+                )],
+            },
+            unresolved_assets: BTreeMap::new(),
+            evidence_problem: None,
+        };
+        apply_correction(&shared, &publisher, stopped_read).await;
+        {
+            let state = shared.state.lock();
+            let kept = state
+                .overflow
+                .instruments
+                .iter()
+                .find(|candidate| candidate.selection == native_sel)
+                .expect("stopped native-only read keeps its entry");
+            assert_eq!(kept.earliest, Some(time(1_500)));
+        }
+
+        // Complete native-only read (`gap: false`, not in `failed`) clears the
+        // native-only entry on disk and leaves the mixed entry untouched.
+        let complete_read = AccountProjectionRead {
+            snapshots: Vec::new(),
+            open_orders: Vec::new(),
+            refused_orders: Vec::new(),
+            refused_positions: BTreeMap::new(),
+            absences: Vec::new(),
+            fills: FillsCorrection {
+                declared: vec![native_sel.clone(), mixed_sel.clone()],
+                windows: vec![
+                    native_window(&native_sel, 1_000, 2_000, false),
+                    native_window(&mixed_sel, 1_000, 2_000, false),
+                ],
+                problem: None,
+                failed: Vec::new(),
+            },
+            unresolved_assets: BTreeMap::new(),
+            evidence_problem: None,
+        };
+        apply_correction(&shared, &publisher, complete_read).await;
+        {
+            let state = shared.state.lock();
+            assert!(
+                !state
+                    .overflow
+                    .instruments
+                    .iter()
+                    .any(|candidate| candidate.selection == native_sel),
+                "complete native-only correction removes native-only overflow evidence"
+            );
+            let mixed = state
+                .overflow
+                .instruments
+                .iter()
+                .find(|candidate| candidate.selection == mixed_sel)
+                .expect("complete native-only correction retains mixed/fill overflow evidence");
+            assert_eq!(mixed.earliest, Some(time(1_500)));
+        }
+        let reloaded = OverflowFile::load(&root)
+            .expect("reloading persisted overflow file succeeds")
+            .restore(|_| true);
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(reloaded[0].selection, mixed_sel);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1545,14 +1545,13 @@ impl Execution {
             }
         }
         batch.fills = fills.into_values().collect();
-        let exhaustion =
-            if unprovable || batch.native_entries_only || !batch.refused_rows.is_empty() {
-                AuthenticatedHistoryExhaustion::Unprovable {
-                    reason: AuthenticatedHistoryUnprovableReason::InvalidPageContract,
-                }
-            } else {
-                AuthenticatedHistoryExhaustion::Exhausted
-            };
+        let exhaustion = if unprovable || !batch.refused_rows.is_empty() {
+            AuthenticatedHistoryExhaustion::Unprovable {
+                reason: AuthenticatedHistoryUnprovableReason::InvalidPageContract,
+            }
+        } else {
+            AuthenticatedHistoryExhaustion::Exhausted
+        };
         Ok((
             batch,
             AuthenticatedFillHistory {

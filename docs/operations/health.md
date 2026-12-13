@@ -141,7 +141,8 @@ without it:
   still serves.
 
 **An entry that cannot clear.** An entry stays while its read cannot complete:
-the venue answers a row EXI cannot express, or the account's key is gone, which
+the venue answers a row EXI cannot express, a fill's evidence meets only
+native-entry history, or the account's key is gone, which
 EXI logs at start as an entry no source takes up. Its source's problem and gap
 stay. To dismiss it,
 first record what the venue still serves with a venue-fresh `GetFillsWindow` of

@@ -694,6 +694,8 @@ struct QueuedInstrument {
     /// restarted source's problem names.
     oldest_time: Option<v1::Timestamp>,
     oldest: String,
+    /// Whether every queued fact seen for this entry is a native execution entry.
+    native_entries_only: bool,
 }
 
 /// Whether `time` is older than `than`. A fact without a venue time is never
@@ -714,6 +716,7 @@ impl OverflowInstrument {
         if older(queued.earliest.as_ref(), self.earliest.as_ref()) {
             self.earliest = queued.earliest.clone();
         }
+        self.native_entries_only &= queued.native_entries_only;
         self.from_queue = true;
     }
 
@@ -725,6 +728,7 @@ impl OverflowInstrument {
             oldest_time: queued.oldest_time.clone(),
             oldest: queued.oldest.clone(),
             earliest: queued.earliest.clone(),
+            native_entries_only: queued.native_entries_only,
             restored: false,
             from_queue: true,
         }
@@ -1183,7 +1187,12 @@ impl SourceState {
         {
             Some(queued) => {
                 queued.count += 1;
-                let mut changed = false;
+                let was_native = queued.native_entries_only;
+                queued.native_entries_only &= matches!(
+                    payload,
+                    v1::private_event_payload::Payload::NativeExecutionEntry(_)
+                );
+                let mut changed = was_native != queued.native_entries_only;
                 if older(time.as_ref(), queued.oldest_time.as_ref()) {
                     queued.oldest_time = time.clone();
                     queued.oldest = fact_name(scope, payload);
@@ -1202,6 +1211,10 @@ impl SourceState {
                     earliest: time.clone(),
                     oldest_time: time,
                     oldest: fact_name(scope, payload),
+                    native_entries_only: matches!(
+                        payload,
+                        v1::private_event_payload::Payload::NativeExecutionEntry(_)
+                    ),
                 });
                 true
             }
@@ -1278,6 +1291,7 @@ impl SourceState {
         {
             Some(instrument) => {
                 instrument.last_ms = now;
+                let was_native = instrument.native_entries_only;
                 instrument.native_entries_only &= matches!(
                     payload,
                     v1::private_event_payload::Payload::NativeExecutionEntry(_)
@@ -1291,7 +1305,7 @@ impl SourceState {
                 if earliest {
                     instrument.earliest = time;
                 }
-                oldest || earliest
+                oldest || earliest || was_native != instrument.native_entries_only
             }
             None => {
                 self.overflow.instruments.push(OverflowInstrument {
@@ -3033,6 +3047,7 @@ mod tests {
             oldest_time: Some(time(5_000)),
             oldest: "fill past of order past on instrument://binance/futures/BTCUSDT".to_owned(),
             earliest: Some(time(5_000)),
+            native_entries_only: false,
             restored: false,
             from_queue: false,
         });
@@ -3089,5 +3104,87 @@ mod tests {
             "the queue's own problem is reported once the evidence is durable: {detail}"
         );
         assert!(scratch.file().contains(r#""queued":true"#));
+    }
+
+    // Rule: overflowing a fill onto native-entry-only evidence clears
+    // `native_entries_only` and persists that transition to disk even when the
+    // fill is newer than the existing `oldest_time` and `earliest`, and legacy
+    // files without the field restore as mixed (`native_entries_only: false`)
+    // (implementation/streams.md). Module/interface: `SourceState::overflow_evidence`
+    // and `OverflowFile`. Control: native-only evidence persists `true`, and
+    // reloading after a newer fill restores `false`.
+    #[test]
+    fn overflow_native_entries_only_transition_persists_and_round_trips() {
+        let root = std::env::temp_dir().join(format!(
+            "exi-overflow-native-flag-{}-{}",
+            std::process::id(),
+            epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let file = Arc::new(OverflowFile::load(&root).expect("load empty root"));
+        let mut state = SourceState::new(false, Arc::clone(&file));
+        let native = v1::private_event_payload::Payload::NativeExecutionEntry(Box::new(
+            v1::NativeExecutionEntry {
+                entry_id: "entry-1".into(),
+                trade_time: Some(v1::Timestamp {
+                    epoch_value: 1_000,
+                    unit: v1::TimeUnit::Milliseconds as i32,
+                    kind: v1::TimestampKind::SourceTransaction as i32,
+                }),
+                instrument: Some(instrument()),
+                ..Default::default()
+            },
+        ));
+        state.overflow_evidence(&scope(), &native);
+        let restored_native = OverflowFile::load(&root)
+            .expect("reload after native overflow")
+            .restore(|_| true);
+        assert_eq!(restored_native.len(), 1);
+        assert!(restored_native[0].native_entries_only);
+
+        let newer_fill = v1::private_event_payload::Payload::Fill(Box::new(v1::FillRecord {
+            trade_id: "trade-2".into(),
+            exchange_order_id: "order-2".into(),
+            instrument: Some(instrument()),
+            transact_time: Some(v1::Timestamp {
+                epoch_value: 2_000,
+                unit: v1::TimeUnit::Milliseconds as i32,
+                kind: v1::TimestampKind::SourceTransaction as i32,
+            }),
+            ..Default::default()
+        }));
+        state.overflow_evidence(&scope(), &newer_fill);
+        assert!(!state.overflow.instruments[0].native_entries_only);
+        let restored_mixed = OverflowFile::load(&root)
+            .expect("reload after mixed overflow")
+            .restore(|_| true);
+        assert_eq!(restored_mixed.len(), 1);
+        assert!(
+            !restored_mixed[0].native_entries_only,
+            "true->false transition is persisted even when oldest and earliest stay unchanged"
+        );
+
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("private-overflow.json")).unwrap())
+                .unwrap();
+        let mut legacy = raw.clone();
+        legacy["entries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("native_entries_only");
+        std::fs::write(
+            root.join("private-overflow.json"),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+        let restored_legacy = OverflowFile::load(&root)
+            .expect("reload legacy format without native_entries_only")
+            .restore(|_| true);
+        assert_eq!(restored_legacy.len(), 1);
+        assert!(!restored_legacy[0].native_entries_only);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

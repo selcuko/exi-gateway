@@ -2484,6 +2484,7 @@ fn the_shape_describes_index_validity_replica_identity_and_inheritance() {
                 "UPDATE pg_index SET indisvalid = false
                      WHERE indexrelid = 'exi.account_corrections_pkey'::regclass;
                  ALTER TABLE exi.account_corrections REPLICA IDENTITY FULL;
+                 ALTER TABLE exi.account_ledger REPLICA IDENTITY USING INDEX account_ledger_pkey;
                  CREATE TABLE exi.account_correction_children ()
                      INHERITS (exi.account_corrections);",
             )
@@ -2498,10 +2499,23 @@ fn the_shape_describes_index_validity_replica_identity_and_inheritance() {
             "the invalid index states its validity: {after:?}"
         );
         assert!(
+            after.iter().any(|line| {
+                line.starts_with("index CREATE UNIQUE INDEX account_ledger_pkey")
+                    && line.ends_with(" replica identity")
+            }),
+            "the index states when it is its table's replica identity: {after:?}"
+        );
+        assert!(
             after
                 .iter()
                 .any(|line| line == "relation account_corrections kind r replica identity f"),
             "the table states its replica identity: {after:?}"
+        );
+        assert!(
+            after
+                .iter()
+                .any(|line| line == "relation account_ledger kind r replica identity i"),
+            "the table states its index-backed replica identity: {after:?}"
         );
         assert!(
             after

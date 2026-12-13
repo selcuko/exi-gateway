@@ -1,8 +1,9 @@
 -- One line per object of the exi schema and per property that defines it:
 -- relations, columns in table order, constraints, indexes, comments, and any
 -- trigger, rule, policy, function or type. A relation also states its replica
--- identity when it is not the default, and an index whether it is valid and
--- ready; a relation that inherits or is a partition states its parent. Owners,
+-- identity when it is not the default, and an index whether it is valid,
+-- ready, or the relation's replica identity; a relation that inherits or is a
+-- partition states its parent. Owners,
 -- grants, storage and statistics are not part of the shape. EXI's own
 -- migration ledger is left out, so a schema reads the same before and after
 -- EXI records its baseline.
