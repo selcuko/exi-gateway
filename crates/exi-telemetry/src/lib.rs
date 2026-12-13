@@ -139,7 +139,7 @@ pub fn server_span<'a>(
     headers: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> Span {
     let carrier: HashMap<_, _> = headers
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
         .collect();
     let parent = global::get_text_map_propagator(|propagator| propagator.extract(&carrier));
     let span = tracing::info_span!("request", otel.name = %format!("{method} {path}"), otel.kind = "server", http.request.method = method, url.path = path, trace_id = field::Empty, http.response.status_code = field::Empty, otel.status_code = field::Empty);
@@ -232,5 +232,56 @@ mod tests {
             }),
         );
         assert_eq!(*steps.borrow(), ["traces", "profiles"]);
+    }
+
+    #[test]
+    fn server_span_propagates_traceparent_and_starts_root_when_omitted() {
+        use opentelemetry::global;
+        use opentelemetry::trace::{TraceContextExt, TracerProvider};
+        use opentelemetry_sdk::propagation::TraceContextPropagator;
+        use opentelemetry_sdk::trace::SdkTracerProvider;
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        global::set_text_map_propagator(TraceContextPropagator::new());
+        let provider = SdkTracerProvider::builder().build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
+        tracing::subscriber::with_default(subscriber, || {
+            let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+            let span_id = "00f067aa0ba902b7";
+            let traceparent = format!("00-{trace_id}-{span_id}-01");
+            let linked = super::server_span(
+                "POST",
+                "/exi.v1.CatalogService/ListCatalog",
+                std::iter::once(("Traceparent", traceparent.as_str())),
+            );
+            assert_eq!(
+                linked
+                    .context()
+                    .span()
+                    .span_context()
+                    .trace_id()
+                    .to_string(),
+                trace_id
+            );
+
+            // Even inside an active client span, omitting `traceparent` opens a
+            // separate valid root trace instead of inheriting the ambient span.
+            let _ambient = linked.enter();
+            let root = super::server_span(
+                "POST",
+                "/exi.v1.CatalogService/ListCatalog",
+                std::iter::empty(),
+            );
+            let root_ctx = root.context();
+            let root_span = root_ctx.span();
+            let sc = root_span.span_context();
+            assert!(
+                sc.is_valid(),
+                "omitted traceparent still starts a valid root trace"
+            );
+            assert_ne!(sc.trace_id().to_string(), trace_id);
+        });
     }
 }

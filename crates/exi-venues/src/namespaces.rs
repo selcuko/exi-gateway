@@ -107,6 +107,18 @@ impl Registrations {
             .map(String::as_str)
     }
 
+    /// Whether `namespace` holds another prefix on `venue` that strictly
+    /// contains `prefix`, so removing `prefix` leaves every order under it
+    /// owned by `namespace`.
+    #[must_use]
+    pub fn covers_without(&self, venue: v1::ExiVenue, prefix: &str, namespace: &str) -> bool {
+        self.by_venue.get(&(venue as i32)).is_some_and(|prefixes| {
+            prefixes.iter().any(|(held, owner)| {
+                owner == namespace && held != prefix && prefix.starts_with(held.as_str())
+            })
+        })
+    }
+
     /// Every prefix `namespace` holds, ordered by venue and prefix.
     #[must_use]
     pub fn of(&self, namespace: &str) -> Vec<(v1::ExiVenue, String)> {
@@ -152,5 +164,25 @@ impl Namespaces {
 
     pub fn replace(&self, registrations: Registrations) {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(registrations);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Registrations;
+    use exi_contract::v1::ExiVenue;
+
+    #[test]
+    fn covers_without_recognizes_nested_same_namespace_prefix() {
+        let table = Registrations::from_rows([
+            (ExiVenue::Binance, "ab".to_owned(), "alpha".to_owned()),
+            (ExiVenue::Binance, "abc".to_owned(), "alpha".to_owned()),
+            (ExiVenue::Binance, "xy".to_owned(), "beta".to_owned()),
+        ])
+        .unwrap();
+        assert!(table.covers_without(ExiVenue::Binance, "abc", "alpha"));
+        assert!(!table.covers_without(ExiVenue::Binance, "ab", "alpha"));
+        assert!(!table.covers_without(ExiVenue::Binance, "xy", "beta"));
+        assert!(!table.covers_without(ExiVenue::Bybit, "abc", "alpha"));
     }
 }

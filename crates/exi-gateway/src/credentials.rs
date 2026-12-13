@@ -17,6 +17,9 @@ use exi_venues::venue::language::{dependency_problem, invalid_problem};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+
+/// Client-side bound for reading stored credentials/registrations at boot or reload.
+const STORE_LOAD_TIMEOUT: Duration = Duration::from_secs(45);
 use thiserror::Error;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -99,14 +102,27 @@ impl CredentialAuthority {
     /// wait until this succeeds once.
     async fn load_stored_locked(&self) -> Result<(), CredentialError> {
         let registry = self.execution.registry()?;
-        let _held = registry.hold().await?;
-        let stored = match self.fact_store.credentials().await {
-            Ok(stored) => stored,
-            Err(error) => {
+        let _held = match tokio::time::timeout(STORE_LOAD_TIMEOUT, registry.hold()).await {
+            Ok(held) => held?,
+            Err(_) => {
+                let error = FactStoreError::TimedOut(STORE_LOAD_TIMEOUT);
                 registry.wait(&error);
                 return Err(error.into());
             }
         };
+        let stored =
+            match tokio::time::timeout(STORE_LOAD_TIMEOUT, self.fact_store.credentials()).await {
+                Ok(Ok(stored)) => stored,
+                Ok(Err(error)) => {
+                    registry.wait(&error);
+                    return Err(error.into());
+                }
+                Err(_) => {
+                    let error = FactStoreError::TimedOut(STORE_LOAD_TIMEOUT);
+                    registry.wait(&error);
+                    return Err(error.into());
+                }
+            };
         for stored in stored {
             let Some(material) = stored.material else {
                 continue;

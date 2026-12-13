@@ -3253,8 +3253,10 @@ fn a_fact_before_registration_is_foreign_and_a_later_one_carries_the_owner() {
             .upsert_venue_order(&order(ALPHA_ID, "order-1"), &observed())
             .await
             .unwrap();
+        let mut unattributed_fill = fill(0, ALPHA_ID, "");
+        unattributed_fill.namespace = None;
         store
-            .record_execution(&scope(), &fill(0, ALPHA_ID, "alpha"), &observed())
+            .record_execution(&scope(), &unattributed_fill, &observed())
             .await
             .unwrap();
         assert_eq!(labels(order_row).await, ["foreign"]);
@@ -3272,7 +3274,7 @@ fn a_fact_before_registration_is_foreign_and_a_later_one_carries_the_owner() {
             .await
             .unwrap();
         store
-            .record_execution(&scope(), &fill(0, ALPHA_ID, "alpha"), &observed())
+            .record_execution(&scope(), &unattributed_fill, &observed())
             .await
             .unwrap();
         assert_eq!(
