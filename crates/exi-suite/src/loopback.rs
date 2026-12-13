@@ -8,8 +8,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -38,6 +39,8 @@ pub(crate) struct Plan {
     /// A binary case learns of each subscription request a controlled
     /// connection takes after its first ones, once the automatic reply is sent.
     pub(crate) observed_subscriptions: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    /// Every subscribe or unsubscribe control frame received per `(route, generation)`.
+    pub(crate) subscription_history: Mutex<Option<mpsc::UnboundedSender<(String, usize, String)>>>,
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -68,6 +71,20 @@ enum PlaybackAction {
         indices: Vec<usize>,
         offset: u64,
     },
+    /// Retained OKX `books` update frame whose `prevSeqId` and `seqId` are
+    /// rewritten, so a case can plant either a broken chain or a continuing
+    /// post-recovery delta on the same retained book payload.
+    OkxBookDelta {
+        index: usize,
+        prev_seq_id: u64,
+        seq_id: u64,
+    },
+    /// Retained OKX `books` frame with `seqId` and any non-negative `prevSeqId`
+    /// shifted by `offset` for resubscription recovery.
+    OkxBookShifted {
+        index: usize,
+        offset: u64,
+    },
     Subscriptions {
         reply: SubscriptionReply,
         topic: String,
@@ -94,7 +111,42 @@ fn is_partial(payload: &[u8]) -> bool {
         == 1
 }
 
-pub(crate) fn plan(corpus: &Corpus, port: u16, controlled: bool) -> Result<Plan, Box<dyn Error>> {
+struct PlanTemplate {
+    frames: BTreeMap<String, Vec<Vec<u8>>>,
+    partial: Vec<Vec<u8>>,
+    responses: Vec<(String, u16, Vec<u8>)>,
+    raw_frames: Vec<Vec<u8>>,
+}
+
+type PlanTemplateKey = (PathBuf, i32, i32, usize);
+
+fn cached_template(corpus: &Corpus) -> Result<Arc<PlanTemplate>, Box<dyn Error>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<PlanTemplateKey, Arc<PlanTemplate>>>> = OnceLock::new();
+    let key = (
+        corpus.directory.clone(),
+        corpus.venue as i32,
+        corpus.market as i32,
+        corpus.frames.len(),
+    );
+    if let Some(template) = CACHE
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .map_err(|_| "loopback template cache poisoned")?
+        .get(&key)
+        .cloned()
+    {
+        return Ok(template);
+    }
+    let template = Arc::new(build_template(corpus)?);
+    CACHE
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .map_err(|_| "loopback template cache poisoned")?
+        .insert(key, Arc::clone(&template));
+    Ok(template)
+}
+
+fn build_template(corpus: &Corpus) -> Result<PlanTemplate, Box<dyn Error>> {
     let manifest = if matches!(corpus.kind, CorpusKind::Versioned | CorpusKind::VersionedV2) {
         Some(toml::from_str::<evidence::CaptureManifest>(
             &std::fs::read_to_string(corpus.directory.join("manifest.toml"))?,
@@ -179,25 +231,36 @@ pub(crate) fn plan(corpus: &Corpus, port: u16, controlled: bool) -> Result<Plan,
             }
         }
     }
-    Ok(Plan {
-        venue: corpus.venue,
-        market: corpus.market,
+    Ok(PlanTemplate {
         frames,
         partial,
-        written: AtomicU64::new(0),
-        writing: AtomicUsize::new(0),
         responses: catalogs,
-        connections: Mutex::new(BTreeMap::new()),
-        ws_url: format!("ws://127.0.0.1:{port}/public"),
-        controlled,
         raw_frames: corpus
             .frames
             .iter()
             .map(|frame| frame.payload.clone())
             .collect(),
+    })
+}
+
+pub(crate) fn plan(corpus: &Corpus, port: u16, controlled: bool) -> Result<Plan, Box<dyn Error>> {
+    let template = cached_template(corpus)?;
+    Ok(Plan {
+        venue: corpus.venue,
+        market: corpus.market,
+        frames: template.frames.clone(),
+        partial: template.partial.clone(),
+        written: AtomicU64::new(0),
+        writing: AtomicUsize::new(0),
+        responses: template.responses.clone(),
+        connections: Mutex::new(BTreeMap::new()),
+        ws_url: format!("ws://127.0.0.1:{port}/public"),
+        controlled,
+        raw_frames: template.raw_frames.clone(),
         commands: Mutex::new(Vec::new()),
         subscriptions: Mutex::new(None),
         observed_subscriptions: Mutex::new(None),
+        subscription_history: Mutex::new(None),
     })
 }
 
@@ -301,14 +364,20 @@ fn controls(
             }
             _ => {}
         },
-        v1::ExiVenue::Okx => {
-            if request["op"] == "subscribe" {
+        v1::ExiVenue::Okx => match request["op"].as_str() {
+            Some("subscribe") => {
                 subscribed = true;
                 for argument in request["args"].as_array().into_iter().flatten() {
                     replies.push(json!({"event":"subscribe","id":request["id"],"arg":argument,"connId":"loopback"}));
                 }
             }
-        }
+            Some("unsubscribe") => {
+                for argument in request["args"].as_array().into_iter().flatten() {
+                    replies.push(json!({"event":"unsubscribe","id":request["id"],"arg":argument,"connId":"loopback"}));
+                }
+            }
+            _ => {}
+        },
         v1::ExiVenue::Mexc => match request["method"].as_str() {
             Some("SUBSCRIPTION") => {
                 subscribed = true;
@@ -647,6 +716,13 @@ async fn connection(
                     return http_reply(&mut stream, 400, b"frame index outside retained capture")
                         .await;
                 }
+            } else if let PlaybackAction::OkxBookDelta { index, .. }
+            | PlaybackAction::OkxBookShifted { index, .. } = &action
+            {
+                if *index >= plan.raw_frames.len() {
+                    return http_reply(&mut stream, 400, b"frame index outside retained capture")
+                        .await;
+                }
             }
             let mut acknowledgements = Vec::new();
             {
@@ -716,7 +792,8 @@ async fn connection(
             .await?;
     }
     let (mut writer, mut reader) = socket.split();
-    let (sender, mut replies) = mpsc::channel::<(Vec<Message>, Option<String>)>(128);
+    let (sender, mut replies) =
+        mpsc::channel::<(Vec<Message>, Option<String>, Option<String>)>(128);
     let venue = plan.venue;
     let market = plan.market;
     let subscription_reader = plan
@@ -730,11 +807,22 @@ async fn connection(
         .lock()
         .map_err(|_| "subscription observer poisoned")?
         .clone();
+    let history_observer = plan
+        .subscription_history
+        .lock()
+        .map_err(|_| "subscription history poisoned")?
+        .clone();
     let reader_task = tokio::spawn(async move {
         while let Some(Ok(message)) = reader.next().await {
             let reply = match message {
                 Message::Text(text) => {
                     let (mut messages, subscribed) = controls(venue, market, &text, None);
+                    let recorded_control = (subscribed
+                        || (venue == v1::ExiVenue::Okx
+                            && serde_json::from_str::<Value>(&text)
+                                .ok()
+                                .is_some_and(|json| json["op"] == "unsubscribe")))
+                    .then(|| text.to_string());
                     let identity = if subscribed {
                         if hold_subscriptions {
                             messages.clear();
@@ -743,9 +831,9 @@ async fn connection(
                     } else {
                         None
                     };
-                    (messages, identity)
+                    (messages, identity, recorded_control)
                 }
-                Message::Ping(bytes) => (vec![Message::Pong(bytes)], None),
+                Message::Ping(bytes) => (vec![Message::Pong(bytes)], None, None),
                 _ => continue,
             };
             if sender.send(reply).await.is_err() {
@@ -756,9 +844,13 @@ async fn connection(
     let result = async {
         let mut subscriptions = BTreeSet::new();
         let mut requests = Vec::new();
-        while let Some((messages, subscribed)) = replies.recv().await {
+        let mut control_history = Vec::new();
+        while let Some((messages, subscribed, recorded_control)) = replies.recv().await {
             for message in messages {
                 send(&mut writer, &plan, message).await?;
+            }
+            if let Some(control) = recorded_control {
+                control_history.push(control);
             }
             if let Some(identity) = subscribed {
                 subscriptions.insert(subscription_identity(&identity)?);
@@ -775,14 +867,20 @@ async fn connection(
         loop {
             tokio::select! {
                 () = &mut settle => break,
-                message = replies.recv() => if let Some((messages,identity)) = message {
-                    if let Some(identity)=identity {subscriptions.insert(subscription_identity(&identity)?); requests.push(identity);}
+                message = replies.recv() => if let Some((messages, identity, recorded_control)) = message {
+                    if let Some(control) = recorded_control { control_history.push(control); }
+                    if let Some(identity) = identity {subscriptions.insert(subscription_identity(&identity)?); requests.push(identity);}
                     for message in messages { send(&mut writer, &plan, message).await?; }
                 } else { return Ok::<(),Box<dyn Error + Send + Sync>>(()); }
             }
         }
         let generation = connection_generation(&plan, &route, &subscriptions)?;
         if plan.controlled {
+            if let Some(history) = &history_observer {
+                for control in control_history {
+                    let _ = history.send((route.clone(), generation, control));
+                }
+            }
             let (sender, mut commands) = mpsc::unbounded_channel::<PlaybackCommand>();
             plan.commands
                 .lock()
@@ -829,6 +927,39 @@ async fn connection(
                                 }
                                 let _ = command.sent.send(());
                             }
+                            PlaybackAction::OkxBookDelta { index, prev_seq_id, seq_id } => {
+                                let mut payload: Value = serde_json::from_slice(&plan.raw_frames[index])?;
+                                let entry = payload["data"]
+                                    .as_array_mut()
+                                    .and_then(|rows| rows.first_mut())
+                                    .and_then(Value::as_object_mut)
+                                    .ok_or("OKX book frame lacks data[0]")?;
+                                entry.insert("prevSeqId".to_owned(), Value::from(prev_seq_id));
+                                entry.insert("seqId".to_owned(), Value::from(seq_id));
+                                send(&mut writer, &plan, Message::text(payload.to_string())).await?;
+                                let _ = command.sent.send(());
+                            }
+                            PlaybackAction::OkxBookShifted { index, offset } => {
+                                let mut payload: Value = serde_json::from_slice(&plan.raw_frames[index])?;
+                                let entry = payload["data"]
+                                    .as_array_mut()
+                                    .and_then(|rows| rows.first_mut())
+                                    .and_then(Value::as_object_mut)
+                                    .ok_or("OKX book frame lacks data[0]")?;
+                                let seq = entry
+                                    .get("seqId")
+                                    .and_then(Value::as_u64)
+                                    .ok_or("OKX book frame lacks seqId")?;
+                                entry.insert("seqId".to_owned(), Value::from(seq + offset));
+                                if let Some(prev) = entry.get("prevSeqId").and_then(Value::as_i64) {
+                                    if prev >= 0 {
+                                        let shifted = u64::try_from(prev)? + offset;
+                                        entry.insert("prevSeqId".to_owned(), Value::from(shifted));
+                                    }
+                                }
+                                send(&mut writer, &plan, Message::text(payload.to_string())).await?;
+                                let _ = command.sent.send(());
+                            }
                             PlaybackAction::Drop => {
                                 writer.close().await?;
                                 let _ = command.sent.send(());
@@ -837,8 +968,13 @@ async fn connection(
                         }
                     }
                     reply = replies.recv() => {
-                        let Some((messages, request)) = reply else { break; };
+                        let Some((messages, request, recorded_control)) = reply else { break; };
                         for message in messages { send(&mut writer, &plan, message).await?; }
+                        if let Some(control) = recorded_control {
+                            if let Some(history) = &history_observer {
+                                let _ = history.send((route.clone(), generation, control));
+                            }
+                        }
                         if let Some(request) = request {
                             if let Some(reader) = &subscription_reader { let _ = reader.send(vec![request.clone()]); }
                             // Learnt only once its automatic reply is on the socket.
@@ -860,7 +996,7 @@ async fn connection(
                 .unwrap_or_default()
         };
         for payload in frames {
-            while let Ok((messages, _)) = replies.try_recv() {
+            while let Ok((messages, _, _)) = replies.try_recv() {
                 for message in messages {
                     send(&mut writer, &plan, message).await?;
                 }
@@ -872,7 +1008,7 @@ async fn connection(
         if generation == 1 {
             writer.close().await?;
         } else {
-            while let Some((messages, _)) = replies.recv().await {
+            while let Some((messages, _, _)) = replies.recv().await {
                 for message in messages {
                     send(&mut writer, &plan, message).await?;
                 }
