@@ -286,7 +286,14 @@ impl<'a> ExecutionInsert<'a> {
             .as_ref()
             .ok_or_else(|| invalid("fill record carries no transaction time"))?;
         let side = known_order_side(fill.side)?;
-        let namespace = namespaces.owner(account.venue, &fill.client_order_id);
+        let namespace = fill
+            .namespace
+            .as_deref()
+            .filter(|namespace| !namespace.is_empty())
+            .map_or_else(
+                || namespaces.owner(account.venue, &fill.client_order_id),
+                str::to_owned,
+            );
         let venue = venue_label(required_instrument_venue(instrument)?);
         let wallet = wallet_label(scope.wallet)?;
         let observed = to_offset_date_time(observed_at)?;
@@ -932,9 +939,15 @@ impl FactStore {
         });
         // Other connections opened meanwhile wait here for this one's run. A
         // failed run leaves the cell empty, so the next connection tries again.
+        let migration =
+            tokio::time::timeout(schema::MIGRATION_TIMEOUT, schema::migrate(&mut client));
         if let Err(error) = self
             .migrated
-            .get_or_try_init(|| schema::migrate(&mut client))
+            .get_or_try_init(|| async {
+                migration
+                    .await
+                    .unwrap_or_else(|_| Err(FactStoreError::TimedOut(schema::MIGRATION_TIMEOUT)))
+            })
             .await
         {
             let detail = match &error {
@@ -1220,9 +1233,17 @@ impl FactStore {
             .flatten();
         let command_id: Option<&str> = None;
         let session_id: Option<&str> = None;
-        let namespace = self
-            .namespaces
-            .owner(account.venue, client_order_id.unwrap_or(""));
+        let namespace = record
+            .namespace
+            .as_deref()
+            .filter(|namespace| !namespace.is_empty())
+            .map_or_else(
+                || {
+                    self.namespaces
+                        .owner(account.venue, client_order_id.unwrap_or(""))
+                },
+                str::to_owned,
+            );
         let provenance = if namespace == "foreign" {
             "unproved"
         } else {
@@ -1773,10 +1794,19 @@ impl FactStore {
         source.client_order_id = None;
         let bytes = source.encode_to_vec();
         let digest = format!("{:x}", Sha256::digest(&bytes));
-        let namespace = self.namespaces.owner(
-            account.venue,
-            entry.client_order_id.as_deref().unwrap_or(""),
-        );
+        let namespace = entry
+            .namespace
+            .as_deref()
+            .filter(|namespace| !namespace.is_empty())
+            .map_or_else(
+                || {
+                    self.namespaces.owner(
+                        account.venue,
+                        entry.client_order_id.as_deref().unwrap_or(""),
+                    )
+                },
+                str::to_owned,
+            );
         let source_ns = entry
             .trade_time
             .as_ref()

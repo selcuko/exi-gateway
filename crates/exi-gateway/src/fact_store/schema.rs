@@ -37,6 +37,9 @@ const LOCK_TIMEOUT: Duration = super::FACT_STORE_CONNECT_TIMEOUT;
 /// EXI's migrations are small DDL; one that runs this long is waiting on
 /// something it does not report.
 const STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Client-side deadline covering migration connect/lock/statement waits so a
+/// Postgres socket that stops answering mid-handshake cannot stall boot.
+pub(super) const MIGRATION_TIMEOUT: Duration = Duration::from_secs(40);
 const BASELINE_VERSION: i32 = 1;
 const BASELINE: &str = include_str!("schema/baseline.sql");
 /// The shape the baseline creates, one `shape.sql` line per line.

@@ -1,7 +1,7 @@
 //! Explicit book interests and their views. Raw-feed owners never enter this
 //! registry. Acquisition supplies proved snapshots and reports source loss.
 
-use crate::book_delivery::{book_view, BookSubscription, BookViewPublisher};
+use crate::book_delivery::{book_view, BookSubscription, BookViewPublisher, BookWaker};
 use crate::book_source::{
     coverage_for_snapshot, wire_levels, BookSourceError, SourceBook, SourceDepth,
 };
@@ -32,11 +32,21 @@ struct BookOwner {
 }
 
 impl BookOwner {
+    fn stage_item(&self, item: &Arc<v1::BookStreamItem>) -> Result<Vec<BookWaker>, Status> {
+        let mut wakers = Vec::with_capacity(self.views.len());
+        for view in self.views.values() {
+            if let Some(waker) = view.publisher.stage(Arc::clone(item))? {
+                wakers.push(waker);
+            }
+        }
+        Ok(wakers)
+    }
+
     fn mark_stale(
         &mut self,
         problem: v1::Problem,
         observed_at: v1::Timestamp,
-    ) -> Result<(), Status> {
+    ) -> Result<Vec<BookWaker>, Status> {
         if let Some(source) = &mut self.source {
             source.invalidate();
         }
@@ -44,7 +54,7 @@ impl BookOwner {
         match item.item.as_mut().expect("book owner has a publication") {
             v1::book_stream_item::Item::Snapshot(snapshot) => {
                 if snapshot.state == v1::BookState::Stale as i32 {
-                    return Ok(());
+                    return Ok(Vec::new());
                 }
                 self.resync_count = self
                     .resync_count
@@ -57,28 +67,22 @@ impl BookOwner {
             }
             v1::book_stream_item::Item::Unavailable(unavailable) => {
                 if unavailable.problem.as_ref() == Some(&problem) {
-                    return Ok(());
+                    return Ok(Vec::new());
                 }
                 unavailable.problem = Some(problem);
                 unavailable.observed_at = Some(observed_at);
             }
         }
         self.latest = Arc::new(item);
-        for view in self.views.values() {
-            view.publisher.publish(Arc::clone(&self.latest))?;
-        }
-        Ok(())
+        self.stage_item(&self.latest)
     }
 
-    fn publish(&mut self, snapshot: v1::BookSnapshot) -> Result<(), Status> {
+    fn prepare_snapshot(&mut self, snapshot: v1::BookSnapshot) -> Result<Vec<BookWaker>, Status> {
         snapshot.validate_contract().map_err(invalid_contract)?;
         self.latest = Arc::new(v1::BookStreamItem {
             item: Some(v1::book_stream_item::Item::Snapshot(snapshot)),
         });
-        for view in self.views.values() {
-            view.publisher.publish(Arc::clone(&self.latest))?;
-        }
-        Ok(())
+        self.stage_item(&self.latest)
     }
 
     /// Trading while any trading view remains.
@@ -120,27 +124,26 @@ impl BookRuntime {
     /// invalidates its source: until a snapshot replaces its levels, coverage
     /// and sequences, a delta only waits, so no level the panic left is
     /// published. Every other owner is untouched.
-    fn lock(&self) -> Result<MutexGuard<'_, BookOwners>, Status> {
+    fn lock(&self) -> Result<(MutexGuard<'_, BookOwners>, Vec<BookWaker>), Status> {
         let mut owners = match self.owners.lock() {
-            Ok(owners) => return Ok(owners),
+            Ok(owners) => return Ok((owners, Vec::new())),
             Err(poisoned) => poisoned.into_inner(),
         };
         let observed_at = producer_timestamp_now().map_err(internal)?;
+        let mut wakers = Vec::new();
         for (instrument_id, owner) in owners
             .instruments
             .iter_mut()
             .filter(|(_, owner)| owner.observing)
         {
-            owner.mark_stale(
+            wakers.extend(owner.mark_stale(
                 source_problem("book observation panicked".to_owned()),
                 observed_at.clone(),
-            )?;
+            )?);
             // The panic may have stopped a stale publication part way, which
             // `mark_stale` does not repeat. A view that already has this state
             // drops the repeat.
-            for view in owner.views.values() {
-                view.publisher.publish(Arc::clone(&owner.latest))?;
-            }
+            wakers.extend(owner.stage_item(&owner.latest)?);
             self.demand
                 .request_book_resync(instrument_id)
                 .map_err(internal)?;
@@ -151,7 +154,7 @@ impl BookRuntime {
             );
         }
         self.owners.clear_poison();
-        Ok(owners)
+        Ok((owners, wakers))
     }
 
     /// The caller resolves native source feeds through the venue adapter. All
@@ -170,7 +173,7 @@ impl BookRuntime {
             .clone();
         let class = DemandClass::from_contract(request.demand_class);
         let observed_at = producer_timestamp_now().map_err(internal)?;
-        let mut owners = self.lock()?;
+        let (mut owners, mut wakers) = self.lock()?;
         let id = owners
             .next_id
             .checked_add(1)
@@ -179,11 +182,15 @@ impl BookRuntime {
         let existing = owners.instruments.get(&instrument.instrument_id);
         if let Some(owner) = existing {
             if owner.instrument != instrument || owner.feeds != feeds || owner.depth != depth {
+                drop(owners);
+                wake_all(wakers);
                 return Err(Status::failed_precondition(
                     "book instrument source changed while subscribed",
                 ));
             }
             if owner.views.len() >= u32::MAX as usize {
+                drop(owners);
+                wake_all(wakers);
                 return Err(Status::resource_exhausted(
                     "book subscriber count exhausted",
                 ));
@@ -222,13 +229,22 @@ impl BookRuntime {
         let runtime = Arc::downgrade(self);
         let instrument_id = instrument.instrument_id.clone();
         let (publisher, mut subscription) = book_view(&request)?;
-        publisher.publish(Arc::clone(&latest))?;
+        if let Some(waker) = publisher.stage(Arc::clone(&latest))? {
+            wakers.push(waker);
+        }
         if existing.is_some() {
-            self.demand
+            if let Err(error) = self
+                .demand
                 .set_book_class(&instrument.instrument_id, effective_class)
-                .map_err(internal)?;
-        } else {
-            self.set_interest(&instrument, effective_class, &feeds)?;
+            {
+                drop(owners);
+                wake_all(wakers);
+                return Err(internal(error));
+            }
+        } else if let Err(error) = self.set_interest(&instrument, effective_class, &feeds) {
+            drop(owners);
+            wake_all(wakers);
+            return Err(error);
         }
         let owner = owners
             .instruments
@@ -253,6 +269,7 @@ impl BookRuntime {
             }
         });
         drop(owners);
+        wake_all(wakers);
         Ok(subscription)
     }
 
@@ -284,34 +301,53 @@ impl BookRuntime {
     }
 
     fn release(&self, instrument_id: &str, view_id: u64) -> Result<(), Status> {
-        let mut owners = self.lock()?;
-        let Some(owner) = owners.instruments.get_mut(instrument_id) else {
-            return Ok(());
+        let (mut owners, wakers) = self.lock()?;
+        let removed = {
+            let Some(owner) = owners.instruments.get_mut(instrument_id) else {
+                drop(owners);
+                wake_all(wakers);
+                return Ok(());
+            };
+            let Some(removed) = owner.views.remove(&view_id) else {
+                drop(owners);
+                wake_all(wakers);
+                return Ok(());
+            };
+            // Keep `removed` alive until `owners` and `demand` are both settled
+            // so dropping its `BookViewPublisher` never wakes under the lock.
+            if owner.views.is_empty() {
+                if let Err(error) = self.demand.remove_book_interest(instrument_id) {
+                    owner.views.insert(view_id, removed);
+                    drop(owners);
+                    wake_all(wakers);
+                    return Err(internal(error));
+                }
+                owners.instruments.remove(instrument_id);
+            } else if let Err(error) = self.demand.set_book_class(instrument_id, owner.class()) {
+                owner.views.insert(view_id, removed);
+                drop(owners);
+                wake_all(wakers);
+                return Err(internal(error));
+            }
+            removed
         };
-        if owner.views.remove(&view_id).is_none() {
-            return Ok(());
-        }
-        if owner.views.is_empty() {
-            self.demand
-                .remove_book_interest(instrument_id)
-                .map_err(internal)?;
-            owners.instruments.remove(instrument_id);
-        } else {
-            self.demand
-                .set_book_class(instrument_id, owner.class())
-                .map_err(internal)?;
-        }
+        drop(owners);
+        drop(removed);
+        wake_all(wakers);
         Ok(())
     }
 
     /// A source task carries this generation through bootstrap and recovery.
     /// A late result from a released owner cannot seed its replacement.
     pub(crate) fn generation(&self, instrument_id: &str) -> Result<Option<u64>, Status> {
-        Ok(self
-            .lock()?
+        let (owners, wakers) = self.lock()?;
+        let generation = owners
             .instruments
             .get(instrument_id)
-            .map(|owner| owner.generation))
+            .map(|owner| owner.generation);
+        drop(owners);
+        wake_all(wakers);
+        Ok(generation)
     }
 
     pub(crate) fn observe(
@@ -323,11 +359,15 @@ impl BookRuntime {
         let Some(instrument) = &feed.instrument else {
             return Ok(());
         };
-        let mut owners = self.lock()?;
+        let (mut owners, wakers) = self.lock()?;
         let Some(owner) = owners.instruments.get_mut(&instrument.instrument_id) else {
+            drop(owners);
+            wake_all(wakers);
             return Ok(());
         };
         if !owner.feeds.contains(feed) {
+            drop(owners);
+            wake_all(wakers);
             return Ok(());
         }
         let observed_at = producer_timestamp_now().map_err(internal)?;
@@ -378,18 +418,31 @@ impl BookRuntime {
             }
         };
         let observed = match result {
-            Ok(Some(snapshot)) => owner.publish(snapshot),
-            Ok(None) => Ok(()),
+            Ok(Some(snapshot)) => owner.prepare_snapshot(snapshot),
+            Ok(None) => Ok(Vec::new()),
             Err(detail) => owner
                 .mark_stale(source_problem(detail), observed_at)
-                .and_then(|()| {
+                .and_then(|staged| {
                     self.demand
                         .request_book_resync(&instrument.instrument_id)
-                        .map_err(internal)
+                        .map_err(internal)?;
+                    Ok(staged)
                 }),
         };
+        let error = match observed {
+            Ok(staged) => {
+                wake_all(staged);
+                None
+            }
+            Err(error) => Some(error),
+        };
         owner.observing = false;
-        observed
+        drop(owners);
+        wake_all(wakers);
+        match error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn source_failed(
@@ -398,18 +451,26 @@ impl BookRuntime {
         problem: v1::Problem,
     ) -> Result<(), Status> {
         let observed_at = producer_timestamp_now().map_err(internal)?;
-        let mut owners = self.lock()?;
+        let (mut owners, mut wakers) = self.lock()?;
         for owner in owners
             .instruments
             .values_mut()
             .filter(|owner| owner.feeds.iter().any(|feed| feeds.contains(feed)))
         {
-            owner.mark_stale(problem.clone(), observed_at.clone())?;
+            wakers.extend(owner.mark_stale(problem.clone(), observed_at.clone())?);
             self.demand
                 .request_book_resync(&owner.instrument.instrument_id)
                 .map_err(internal)?;
         }
+        drop(owners);
+        wake_all(wakers);
         Ok(())
+    }
+}
+
+fn wake_all(wakers: Vec<BookWaker>) {
+    for waker in wakers {
+        waker.wake();
     }
 }
 
@@ -887,5 +948,83 @@ mod tests {
         // the next snapshot joins it.
         observe(btc.snapshot(106)).unwrap();
         assert_eq!(btc.next().await.venue_sequence, Some(107));
+    }
+
+    /// A waker panic inside `source_failed` happens after every matching owner
+    /// is invalidated, marked stale and queued for resynchronization, and after
+    /// the owner lock is released.
+    #[tokio::test]
+    async fn panicked_source_failed_updates_all_owners_and_resyncs() {
+        let demand = Arc::new(DemandManager::new([v1::ExiVenue::Binance]));
+        let books = Arc::new(BookRuntime::new(Arc::clone(&demand)));
+        let sequencer = MarketEventSequencer::new(v1::ProducerIdentity {
+            instance_id: "book-source-failed-panic".to_owned(),
+        })
+        .unwrap();
+        let observe = |draft| {
+            books
+                .observe(
+                    &sequencer.sequence(draft).unwrap(),
+                    Ok(NativeBook::NotMaintained),
+                )
+                .unwrap();
+        };
+        let mut btc = SeededBook::open(&books, v1::ExiVenue::Binance, "binance", "BTCUSDT").await;
+        let mut eth = SeededBook::open(&books, v1::ExiVenue::Binance, "binance", "ETHUSDT").await;
+        observe(btc.snapshot(100));
+        observe(eth.snapshot(200));
+        assert_eq!(btc.next().await.state, v1::BookState::Current as i32);
+        assert_eq!(eth.next().await.state, v1::BookState::Current as i32);
+
+        btc.arm_panic();
+        eth.arm_panic();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            books.source_failed(
+                &[btc.delta_feed.clone(), eth.delta_feed.clone()],
+                source_problem("connection replaced".to_owned()),
+            )
+        }));
+        assert!(failed.is_err(), "panicking waker must propagate");
+
+        let pending = demand.pending_book_resyncs(v1::ExiVenue::Binance).unwrap();
+        assert_eq!(pending.len(), 2, "both owners must request resync");
+        assert!(books
+            .generation(&btc.instrument.instrument_id)
+            .unwrap()
+            .is_some());
+        assert_eq!(btc.next().await.state, v1::BookState::Stale as i32);
+        assert_eq!(eth.next().await.state, v1::BookState::Stale as i32);
+    }
+
+    /// A waker panic when a released view's publisher drops leaves neither
+    /// the owner nor its demand behind.
+    #[tokio::test]
+    async fn panicked_release_removes_owner_and_demand() {
+        let demand = Arc::new(DemandManager::new([v1::ExiVenue::Binance]));
+        let books = Arc::new(BookRuntime::new(Arc::clone(&demand)));
+        let mut btc = SeededBook::open(&books, v1::ExiVenue::Binance, "binance", "BTCUSDT").await;
+        btc.arm_panic();
+        let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(btc.view)));
+        assert!(released.is_err(), "panicking drop waker must propagate");
+        assert_eq!(
+            books.generation(&btc.instrument.instrument_id).unwrap(),
+            None,
+            "the owner must leave even when dropping the view panics"
+        );
+        assert!(
+            demand
+                .effective_snapshot_for_venue(v1::ExiVenue::Binance)
+                .unwrap()
+                .feed_keys
+                .is_empty(),
+            "demand must be cleared before the view drops"
+        );
+        assert!(
+            demand
+                .venue_trading_feed_keys(v1::ExiVenue::Binance)
+                .unwrap()
+                .is_empty(),
+            "trading class must be cleared before the view drops"
+        );
     }
 }

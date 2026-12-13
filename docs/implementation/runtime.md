@@ -135,12 +135,13 @@ newer EXI applied it, logs those versions and proceeds, so a rollback to an
 older bundle runs on the newer schema: such an EXI ignores the registration
 table and its own ledger rows.
 
-The migration transaction bounds its waits: a lock it cannot take within
-5 seconds, the store's connection bound, or a statement that runs longer than
-30 seconds fails the migration with that reason. A session that holds the
-migration lock or a table lock therefore delays a booting EXI by a bounded
-time; the stored-key load fails, the listener binds, and the supervised loader
-tries again.
+The migration transaction bounds its SQL waits and EXI wraps the migration and
+boot credential read with client-side timeouts: a lock it cannot take within
+5 seconds, a statement running longer than 30 seconds, the store's connection
+bound, or the client-side migration/boot-read timeout fails the boot attempt
+with that reason. A stalled or unreachable store therefore delays a booting EXI
+by a bounded time; the stored-key load fails, the listener binds, and the
+supervised loader tries again.
 
 A failed migration makes the store unavailable, as an unreachable store does.
 EXI logs the reason, and every call that needs the store answers with a
@@ -331,6 +332,9 @@ detects a gap or a crossed book, and `book_delivery` pushes each view's
 snapshot at its subscriber's rate, coalescing ordinary pushes and delivering a
 stale transition immediately. `fact_store` is the durable Postgres store for
 orders, executions and movements (§ [Startup order](#startup-order)).
+`exi_telemetry::server_span` extracts incoming W3C `traceparent` headers
+case-insensitively to link gRPC requests into the caller's trace, and opens a
+fresh root trace when a request omits `traceparent`.
 
 ## Current limits
 

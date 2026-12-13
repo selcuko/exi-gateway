@@ -177,7 +177,9 @@ impl NamespaceRegistry {
             }
             Some(_) => {}
         }
-        open_order(venue, prefix)?;
+        if !current.covers_without(venue, prefix, namespace) {
+            open_order(venue, prefix)?;
+        }
         let label = venue_label(venue);
         let write = self
             .store

@@ -28,6 +28,15 @@ struct BookViewDelivery {
 
 pub(crate) struct BookViewPublisher(Arc<BookViewDelivery>);
 
+/// Wakes one book view outside the runtime's `owners` lock.
+pub(crate) struct BookWaker(Arc<BookViewDelivery>);
+
+impl BookWaker {
+    pub(crate) fn wake(self) {
+        self.0.wake.wake();
+    }
+}
+
 /// The stream itself owns the view's lifetime, including cancellation before
 /// the first poll. No background task or owner lease keeps a dropped view alive.
 pub struct BookSubscription {
@@ -84,10 +93,9 @@ pub(crate) fn book_view(
 }
 
 impl BookViewPublisher {
-    /// A shared immutable snapshot backs every view until it is actually sent.
-    /// At most one ordinary snapshot and one continuity-loss edge are retained
-    /// per view. Further loss before that edge drains terminates the slow view.
-    pub(crate) fn publish(&self, item: Arc<v1::BookStreamItem>) -> Result<bool, Status> {
+    /// Queue `item` on this view and return its waker so callers can notify it
+    /// after releasing locks.
+    pub(crate) fn stage(&self, item: Arc<v1::BookStreamItem>) -> Result<Option<BookWaker>, Status> {
         let stale = match item.item.as_ref() {
             Some(v1::book_stream_item::Item::Snapshot(snapshot)) => {
                 snapshot.state == v1::BookState::Stale as i32
@@ -101,7 +109,7 @@ impl BookViewPublisher {
             .lock()
             .map_err(|_| Status::internal("book delivery lock was poisoned"))?;
         if pending.closed || pending.failure.is_some() {
-            return Ok(false);
+            return Ok(None);
         }
         let transition = stale && pending.last_stale != Some(true);
         pending.last_stale = Some(stale);
@@ -117,10 +125,10 @@ impl BookViewPublisher {
         } else {
             pending.current = Some(item);
         }
-        let accepted = pending.failure.is_none();
-        drop(pending);
-        self.0.wake.wake();
-        Ok(accepted)
+        Ok(pending
+            .failure
+            .is_none()
+            .then(|| BookWaker(Arc::clone(&self.0))))
     }
 }
 
