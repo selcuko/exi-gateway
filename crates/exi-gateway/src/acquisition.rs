@@ -833,6 +833,7 @@ impl VenueAcquisitionLane {
                     }
                     seed = self.depth_seed_tasks.join_next_with_id(), if !self.depth_seed_tasks.is_empty() => {
                         self.apply_depth_seed(seed.expect("non-empty seed task set yields a result"))?;
+                        self.reconcile_book_resyncs(None).await?;
                     }
                     supplement_result = self.supplement_task.as_mut().expect("running lane owns its supplement task") => {
                         drop(self.supplement_task.take());
@@ -1158,7 +1159,7 @@ impl VenueAcquisitionLane {
                 chain.observe_epoch(epoch);
                 // A book asks for a fresh snapshot even when the chain has one.
                 chain.seed_requested = true;
-                if chain.seed_task.is_some() || chain.seed_due(now) {
+                if chain.seed_task.is_none() && chain.seed_due(now) {
                     self.start_depth_seed(&key)?;
                     self.demand.acknowledge_book_resync(&request)?;
                 }
@@ -2989,4 +2990,202 @@ fn spawn_public_session(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::market_hub::{MarketStreamHub, MarketStreamLimits};
+    use crate::scheduler::SafetyReservations;
+    use crate::{PublicSupplementCache, RestAuthority, VenueSubscriptionDriver, WallClock};
+    use exi_contract::{format_instrument_id, public_depth_level_variants};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    struct NoopSessionCommands;
+
+    impl PublicSessionCommands for NoopSessionCommands {
+        fn subscribe(&self, _topics: &[PhysicalTopic]) -> Result<(), PublicSessionError> {
+            Ok(())
+        }
+
+        fn unsubscribe(&self, _topics: &[PhysicalTopic]) -> Result<(), PublicSessionError> {
+            Ok(())
+        }
+
+        fn reconnect(&self) -> Result<(), PublicSessionError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn resync_while_depth_seed_is_in_flight_stays_pending_until_seed_finishes() {
+        let config = ExiConfig::public().expect("public config builds");
+        let demand = Arc::new(DemandManager::new([v1::ExiVenue::Kucoin]));
+        let hub = Arc::new(
+            MarketStreamHub::new(
+                v1::ProducerIdentity {
+                    instance_id: "acquisition-resync-test".to_owned(),
+                },
+                MarketStreamLimits::new(64, 1_048_576),
+            )
+            .expect("hub builds"),
+        );
+        let cache = Arc::new(PublicSupplementCache::new());
+        let pipeline = Arc::new(PublicFramePipeline::new(
+            hub.as_ref().clone(),
+            Arc::clone(&cache),
+        ));
+        let authority = RestAuthority::new(
+            &config.venues,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            SafetyReservations::default(),
+            WallClock::System,
+        )
+        .expect("authority builds");
+        let supplement = Arc::new(
+            PublicSupplementPoller::for_venue(
+                &config,
+                v1::ExiVenue::Kucoin,
+                Arc::clone(&demand),
+                Arc::clone(&hub),
+                Arc::clone(&cache),
+                authority,
+                WallClock::System,
+            )
+            .expect("supplement builds"),
+        );
+        let (driver, commands) =
+            VenueSubscriptionDriver::for_venue(v1::ExiVenue::Kucoin, NonZeroU32::new(1).unwrap());
+        let driver = Arc::new(driver);
+        let mut lane = VenueAcquisitionLane::new(
+            config,
+            v1::ExiVenue::Kucoin,
+            Arc::clone(&demand),
+            Arc::clone(&driver),
+            commands,
+            pipeline,
+            supplement,
+        );
+
+        let catalog = include_bytes!("../../../corpora/kucoin/deterministic/spot-catalog.json");
+        exi_venues::venue_registry::kucoin::decode_catalog(
+            v1::MarketType::Spot,
+            catalog,
+            v1::Timestamp {
+                epoch_value: 1_791_435_093_965,
+                unit: v1::TimeUnit::Milliseconds as i32,
+                kind: v1::TimestampKind::Receive as i32,
+            },
+        )
+        .expect("synthetic KuCoin spot catalog decodes");
+
+        let instrument = v1::InstrumentIdentity {
+            instrument_id: format_instrument_id(
+                v1::ExiVenue::Kucoin,
+                v1::MarketType::Spot,
+                "ETHUSDT",
+            ),
+            venue: v1::ExiVenue::Kucoin as i32,
+            market_type: v1::MarketType::Spot as i32,
+            venue_symbol: "ETHUSDT".to_owned(),
+        };
+        let levels = public_depth_level_variants(
+            v1::ExiVenue::Kucoin,
+            v1::MarketType::Spot,
+            v1::EventFamily::DepthDelta,
+        )[0];
+        let delta_feed = v1::FeedKey {
+            instrument: Some(instrument.clone()),
+            family: v1::EventFamily::DepthDelta as i32,
+            parameters: Some(v1::FeedParameters {
+                depth_levels: Some(levels),
+                ..Default::default()
+            }),
+        };
+        demand
+            .set_book_interest(&instrument, DemandClass::Trading, vec![delta_feed.clone()])
+            .expect("book interest is admitted");
+
+        // Reconcile subscriptions so the driver registers the topic for delta_feed.
+        lane.subscriptions
+            .reconcile()
+            .expect("initial subscription reconcile runs");
+        let topic = lane
+            .feed_topic(&delta_feed)
+            .expect("driver maps KuCoin spot delta feed to a topic");
+        let route = topic.route();
+        let (class_tx, _ignored) = watch::channel(DemandClass::Trading);
+        let session_task = tokio::spawn(std::future::pending::<()>());
+        let mut topics = HashSet::new();
+        topics.insert(topic);
+        lane.sessions.push(SessionHandle {
+            id: 1,
+            route,
+            class: class_tx,
+            topics,
+            commands: Arc::new(NoopSessionCommands),
+            task: session_task,
+            connection_epoch: 1,
+            state: v1::PublicSessionState::Connected,
+            problem: None,
+        });
+        lane.connected_sessions.insert(1, (route, 1));
+
+        // Seed task #1 is already in flight when a book requests resync.
+        let key = delta_feed.encode_to_vec();
+        let in_flight = lane
+            .depth_seed_tasks
+            .spawn(std::future::pending::<DepthSeedCompletion>());
+        let in_flight_id = in_flight.id();
+        let mut chain = DepthChain::new(delta_feed.clone(), 1, Instant::now());
+        chain.seed_task = Some(in_flight);
+        lane.depth_chains.insert(key.clone(), chain);
+
+        lane.reconcile_book_resyncs(None)
+            .await
+            .expect("reconcile while seed is in flight succeeds");
+        assert!(
+            !demand
+                .pending_book_resyncs(v1::ExiVenue::Kucoin)
+                .unwrap()
+                .is_empty(),
+            "book resync must remain pending while an earlier seed task is still in flight"
+        );
+        assert!(
+            lane.depth_chains.get(&key).unwrap().seed_requested,
+            "chain retains seed_requested while resync waits on the in-flight seed"
+        );
+
+        // Once the in-flight seed finishes and retry delay has elapsed, reconcile
+        // spawns a fresh seed and only then acknowledges the resync request.
+        lane.apply_depth_seed(Ok((
+            in_flight_id,
+            DepthSeedCompletion {
+                key: key.clone(),
+                connection_epoch: 1,
+                losses: 0,
+                outcome: Ok(Some(100)),
+            },
+        )))
+        .expect("applying completed seed succeeds");
+        lane.depth_chains.get_mut(&key).unwrap().next_seed_at =
+            Instant::now() - Duration::from_secs(1);
+        let chain_ref = lane.depth_chains.get_mut(&key).unwrap();
+        chain_ref.recovery_from = Some(100);
+
+        lane.reconcile_book_resyncs(None)
+            .await
+            .expect("reconcile after seed completion spawns the pending resync");
+        assert!(
+            lane.depth_chains.get(&key).unwrap().seed_task.is_some(),
+            "a fresh seed task must start for the pending resync"
+        );
+        assert!(
+            demand
+                .pending_book_resyncs(v1::ExiVenue::Kucoin)
+                .unwrap()
+                .is_empty(),
+            "resync request is acknowledged once the follow-up seed actually starts"
+        );
+    }
 }
