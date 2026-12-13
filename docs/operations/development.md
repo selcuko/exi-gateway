@@ -32,6 +32,7 @@ at pinned versions checked against their published SHA-256.
 | `make audit` | Check every dependency's license, source and advisories with cargo-deny |
 | `make package-check` | Check the published crates' and the SDK's package contents, versions and licenses, and run the quickstart against a freshly built `exi` |
 | `make test-corpora` | Run the tiers that read real captures; see [Test suite](test-suite.md) |
+| `make profile` | Build with `exi-debug`, time the decode tier, and record a CPU trace; see [Profiling](profiling.md) |
 | `make dco` | Require a `Signed-off-by` naming the author on every commit after `BASE`, or on every commit when `BASE` is unset |
 | `make verify` | Run `lint`, `test`, `test-postgres`, `coverage-map`, `contract-check`, `audit`, `package-check`, `docs` and `dco` |
 

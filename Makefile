@@ -59,8 +59,9 @@ CARGO_ABOUT_SHA256_Linux-x86_64 := 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f9
 BASE ?=
 
 .PHONY: help build test test-postgres corpora-prepare corpora-run test-corpora \
-	lint coverage-map codegen sdk contract-check docs docs-serve audit package-check \
-	dco verify release-tag release-archive release-archive-linux release-sdk release-publish
+	profile lint coverage-map codegen sdk contract-check docs docs-serve audit \
+	package-check dco verify release-tag release-archive release-archive-linux \
+	release-sdk release-publish
 
 help:  ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z][a-z-]*:.*## / { printf "  %-22s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -99,6 +100,39 @@ corpora-run:  ## Run the decode, replay, SDK and agreement tiers from the copied
 test-corpora:  ## Run every tier over the real captures in EXI_CORPORA
 	$(MAKE) corpora-prepare
 	$(MAKE) corpora-run
+
+EXI_PROFILE ?= exi-debug
+EXI_PROFILE_CORPUS ?= corpora
+EXI_PROFILE_TRACE_RATE ?= 1000
+EXI_PROFILE_TARGET_DIR := $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target)
+EXI_PROFILE_OUT ?= $(EXI_PROFILE_TARGET_DIR)/exi-profile
+
+profile:  ## Build with EXI_PROFILE, time the decode tier, and record a CPU trace
+	@cargo build --locked --profile "$(EXI_PROFILE)" -p exi-gateway --bin exi -p exi-suite --bin exi-suite
+	@mkdir -p "$(EXI_PROFILE_OUT)"
+	@{ \
+		printf 'profile=%s\n' "$(EXI_PROFILE)"; \
+		printf 'corpus=%s\n' "$(abspath $(EXI_PROFILE_CORPUS))"; \
+		printf 'trace_rate_hz=%s\n' "$(EXI_PROFILE_TRACE_RATE)"; \
+		uname -a; \
+		rustc --version; \
+	} > "$(EXI_PROFILE_OUT)/env.txt"
+	@bin_dir="$(EXI_PROFILE_TARGET_DIR)/$(if $(filter release,$(EXI_PROFILE)),release,$(EXI_PROFILE))"; \
+	if [ "$$(uname -s)" = "Darwin" ]; then \
+		/usr/bin/time -l "$$bin_dir/exi-suite" decode "$(abspath $(EXI_PROFILE_CORPUS))" \
+			> "$(EXI_PROFILE_OUT)/decode.log" 2> "$(EXI_PROFILE_OUT)/time.log"; \
+		command -v samply >/dev/null 2>&1 || { echo "samply is required on macOS to record a CPU trace" >&2; exit 1; }; \
+		samply record --save-only --rate "$(EXI_PROFILE_TRACE_RATE)" \
+			-o "$(EXI_PROFILE_OUT)/profile.json.gz" \
+			-- "$$bin_dir/exi-suite" decode "$(abspath $(EXI_PROFILE_CORPUS))"; \
+	else \
+		/usr/bin/time -v "$$bin_dir/exi-suite" decode "$(abspath $(EXI_PROFILE_CORPUS))" \
+			> "$(EXI_PROFILE_OUT)/decode.log" 2> "$(EXI_PROFILE_OUT)/time.log"; \
+		command -v perf >/dev/null 2>&1 || { echo "perf is required on Linux to record a CPU trace" >&2; exit 1; }; \
+		perf record -F "$(EXI_PROFILE_TRACE_RATE)" -g \
+			-o "$(EXI_PROFILE_OUT)/perf.data" \
+			-- "$$bin_dir/exi-suite" decode "$(abspath $(EXI_PROFILE_CORPUS))"; \
+	fi
 
 lint:  ## Check formatting, run Clippy with warnings as errors, and lint and type-check the scripts
 	cargo fmt --all --check
