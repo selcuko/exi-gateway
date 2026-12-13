@@ -58,14 +58,8 @@ impl Configuration {
                 .map_err(read_failure)?,
         )
         .map_err(|e| read_failure(failed(e, None)))?;
-        if p::optional::<bool>(&row, "enable_credit").map_err(|e| read_failure(failed(e, None)))?
-            == Some(true)
-        {
-            return Err(read_failure(failed(
-                Error::Unavailable("Gate unified credit account mode is excluded by O9"),
-                None,
-            )));
-        }
+        super::response::require_classic_futures_account(&row)
+            .map_err(|e| read_failure(failed(e, None)))?;
         let mode = p::text(&row, "position_mode").map_err(|e| read_failure(failed(e, None)))?;
         let mode = match mode.as_str() {
             "single" => v1::PositionMode::OneWay,

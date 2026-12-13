@@ -195,7 +195,7 @@ like every venue; its private paths are not yet proved with a Gate key.
 
 | Read or command | Implementation and source limit |
 | --- | --- |
-| Balances and account snapshot | `spot/accounts`, `futures/usdt/accounts`; source fields stay optional where unstated. Snapshots retain both balance and position row refusals. Unified credit accounts are excluded. |
+| Balances and account snapshot | `spot/accounts`, `futures/usdt/accounts`; source fields stay optional where unstated. Snapshots retain both balance and position row refusals. Per Gate's [`FuturesAccount` schema](https://github.com/gateio/gateapi-python/blob/master/docs/FuturesAccount.md), portfolio-credit accounts (`enable_credit = true`) and non-classic `margin_mode` values (`1` cross-currency, `2` combined) are refused; classic accounts (`margin_mode` `0` or omitted) map `available` to `available_balance`, while new-classic `cross_available` remains separate until read-only account measurements settle `available_balance_basis`. |
 | Positions | Native positions, contract-to-base conversion and published direction, prices, leverage and PnL; no computed PnL. |
 | Fills | `spot/my_trades`; explicit-window futures reads use [`my_trades_timerange`](https://www.gate.com/docs/developers/apiv4/en/futures/#query-personal-trading-records-by-time-range), whose fill ID is `trade_id`. Recent reads and private streams use `id`. Ordinary fill economics remain exact. Multiple fee assets are retained as native source entries rather than a fabricated single-asset commission. |
 | Funding income and account ledger | `account_book`; signed movements, native IDs and kinds. Account-wide reads are required where rows cannot prove consumer ownership. |
