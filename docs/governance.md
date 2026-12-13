@@ -330,10 +330,10 @@ that a fill may be missing:
 After EXI starts, the picture is empty, so every holding and open position
 counts as changed and is read once. Each instrument is read on its own, from
 where its recorded coverage ends, and the correction names the completed
-half-open time window. A fill or native execution entry that a source could
-not record or queue makes its instrument read too, from no later than that
-fact's venue time, which can be before recorded coverage ends; that evidence
-outlasts a restart. A fills read that fails, for one instrument or for all,
+half-open time window. A fill or native execution entry that a source did not
+record, whether past its queue or still queued when the source stopped, makes
+its instrument read too, from no later than that fact's venue time, which can be
+before recorded coverage ends; that evidence outlasts a restart. A fills read that fails, for one instrument or for all,
 is reported on the source's status; the correction's balances, positions and
 open orders still apply, and the source stays current. Evidence a correction
 could not read, an instrument whose read failed or a moved holding whose pair
