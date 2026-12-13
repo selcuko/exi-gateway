@@ -267,8 +267,10 @@ Spot has no per-instrument cancel-all. `CancelAllOrders` reads the whole Spot
 open-order answer and sends one cancel per open order EXI can express. An open
 row it cannot express, such as an app-placed stop-loss, is not cancellable by
 EXI and does not block the other cancels: that row is answered as its own
-terminal failure that names the row and the decoder's reason, and no cancel is
-sent for it.
+failure that names the row and the decoder's reason, and no cancel is sent for
+it. The refusal keeps the decoder's disposition: a row refused while the
+catalog it needs has not been read answers retryable, and a row whose shape the
+contract cannot express answers terminal.
 
 | Operation | Native route and behavior | Capability limit |
 | --- | --- | --- |

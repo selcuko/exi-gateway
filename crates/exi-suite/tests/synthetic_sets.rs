@@ -13,7 +13,7 @@ mod support;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use exi_contract::{format_instrument_id, v1};
+use exi_contract::{format_instrument_id, v1, ValidateContract};
 use exi_venues::clock::WallClock;
 use exi_venues::venue::dispatch::{OrderIdCache, MAX_RETIRED_ORDER_IDS};
 use exi_venues::venue_registry;
@@ -278,6 +278,15 @@ async fn kraken_loopback(
     mutation: Option<exi_venues::venue::language::MutationDispatch>,
     fixtures: &[&str],
 ) -> exi_venues::venue::language::ExecutionReply {
+    kraken_loopback_requests(call, mutation, fixtures).await.0
+}
+
+/// `kraken_loopback`, keeping the requests EXI sent.
+async fn kraken_loopback_requests(
+    call: exi_venues::venue::language::ExecutionCall,
+    mutation: Option<exi_venues::venue::language::MutationDispatch>,
+    fixtures: &[&str],
+) -> (exi_venues::venue::language::ExecutionReply, Vec<Vec<u8>>) {
     let credentials = VenueCredentials {
         api_key: SecretValue::new("offline-kraken-key".to_owned()),
         api_secret: SecretValue::new(BASE64.encode(b"offline Kraken signing example")),
@@ -292,7 +301,6 @@ async fn kraken_loopback(
         fixtures,
     )
     .await
-    .0
 }
 
 fn kraken_order_history_page(
@@ -1769,5 +1777,125 @@ async fn kraken_public_history_records_the_stated_throttle_deadline() {
             );
         }
         _ => panic!("Kraken throttle response did not defer the next public read"),
+    }
+}
+
+/// Rule: a Kraken Spot whole-account cancel-all cancels every open order it can express and
+/// answers each row it cannot express with the decoder's own disposition, instead of sending no
+/// cancel at all.
+/// Owner: Kraken execution dispatch.
+/// Interface: the Kraken `VenueExecution` over loopback `OpenOrders`, `CancelOrder` and
+/// `QueryOrders` answers.
+/// Inputs: `corpora/kraken/deterministic/spot-open-orders-cancel-all.body`: two expressible
+/// limit orders and one stop-loss row EXI cannot express; the documented CancelOrder answer and
+/// `spot-query-canceled-orders-cancel-all.body` for each cancel's identity read.
+/// Must observe: two cancelled results in the list's order, one terminal row failure carrying
+/// the contract row-refusal problem with the decoder's order-type reason, every result valid,
+/// and cancel requests for both expressible orders and none for the refused row.
+/// Proof limit: synthetic answers only; no Kraken account is read or changed.
+#[tokio::test]
+async fn kraken_spot_cancel_all_cancels_expressible_orders_beside_a_refused_row() {
+    use exi_venues::venue::language::{ExecutionCall, ExecutionReply};
+    let (scope, instrument) = kraken_case(v1::MarketType::Spot);
+    let call = ExecutionCall::CancelAllOrders(v1::CancelAllOrdersRequest {
+        mutation: Some(v1::MutationIdentity {
+            namespace: Some("alpha".to_owned()),
+            command_id: "offline-kraken-cancel-all".to_owned(),
+            context: Some(Box::new(v1::ExecutionContext {
+                account: scope.account.clone(),
+                namespace: "alpha".to_owned(),
+            })),
+        }),
+        account_scope: Some(scope),
+        instrument: Some(instrument),
+        whole_account: Some(true),
+    });
+    let (reply, requests) = kraken_loopback_requests(
+        call,
+        None,
+        &[
+            "spot-open-orders-cancel-all.body",
+            "spot-cancel-order.body",
+            "spot-query-canceled-orders-cancel-all.body",
+            "spot-cancel-order.body",
+            "spot-query-canceled-orders-cancel-all.body",
+        ],
+    )
+    .await;
+    let ExecutionReply::CancelAllOrders(result) = reply else {
+        panic!("Kraken cancel-all answered another operation")
+    };
+    let Some(v1::cancel_all_orders_result::Outcome::Canceled(success)) = result.outcome else {
+        panic!("Kraken cancel-all reported a command failure")
+    };
+    success
+        .validate_contract()
+        .expect("the cancel-all answer satisfies the contract");
+    let cancelled = success
+        .results
+        .iter()
+        .filter_map(|result| match &result.outcome {
+            Some(v1::cancel_order_result::Outcome::Canceled(success)) => success
+                .order
+                .as_ref()
+                .and_then(|order| order.order.as_ref())
+                .and_then(|reference| reference.exchange_order_id.as_deref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cancelled,
+        ["OKRAAA-AAAAA-AAAAAA", "OKRCCC-CCCCC-CCCCCC"],
+        "every expressible order is cancelled in the list's order"
+    );
+    let refused = success
+        .results
+        .iter()
+        .filter_map(|result| match &result.outcome {
+            Some(v1::cancel_order_result::Outcome::Failure(failure)) => Some(failure),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(refused.len(), 1, "the unexpressible row is reported once");
+    refused[0]
+        .validate_contract()
+        .expect("the row refusal satisfies the contract");
+    let Some(v1::operation_failure::Failure::Terminal(terminal)) = &refused[0].failure else {
+        panic!("a row the contract cannot express answers terminal")
+    };
+    let problem = terminal.problem.as_ref().expect("a terminal problem");
+    assert_eq!(
+        (
+            problem.error_id,
+            problem.category,
+            problem.retry_disposition
+        ),
+        (
+            exi_venues::venue::dispatch::ROW_REFUSAL_ERROR_ID,
+            v1::ProblemCategory::Contract as i32,
+            v1::RetryDisposition::Terminal as i32
+        ),
+        "the row keeps the decoder's contract refusal"
+    );
+    assert!(
+        problem.detail.contains("OKRDDD-DDDDD-DDDDDD")
+            && problem.detail.contains("order_type")
+            && problem.detail.contains("stop-loss")
+            && problem.detail.contains("sent no cancel"),
+        "the refusal names the row, the decoder's order-type reason and that no cancel was \
+         sent: {}",
+        problem.detail
+    );
+    assert_eq!(
+        requests.len(),
+        5,
+        "one open-order read, then a cancel and an identity read per expressible order"
+    );
+    for request in requests {
+        let request = String::from_utf8_lossy(&request);
+        assert!(
+            !request.contains("OKRDDD-DDDDD-DDDDDD"),
+            "no cancel is sent for the refused row"
+        );
     }
 }
