@@ -242,15 +242,13 @@ pub async fn execute_kraken(
                 )
                 .map_err(|error| decode_error(None, Some(&error)))?
             };
-            // An open order EXI cannot express cannot be cancelled by it; no
-            // cancel is sent.
-            if let Some(refused) = batch.refused_rows.first() {
-                tracing::warn!(row = %refused.row, "Kraken cancel-all found an open order it cannot express");
-                return Err(decode_error(None, None));
-            }
             // The spot market has no per-instrument cancel-all: every listed
             // order gets its own cancel, and each cancel's answer is reported.
-            let mut results = Vec::with_capacity(batch.orders.len());
+            // An open order EXI cannot express cannot be cancelled by it and
+            // must not block the orders it can express; that row's own refusal
+            // is reported beside them, and no cancel is sent for it.
+            let mut results =
+                Vec::with_capacity(batch.orders.len().saturating_add(batch.refused_rows.len()));
             for order in batch.orders {
                 let reference = order.order.ok_or_else(|| decode_error(None, None))?;
                 let exchange_order_id = reference
@@ -278,6 +276,10 @@ pub async fn execute_kraken(
                 )
                 .await;
                 results.push(cancel_leg_result(outcome));
+            }
+            for refusal in batch.refused_rows {
+                tracing::warn!(row = %refusal.row, "Kraken cancel-all found an open order it cannot express");
+                results.push(unexpressible_order_result(refusal));
             }
             Ok(cancel_all_reply(results, now))
         }
@@ -1485,5 +1487,81 @@ impl crate::venue::administration_seam::VenueAccountConfiguration for KrakenExec
                 outcome: Some(outcome),
             }
         })
+    }
+}
+
+/// One cancel-all answer for an open order EXI cannot express. The row's own
+/// refusal keeps its disposition: a row refused while the catalog is not read
+/// stays retryable, so a later cancel-all can cover it, and a row refused for
+/// an unsupported shape stays terminal. The row text and the decoder's reason
+/// are carried in the problem's detail; no cancel is sent for the row.
+fn unexpressible_order_result(refusal: v1::RowRefusal) -> v1::CancelOrderResult {
+    let row = refusal.row;
+    let mut problem = refusal.problem.unwrap_or_else(|| {
+        crate::venue::dispatch::row_refusal(row.clone(), "the open-order decoder stated no reason")
+            .problem
+            .expect("a row refusal carries a problem")
+    });
+    problem.detail = format!(
+        "Kraken could not express this open order and sent no cancel for it: {row}; {}",
+        problem.detail
+    );
+    let failure = if problem.retry_disposition == v1::RetryDisposition::Retryable as i32 {
+        crate::venue::language::retryable_failure_with_command(problem)
+    } else {
+        terminal_failure(problem)
+    };
+    v1::CancelOrderResult {
+        outcome: Some(v1::cancel_order_result::Outcome::Failure(failure)),
+        record_problem: None,
+        identity_reads: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unexpressible_order_result;
+    use crate::venue::dispatch::row_refusal_for;
+    use crate::venue::CatalogNotRead;
+    use exi_contract::v1;
+    use exi_contract::ValidateContract;
+
+    /// A row the decoder refused because the catalog it needs has not been
+    /// read answers retryable with the catalog problem, so the cancel-all can
+    /// be retried once discovery completes.
+    #[test]
+    fn a_row_refused_before_catalog_discovery_stays_retryable() {
+        let refusal = row_refusal_for(
+            r#"{"descr":{"pair":"ETHUSDT"}}"#.to_owned(),
+            &CatalogNotRead,
+        );
+        let result = unexpressible_order_result(refusal);
+        result
+            .validate_contract()
+            .expect("the retryable row refusal satisfies the contract");
+        let Some(v1::cancel_order_result::Outcome::Failure(failure)) = result.outcome else {
+            panic!("the row is answered as a failure")
+        };
+        let Some(v1::operation_failure::Failure::Retryable(retryable)) = failure.failure else {
+            panic!("a catalog-not-read row stays retryable")
+        };
+        let problem = retryable.problem.expect("a retryable problem");
+        assert_eq!(
+            (
+                problem.error_id,
+                problem.retry_disposition,
+                problem.category
+            ),
+            (
+                crate::venue::CATALOG_NOT_DISCOVERED_ERROR_ID,
+                v1::RetryDisposition::Retryable as i32,
+                v1::ProblemCategory::Dependency as i32
+            )
+        );
+        assert!(
+            problem.detail.contains("ETHUSDT"),
+            "the refusal names the row it could not express: {}",
+            problem.detail
+        );
     }
 }

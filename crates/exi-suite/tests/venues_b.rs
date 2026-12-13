@@ -10649,3 +10649,174 @@ fn kucoin_public_required_members_refuse_as_missing() {
         }
     }
 }
+
+/// Rule: MEXC refuses an account-configuration setting it cannot apply with the setting's own
+/// operation, not an unspecified one, so the typed refusal survives contract validation.
+/// Owner: MEXC account-configuration adapter.
+/// Interface: `VenueAccountConfiguration::apply_account_configuration` against a loopback
+/// open-position answer.
+/// Inputs: a margin-mode setting, a position-mode setting that names an instrument, and a
+/// leverage setting whose open-position answer lists neither side.
+/// Must observe: each refusal is an `Unsupported` failure naming SET_MARGIN_MODEL,
+/// DERIVATIVES_CONFIGURATION and SET_LEVERAGE respectively, and each validates whole.
+/// Proof limit: refusals only; no MEXC mutation is attempted.
+#[tokio::test]
+async fn mexc_account_configuration_refusals_name_their_operation() {
+    let account = v1::AccountIdentity {
+        venue: v1::ExiVenue::Mexc as i32,
+        account_uid: "offline-mexc-account".to_owned(),
+    };
+    let (origin, server) = serve_http_once(r#"{"success":true,"code":0,"data":[]}"#).await;
+    let config = config_for(
+        v1::ExiVenue::Mexc,
+        &account.account_uid,
+        VenueCredentials {
+            api_key: SecretValue::new("offline-mexc-key".to_owned()),
+            api_secret: SecretValue::new("offline-mexc-secret".to_owned()),
+            api_passphrase: None,
+        },
+        origin,
+    );
+    let administration = venue_registry::venue(v1::ExiVenue::Mexc)
+        .expect("MEXC is registered")
+        .account_configuration(Some((
+            &config,
+            authority_for(&config, &account, WallClock::System),
+        )))
+        .expect("MEXC account configuration builds")
+        .expect("MEXC declares account configuration");
+    let scope = v1::ExecutionAccountScope {
+        account: Some(account.clone()),
+        wallet: v1::WalletKind::Futures as i32,
+    };
+    let instrument = v1::InstrumentIdentity {
+        instrument_id: "instrument://mexc/futures/ETHUSDT".to_owned(),
+        venue: v1::ExiVenue::Mexc as i32,
+        market_type: v1::MarketType::Futures as i32,
+        venue_symbol: "ETHUSDT".to_owned(),
+    };
+    let context = v1::ExecutionContext {
+        account: Some(account),
+        namespace: "alpha".to_owned(),
+    };
+    let apply = |command_id: &str, setting: v1::apply_account_configuration_request::Setting| {
+        let request = v1::ApplyAccountConfigurationRequest {
+            mutation: Some(v1::MutationIdentity {
+                namespace: Some("alpha".to_owned()),
+                command_id: command_id.to_owned(),
+                context: Some(Box::new(context.clone())),
+            }),
+            account_scope: Some(scope.clone()),
+            setting: Some(setting),
+        };
+        request
+            .validate_contract()
+            .expect("the settings apply satisfies the EXI contract");
+        request
+    };
+    let refused_operation = |result: v1::ApplyAccountConfigurationResult| -> i32 {
+        let Some(v1::apply_account_configuration_result::Outcome::Failure(failure)) =
+            result.outcome
+        else {
+            panic!("the unsupported setting is refused")
+        };
+        failure
+            .validate_contract()
+            .expect("the refusal is a valid contract response");
+        let Some(v1::operation_failure::Failure::Unsupported(unsupported)) = failure.failure else {
+            panic!("the refusal is typed as unsupported")
+        };
+        unsupported.operation
+    };
+
+    let read = v1::GetAccountConfigurationRequest {
+        context: Some(v1::ReadContext {
+            whole_account: true,
+            context: Some(Box::new(context.clone())),
+            ..Default::default()
+        }),
+        account_scope: Some(v1::ExecutionAccountScope {
+            account: context.account.clone(),
+            wallet: v1::WalletKind::Unified as i32,
+        }),
+        instrument: None,
+    };
+    read.validate_contract()
+        .expect("a unified-wallet settings read satisfies the EXI contract");
+    let read_result = administration
+        .read_account_configuration("offline-mexc-client", &read)
+        .await;
+    let Some(v1::get_account_configuration_result::Outcome::Failure(failure)) = read_result.outcome
+    else {
+        panic!("the unified-wallet read is refused")
+    };
+    failure
+        .validate_contract()
+        .expect("the read refusal is a valid contract response");
+    let Some(v1::operation_failure::Failure::Unsupported(unsupported)) = failure.failure else {
+        panic!("the read refusal is typed as unsupported")
+    };
+    assert_eq!(
+        unsupported.operation,
+        v1::ExecutionOperation::DerivativesConfiguration as i32,
+        "the read refusal names the derivatives-configuration operation"
+    );
+
+    let margin = apply(
+        "offline-mexc-margin",
+        v1::apply_account_configuration_request::Setting::MarginMode(
+            v1::AccountMarginModeSetting {
+                instrument: Some(instrument.clone()),
+                margin_mode: v1::MarginMode::Isolated as i32,
+            },
+        ),
+    );
+    assert_eq!(
+        refused_operation(
+            administration
+                .apply_account_configuration("offline-mexc-client", &margin)
+                .await
+        ),
+        v1::ExecutionOperation::SetMarginModel as i32
+    );
+
+    let position = apply(
+        "offline-mexc-position",
+        v1::apply_account_configuration_request::Setting::PositionMode(
+            v1::AccountPositionModeSetting {
+                instrument: Some(instrument.clone()),
+                position_mode: v1::PositionMode::OneWay as i32,
+            },
+        ),
+    );
+    assert_eq!(
+        refused_operation(
+            administration
+                .apply_account_configuration("offline-mexc-client", &position)
+                .await
+        ),
+        v1::ExecutionOperation::DerivativesConfiguration as i32
+    );
+
+    let leverage = apply(
+        "offline-mexc-leverage",
+        v1::apply_account_configuration_request::Setting::Leverage(v1::AccountLeverageSetting {
+            instrument: Some(instrument),
+            long_leverage: Some(exact_decimal("10")),
+            short_leverage: Some(exact_decimal("10")),
+        }),
+    );
+    assert_eq!(
+        refused_operation(
+            administration
+                .apply_account_configuration("offline-mexc-client", &leverage)
+                .await
+        ),
+        v1::ExecutionOperation::SetLeverage as i32
+    );
+    let request = server.await.expect("MEXC loopback server finishes");
+    assert!(
+        !request.is_empty(),
+        "the leverage refusal reads the open positions first"
+    );
+}

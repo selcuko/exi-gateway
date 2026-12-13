@@ -60,7 +60,7 @@ impl Administration {
     ) -> Result<v1::AccountConfiguration, v1::OperationFailure> {
         if r.account_scope.as_ref().expect("scope").wallet != v1::WalletKind::Futures as i32 {
             return Err(unsupported_failure(
-                v1::ExecutionOperation::Unspecified,
+                v1::ExecutionOperation::DerivativesConfiguration,
                 "MEXC spot has no derivatives account configuration",
             ));
         }
@@ -135,9 +135,14 @@ impl Administration {
         caller: &str,
         r: &v1::ApplyAccountConfigurationRequest,
     ) -> Result<v1::AccountConfigurationAcknowledgement, v1::OperationFailure> {
-        let fail = |detail: &str| unsupported_failure(v1::ExecutionOperation::Unspecified, detail);
+        let fail = |operation: v1::ExecutionOperation, detail: &str| {
+            unsupported_failure(operation, detail)
+        };
         if r.account_scope.as_ref().expect("scope").wallet != v1::WalletKind::Futures as i32 {
-            return Err(fail("MEXC spot has no derivatives account configuration"));
+            return Err(fail(
+                v1::ExecutionOperation::DerivativesConfiguration,
+                "MEXC spot has no derivatives account configuration",
+            ));
         }
         let failure = |d: String| {
             read_failure(decode_error(
@@ -147,7 +152,10 @@ impl Administration {
         };
         let instrument=match r.setting.as_ref().expect("validated setting") {
             v1::apply_account_configuration_request::Setting::PositionMode(setting)=>{
-                if setting.instrument.is_some(){return Err(fail("MEXC position mode is account-wide; an instrument setting cannot be honored"));}
+                if setting.instrument.is_some(){return Err(fail(
+                    v1::ExecutionOperation::DerivativesConfiguration,
+                    "MEXC position mode is account-wide; an instrument setting cannot be honored",
+                ));}
                 let mode=match v1::PositionMode::try_from(setting.position_mode){Ok(v1::PositionMode::Hedge)=>1,Ok(v1::PositionMode::OneWay)=>2,_=>unreachable!("validated mode")};
                 let response=self.send(caller,E::FuturesChangePositionMode,M::Post,Vec::new(),Some(serde_json::json!({"positionMode":mode}).to_string())).await?;
                 super::coverage::check_success(&response).map_err(failure)?;None
@@ -157,14 +165,20 @@ impl Administration {
                 let response=self.send(caller,E::FuturesPositionOpen,M::Get,vec![("symbol",super::coverage::native_symbol(i).map_err(failure)?)],None).await?;
                 let positions=rows(payload(&response).map_err(failure)?).map_err(failure)?;
                 let sides = positions.iter().map(|row| integer(row,"positionType")).collect::<Result<Vec<_>,_>>().map_err(failure)?;
-                if !sides.contains(&1) || !sides.contains(&2) { return Err(fail("MEXC's two-sided leverage setting needs both native position targets; an absent position requires an openType that this setting does not select")); }
+                if !sides.contains(&1) || !sides.contains(&2) { return Err(fail(
+                    v1::ExecutionOperation::SetLeverage,
+                    "MEXC's two-sided leverage setting needs both native position targets; an absent position requires an openType that this setting does not select",
+                )); }
 
                 // Build every body before the first mutation so an unsupported target makes no change.
                 let bodies=positions.iter().map(|row|{let leverage=match integer(row,"positionType").map_err(failure)?{1=>setting.long_leverage.as_ref().expect("long leverage"),2=>setting.short_leverage.as_ref().expect("short leverage"),_=>return Err(failure("MEXC position side is unknown".to_owned()))};Ok(serde_json::json!({"positionId":field(row,"positionId").map_err(failure)?.clone(),"leverage":serde_json::from_str::<Value>(&crate::venue::format_venue_decimal(leverage).map_err(|e|failure(e.to_string()))?).map_err(|e|failure(e.to_string()))?}).to_string())}).collect::<Result<Vec<_>,v1::OperationFailure>>()?;
                 for body in bodies {let response=self.send(caller,E::FuturesChangeLeverage,M::Post,Vec::new(),Some(body)).await?;super::coverage::check_success(&response).map_err(failure)?;}
                 Some(i.clone())
             }
-            v1::apply_account_configuration_request::Setting::MarginMode(_)=>return Err(fail("MEXC has no native margin-mode configuration route; openType belongs to an order, and change_margin moves position margin")),
+            v1::apply_account_configuration_request::Setting::MarginMode(_)=>return Err(fail(
+                    v1::ExecutionOperation::SetMarginModel,
+                    "MEXC has no native margin-mode configuration route; openType belongs to an order, and change_margin moves position margin",
+                )),
         };
         Ok(v1::AccountConfigurationAcknowledgement {
             account_scope: r.account_scope.clone(),
