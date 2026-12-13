@@ -147,6 +147,53 @@ async fn binance_funding_history_spends_the_declared_share_of_its_five_minute_wi
     }
 }
 
+/// Both the scheduler window budgets and the decaying weight pool honor
+/// `EXI_REST_IP_SHARE_DIVISOR=3` and `EXI_TRADING_HEADROOM_DIVISOR=4`: on
+/// Binance USD-M's 2,400-weight/minute limit, a process gets a share of 800,
+/// reserves 200 for trading headroom, and stops history at 600.
+#[tokio::test]
+async fn binance_usdm_history_stops_at_share_less_trading_headroom_for_divisor_3() {
+    let venue = v1::ExiVenue::Binance;
+    let market = v1::MarketType::Futures;
+    for (ip_share_divisor, headroom_divisor, expected_history) in
+        [(None, None, 1_797), (Some("3"), Some("4"), 600)]
+    {
+        let share = rest_share_from_settings(|key| {
+            if key == REST_IP_SHARE_DIVISOR_KEY {
+                ip_share_divisor.map(OsString::from)
+            } else if key == TRADING_HEADROOM_DIVISOR_KEY {
+                headroom_divisor.map(OsString::from)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+        let rest = RestAuthority::with_share(
+            &ExiConfig::public().unwrap().venues,
+            "127.0.0.1".parse().unwrap(),
+            &[],
+            share,
+            SafetyReservations::default(),
+            exi_gateway::WallClock::System,
+        )
+        .unwrap();
+        let mut admitted = 0;
+        let retry_after = loop {
+            match rest.acquire_history("", None, venue, market, 1, None).await {
+                Ok(_permit) => admitted += 1,
+                Err(RestAuthorityError::RateLimited { retry_after }) => break retry_after,
+                Err(error) => panic!("unexpected USD-M history refusal: {error}"),
+            }
+            assert!(admitted <= 2_400, "exceeded documented USD-M weight limit");
+        };
+        assert_eq!(
+            admitted, expected_history,
+            "divisor={ip_share_divisor:?} headroom={headroom_divisor:?}"
+        );
+        assert!(retry_after > Duration::ZERO);
+    }
+}
+
 /// A divisor that is not a positive integer, or a profile receiver that is not
 /// an http or https URL, stops EXI at boot, before it binds a listener, and the
 /// exit names the setting. A rejected receiver URL is never repeated: it may

@@ -37,8 +37,10 @@ not refuse the pair, whichever leg comes first.
 A row of the `orders` channel states an order and, when it executed, a fill.
 A row whose order EXI cannot express, such as a Spot market order with no
 `tgtCcy`, still reports its fill, and the order is refused beside it. A row in
-hedge mode (`posSide` `long` or `short`) is refused whole, since its fill would
-lose its position side. A fill's commission is reported as `fillFee` states it:
+hedge mode (`posSide` `long` or `short`) is refused whole. Neither `orders`
+nor REST `fills-history` populates `position_side` on `FillRecord` directly
+(one-way swap fills are attributed from a stored order when the publisher has
+one). A fill's commission is reported as `fillFee` states it:
 a zero commission or a maker rebate keeps its stated `fillFeeCcy`, with the
 commission zero and the rebate carried beside its asset.
 

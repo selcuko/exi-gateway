@@ -2369,10 +2369,11 @@ fn binance_open_interest_history_publishes_each_bucket_once() {
 /// Interface: `BinanceExecutionResponseDecoder::decode_order_record`, which reads each
 /// `orderReports` item of a placed list and the order read; `decode_open_orders`;
 /// `BinancePrivateFrameDecoder::decode` for the Spot WebSocket API session.
-/// Inputs: an OCO stop-loss leg's placement report and open-order row as a production EXI logged
-/// them when it refused them; an `executionReport` in Binance's documented shape carrying the
-/// same leg's values, because the log keeps only the rejected frame's reason; the open-order
-/// row with each other Spot trigger type substituted.
+/// Inputs: `ALGO_UPDATE` frames in Binance's documented shape, plus a Spot OCO
+/// stop-loss leg's placement report and open-order row; an `executionReport`
+/// in Binance's documented shape carrying the same leg's values, because the
+/// log keeps only the rejected frame's reason; and the open-order row with each
+/// other Spot trigger type substituted.
 /// Must observe: on every surface, a live SELL LIMIT order with the row's IDs, price, quantity,
 /// time in force and venue status, and nothing executed; `STOP_LOSS` and `TAKE_PROFIT` as
 /// MARKET orders without price or constraint. Controls: the same row under a USD-M scope and
@@ -2617,17 +2618,31 @@ fn binance_spot_trigger_rows_read_as_the_order_they_place() {
         }
     }
 
-    let futures = Decoder::decode_order_record(
-        &scope(v1::WalletKind::Futures),
-        &instrument(v1::MarketType::Futures),
-        open_row.as_bytes(),
-        observed_ms,
-    )
-    .expect_err("a USD-M row is not read by the Spot trigger types");
-    assert_eq!(
-        futures.to_string(),
-        r#"Binance response contains unsupported type value "STOP_LOSS_LIMIT""#
-    );
+    for (futures_type, row) in [
+        ("STOP_LOSS_LIMIT", open_row.to_owned()),
+        ("TAKE_PROFIT", {
+            let mut row = json(open_row);
+            row["type"] = "TAKE_PROFIT".into();
+            row.to_string()
+        }),
+        ("STOP", {
+            let mut row = json(open_row);
+            row["type"] = "STOP".into();
+            row.to_string()
+        }),
+    ] {
+        let futures = Decoder::decode_order_record(
+            &scope(v1::WalletKind::Futures),
+            &instrument(v1::MarketType::Futures),
+            row.as_bytes(),
+            observed_ms,
+        )
+        .expect_err("a USD-M row is not read by the Spot trigger types");
+        assert_eq!(
+            futures.to_string(),
+            format!(r#"Binance response contains unsupported type value "{futures_type}""#)
+        );
+    }
     let mut undocumented = json(open_row);
     undocumented["type"] = "STOP_LOSS_MARKET".into();
     let refused = Decoder::decode_order_record(
@@ -2640,6 +2655,86 @@ fn binance_spot_trigger_rows_read_as_the_order_they_place() {
     assert_eq!(
         refused.to_string(),
         r#"Binance response contains unsupported type value "STOP_LOSS_MARKET""#
+    );
+}
+
+/// Rule: a Binance USD-M `ALGO_UPDATE` private-stream event reads its triggered
+/// child order ID from `ai`, accepting an empty string or null as no child,
+/// accepting a decimal string or unsigned integer as the child exchange order ID,
+/// and refusing non-numeric values.
+/// Owner: Binance USD-M private-stream decoder.
+/// Interface: `BinancePrivateFrameDecoder::decode` (`Usdm`).
+/// Inputs: documented USD-M `ALGO_UPDATE` frames with `ai` of `""`,
+/// `"4000000123"`, `4000000124`, and `"abc"`.
+/// Must observe: empty child list for `""`, matching `exchange_order_id` for
+/// `"4000000123"` and `4000000124`, and a decode refusal for `"abc"`.
+/// Proof limit: documented stream frame decoding only; no Binance stream is opened.
+#[test]
+fn binance_algo_update_stream_reads_child_order_id_from_ai() {
+    use exi_venues::venue_registry::binance::{
+        BinancePrivateFrameDecoder, BinancePrivateSessionKind,
+    };
+    let scope = v1::ExecutionAccountScope {
+        account: Some(v1::AccountIdentity {
+            venue: v1::ExiVenue::Binance as i32,
+            account_uid: "offline-algo-stream".to_owned(),
+        }),
+        wallet: v1::WalletKind::Futures as i32,
+    };
+    let frame_for = |ai: serde_json::Value| {
+        serde_json::json!({
+            "e": "ALGO_UPDATE",
+            "E": 1_750_514_545_091_i64,
+            "T": 1_750_514_545_091_i64,
+            "o": {
+                "s": "BNBUSDT",
+                "aid": 2_146_760_u64,
+                "caid": "algo-stream-1",
+                "o": "TRAILING_STOP_MARKET",
+                "X": "TRIGGERED",
+                "ai": ai
+            }
+        })
+        .to_string()
+    };
+
+    for (ai, expected) in [
+        (serde_json::json!(""), None),
+        (serde_json::json!("4000000123"), Some("4000000123")),
+        (serde_json::json!(4_000_000_124_u64), Some("4000000124")),
+    ] {
+        let outcome = BinancePrivateFrameDecoder::decode(
+            BinancePrivateSessionKind::FuturesListenKey,
+            &scope,
+            frame_for(ai).as_bytes(),
+        )
+        .expect("valid ALGO_UPDATE decodes");
+        let exi_venues::PrivateFrameOutcome::Data(frame) = outcome else {
+            panic!("ALGO_UPDATE produces data");
+        };
+        assert_eq!(frame.events.len(), 1);
+        let Some(v1::private_event_payload::Payload::ConditionalOrder(record)) =
+            frame.events[0].payload.payload.as_ref()
+        else {
+            panic!("expected conditional-order payload");
+        };
+        assert_eq!(
+            record
+                .child_orders
+                .first()
+                .and_then(|child| child.exchange_order_id.as_deref()),
+            expected
+        );
+    }
+
+    assert!(
+        BinancePrivateFrameDecoder::decode(
+            BinancePrivateSessionKind::FuturesListenKey,
+            &scope,
+            frame_for(serde_json::json!("abc")).as_bytes(),
+        )
+        .is_err(),
+        "non-numeric ALGO_UPDATE ai stays refused"
     );
 }
 
