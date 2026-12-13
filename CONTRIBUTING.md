@@ -33,11 +33,12 @@ Open pull requests against `main`. Before you do, run:
 make lint test
 ```
 
-The repository runs no continuous integration on GitHub. A maintainer reads
-the diff, runs `make verify` on Linux and macOS, which adds the Postgres,
-coverage-map, contract, audit, package and sign-off checks, and comments the
-result on the pull request. [Development](docs/operations/development.md) lists
-the prerequisites and every target.
+The repository runs `make verify` in GitHub Actions on Linux x86-64 and
+macOS ARM64 self-hosted runners for pull requests and pushes to `main`.
+Maintainers still run the capture tiers when a change needs real-capture
+evidence and comment the result on the pull request.
+[Development](docs/operations/development.md) lists the prerequisites and every
+target.
 
 A behavior change updates the documentation page that describes it in the same
 pull request.
