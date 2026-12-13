@@ -61,6 +61,12 @@ struct Loopback {
     materials: Vec<v1::CredentialMaterial>,
     open_orders: Mutex<String>,
     futures_open_orders: Mutex<String>,
+    futures_open_orders_gate: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
     positions: Mutex<String>,
     cancel_answers: Mutex<VecDeque<(StatusCode, String)>>,
     spot_orders: Mutex<BTreeMap<i64, String>>,
@@ -87,6 +93,7 @@ impl Venue {
             materials: materials.clone(),
             open_orders: Mutex::new("[]".into()),
             futures_open_orders: Mutex::new("[]".into()),
+            futures_open_orders_gate: Mutex::new(None),
             positions: Mutex::new("[]".into()),
             cancel_answers: Mutex::new(VecDeque::new()),
             spot_orders: Mutex::new(BTreeMap::new()),
@@ -170,6 +177,20 @@ impl Venue {
     /// The rows the next USD-M open-orders read answers.
     pub fn answer_futures_open_orders(&self, open_orders: &str) {
         *self.loopback.futures_open_orders.lock().unwrap() = open_orders.to_owned();
+    }
+
+    /// Hold the next `/fapi/v1/openOrders` request after entering it until the
+    /// returned sender fires.
+    pub fn hold_futures_open_orders(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self.loopback.futures_open_orders_gate.lock().unwrap() = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
     }
 
     /// Add a row to the USD-M trade history, stated at `time_ms`.
@@ -365,7 +386,14 @@ async fn answer(
             .unwrap_or_else(|| ORDER_ROW.into()),
         "/api/v3/openOrders" => loopback.open_orders.lock().unwrap().clone(),
         "/fapi/v2/positionRisk" => loopback.positions.lock().unwrap().clone(),
-        "/fapi/v1/openOrders" => loopback.futures_open_orders.lock().unwrap().clone(),
+        "/fapi/v1/openOrders" => {
+            let gate = loopback.futures_open_orders_gate.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+            loopback.futures_open_orders.lock().unwrap().clone()
+        }
         "/fapi/v2/account" => "{}".into(),
         "/api/v3/myTrades" => "[]".into(),
         "/fapi/v1/userTrades" => futures_trades(&loopback, query),

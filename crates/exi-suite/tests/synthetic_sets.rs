@@ -1272,29 +1272,121 @@ fn okx_orders_other_than_spot_market_ignore_tgt_ccy() {
     assert_eq!(order_sizes(&batch.orders), ["base 0.01", "base 0.02"]);
 }
 
-/// Rule: an OKX `orders` row whose order EXI cannot express still reports its fill; the order is
-/// refused on its own beside it.
+/// Rule: an OKX `orders` row whose order EXI cannot express still reports its fill and remembers
+/// its deduplication key; the order is refused on its own beside it, and a hedge-mode row
+/// (`posSide` `long` or `short`) is refused whole.
 /// Owner: the OKX private-stream decoder.
 /// Interface: `OkxPrivateFrameDecoder::decode`.
 /// Inputs: `corpora/okx/deterministic/private_orders_size_refused.json`: a filled Spot market buy
-/// that states an empty `tgtCcy`.
-/// Must observe: the fill, and the order rejected naming `tgtCcy`.
-/// Proof limit: decoding of a hand-authored fixture; no OKX private session is opened.
+/// that states an empty `tgtCcy`, decoded twice on the same decoder, plus a linear-swap row
+/// stating `posSide: "long"`.
+/// Must observe: on the first decode, the fill with its trade ID and economics (`position_side`
+/// `None`) and the order rejected naming `tgtCcy`; on the second decode, no fill event (deduped)
+/// while the order still refuses; and the hedge-mode row refused whole with `posSide`.
+/// Proof limit: decoding of hand-authored fixtures; no OKX private session is opened.
 #[test]
 fn okx_private_orders_report_the_fill_of_a_refused_order() {
     okx_spot_instrument();
-    let outcome = venue_registry::okx::OkxPrivateFrameDecoder::new("fixture-okx-uid".to_owned())
-        .decode(
-            &okx_unified_scope(),
-            &deterministic_fixture("okx", "private_orders_size_refused.json"),
-        )
+    venue_registry::okx::decode_catalog(
+        v1::MarketType::Futures,
+        &deterministic_fixture("okx", "catalog_swap.json"),
+        catalog_observed_at(),
+    )
+    .expect("the synthetic OKX Swap catalog decodes");
+
+    let mut decoder =
+        venue_registry::okx::OkxPrivateFrameDecoder::new("fixture-okx-uid".to_owned());
+    let payload = deterministic_fixture("okx", "private_orders_size_refused.json");
+    let first = decoder
+        .decode(&okx_unified_scope(), &payload)
         .expect("the orders frame decodes");
-    let (events, rejected) = private_frame_owners(outcome);
-    assert_eq!(events, [r#"fill "web96" None"#], "the fill is reported");
+    let exi_venues::PrivateFrameOutcome::Data(frame) = first else {
+        panic!("the orders frame is data")
+    };
+    assert_eq!(frame.events.len(), 1, "the fill is emitted once");
+    let Some(v1::private_event_payload::Payload::Fill(fill)) =
+        frame.events[0].payload.payload.as_ref()
+    else {
+        panic!("the emitted event is a fill")
+    };
+    assert_eq!(fill.namespace.as_deref(), None);
+    assert_eq!(fill.trade_id, "9096");
+    assert_eq!(fill.client_order_id, "web96");
     assert_eq!(
-        rejected,
+        (
+            fill.price.as_ref().map(decimal_text).as_deref(),
+            fill.quantity.as_ref().map(decimal_text).as_deref(),
+            fill.commission.as_ref().map(decimal_text).as_deref(),
+            fill.commission_asset.as_str(),
+            fill.position_side,
+        ),
+        (Some("3000"), Some("0.01"), Some("0.00001"), "ETH", None,)
+    );
+    assert_eq!(
+        frame.rejected,
         ["OKX response is missing tgtCcy"],
         "the order is refused"
+    );
+
+    let second = decoder
+        .decode(&okx_unified_scope(), &payload)
+        .expect("replaying the refused-order frame decodes");
+    let exi_venues::PrivateFrameOutcome::Data(replay) = second else {
+        panic!("replaying the orders frame is data")
+    };
+    assert!(
+        replay.events.is_empty(),
+        "the remembered fill is deduplicated across replays even though its order was refused"
+    );
+    assert!(
+        replay.rejected.is_empty(),
+        "deduplicating the remembered trade row skips re-reporting it: {:?}",
+        replay.rejected
+    );
+
+    let hedge_payload = serde_json::json!({
+        "arg": { "channel": "orders", "instType": "SWAP", "uid": "fixture-okx-uid" },
+        "data": [{
+            "instType": "SWAP",
+            "instId": "ETH-USDT-SWAP",
+            "ordId": "97",
+            "clOrdId": "web97",
+            "state": "filled",
+            "ordType": "limit",
+            "side": "buy",
+            "posSide": "long",
+            "reduceOnly": "false",
+            "sz": "1",
+            "px": "3000",
+            "accFillSz": "1",
+            "avgPx": "3000",
+            "fillSz": "1",
+            "fillPx": "3000",
+            "fillTime": "1700000000098",
+            "fillFee": "-0.01",
+            "fillFeeCcy": "USDT",
+            "fillPnl": "0",
+            "execType": "T",
+            "tradeId": "9097",
+            "uTime": "1700000000099"
+        }]
+    })
+    .to_string();
+    let hedge = decoder
+        .decode(&okx_unified_scope(), hedge_payload.as_bytes())
+        .expect("hedge-mode frame decodes with per-row refusal");
+    let exi_venues::PrivateFrameOutcome::Data(hedge_frame) = hedge else {
+        panic!("hedge-mode orders frame is data")
+    };
+    assert!(
+        hedge_frame.events.is_empty(),
+        "a hedge-mode row emits neither fill nor order"
+    );
+    assert_eq!(hedge_frame.rejected.len(), 1);
+    assert!(
+        hedge_frame.rejected[0].contains("posSide"),
+        "hedge-mode refusal names posSide: {:?}",
+        hedge_frame.rejected
     );
 }
 

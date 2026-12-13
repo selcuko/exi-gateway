@@ -4593,6 +4593,112 @@ fn a_late_live_update_does_not_reopen_an_order_the_picture_forgot() {
     });
 }
 
+// Rule: a correction does not apply its own open-order read of an order the
+// picture forgot while that correction was in flight, even when the store
+// does not answer at apply (`record_and_publish`'s `forgot_order` guard,
+// implementation/streams.md). Module/interfaces: in-flight correction ->
+// 12,289 terminal order events while Postgres is stopped -> correction's
+// open-order read listing the forgotten order and a held live control order ->
+// GetOpenOrders without a venue-fresh read. Control: the live order the
+// picture still holds is applied.
+#[test]
+fn a_correction_skips_a_forgotten_order_when_the_store_does_not_answer() {
+    postgres_support::run(|postgres| async move {
+        let venue = Venue::start().await;
+        venue.answer_futures_open_orders("[]");
+        let instance = venue.instance();
+        apply(&instance, &venue.request(0)).await;
+        let (stop, worker) = start_private_worker(&instance, v1::ExiVenue::Binance);
+        corrected_open_orders(&instance, futures_scope(), None, 0).await;
+
+        let published = published_futures_events(&instance).await;
+        send_futures_event(&venue, &resting_order_event(41, "NEW")).await;
+        let deadline = tokio::time::Instant::now() + PICTURE_DEADLINE;
+        while published.load(std::sync::atomic::Ordering::Relaxed) < 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "order 41 opens before the correction starts"
+            );
+            tokio::task::yield_now().await;
+        }
+
+        let held_control = r#"{"symbol":"BTCUSDT","orderId":99000,"clientOrderId":"web_resting99000","price":"50000","origQty":"0.001","executedQty":"0","cumQuote":"0","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"BUY","positionSide":"BOTH","reduceOnly":false,"time":1767225600000,"updateTime":1767225600000}"#;
+        venue.answer_futures_open_orders(&format!("[{FUTURES_ORDER_ROW},{held_control}]"));
+        let (entered, release) = venue.hold_futures_open_orders();
+
+        let fresh = read_open_orders(
+            &instance,
+            futures_scope(),
+            picture_context(None, true),
+            None,
+        );
+        let drive = async {
+            entered
+                .await
+                .expect("correction enters /fapi/v1/openOrders");
+            postgres.stop();
+
+            let before = published.load(std::sync::atomic::Ordering::Relaxed);
+            send_futures_event(&venue, &resting_order_event(41, "CANCELED")).await;
+            let total_terminal = 12_289_u32;
+            let first = 10_000_u32;
+            let end = first + (total_terminal - 1);
+            for start in (first..end).step_by(8) {
+                let stop_id = (start + 8).min(end);
+                for id in start..stop_id {
+                    send_futures_event(&venue, &resting_order_event(id, "CANCELED")).await;
+                }
+                let expected = before + 1 + usize::try_from(stop_id - first).unwrap();
+                let batch_deadline = tokio::time::Instant::now() + PICTURE_DEADLINE;
+                while published.load(std::sync::atomic::Ordering::Relaxed) < expected {
+                    assert!(
+                        tokio::time::Instant::now() < batch_deadline,
+                        "terminal events are published while Postgres is stopped"
+                    );
+                    tokio::task::yield_now().await;
+                }
+            }
+            let expected_total = before + usize::try_from(total_terminal).unwrap();
+            let final_deadline = tokio::time::Instant::now() + PICTURE_DEADLINE;
+            while published.load(std::sync::atomic::Ordering::Relaxed) < expected_total {
+                assert!(
+                    tokio::time::Instant::now() < final_deadline,
+                    "all 12,289 terminal events finish publishing"
+                );
+                tokio::task::yield_now().await;
+            }
+            release.send(()).expect("correction openOrders releases");
+        };
+        let (_, ()) = tokio::join!(fresh, drive);
+
+        let visible = order_ids(
+            &open_orders(
+                &instance,
+                futures_scope(),
+                picture_context(None, false),
+                None,
+            )
+            .await,
+        );
+        assert!(
+            !visible.iter().any(|id| id == "41"),
+            "order 41 forgotten while the correction ran must not reopen when the store did not answer: {visible:?}"
+        );
+        assert!(
+            visible.iter().any(|id| id == "99000"),
+            "control order not forgotten by the picture must apply despite store outage: {visible:?}"
+        );
+
+        stop.send(true).unwrap();
+        assert_eq!(
+            worker.await.unwrap(),
+            Ok(()),
+            "the private account worker stops"
+        );
+        postgres.start();
+    });
+}
+
 // Rule: a source's queue stays in its state while a flush writes it, and each
 // fact leaves only when its own write is answered, so a flush stopped at an
 // await loses none (implementation/streams.md). Module/interfaces: a USD-M
