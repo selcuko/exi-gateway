@@ -1278,12 +1278,12 @@ impl NativeVenueExecution {
                     .is_some_and(|time| time >= chunk_start_ms && time < chunk_end_ms)
             });
             if native_entries_only {
-                batch.freshness = Some(Box::new(v1::AccountFreshness {
-                    gap: true,
-                    native_entries_only: true,
-                    ..Default::default()
-                }));
                 if !complete {
+                    batch.freshness = Some(Box::new(v1::AccountFreshness {
+                        gap: true,
+                        native_entries_only: true,
+                        ..Default::default()
+                    }));
                     if named.is_none() {
                         windows.push(batch);
                     }
@@ -1291,6 +1291,11 @@ impl NativeVenueExecution {
                         "native entry acquisition did not establish bounded source-window exhaustion",
                     ));
                 }
+                batch.freshness = Some(Box::new(v1::AccountFreshness {
+                    gap: false,
+                    native_entries_only: true,
+                    ..Default::default()
+                }));
             }
             if !complete {
                 // Keep every returned fact even when the page cannot prove

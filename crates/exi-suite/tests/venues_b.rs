@@ -9134,6 +9134,170 @@ async fn coinbase_decodes_documented_portfolio_and_balance_responses() {
     );
 }
 
+/// Rule: a complete Coinbase fills page whose rows are native execution entries
+/// reports `Exhausted` source-window pagination with `native_entries_only: true`,
+/// whereas a truncated page (`cursor` empty at the 100-row cap) remains
+/// `Unprovable`.
+/// Owner: Coinbase Advanced Trade REST execution adapter.
+/// Interface: `VenueExecution::execute` for `GetFills` against loopback REST.
+/// Inputs: synthetic Spot catalog (`ETH-USD`), `key_permissions` portfolio, and
+/// `historical/fills` responses containing `CORRECTION` rows.
+/// Must observe: clean single-row `CORRECTION` page yields `Exhausted` and
+/// `native_entries_only == true`; 100-row `CORRECTION` page with empty `cursor`
+/// yields `Unprovable`.
+/// Proof limit: loopback REST decoding only; no Coinbase account is queried.
+#[tokio::test]
+async fn coinbase_native_only_fills_history_distinguishes_exhausted_from_unprovable() {
+    use exi_venues::venue::dispatch::AuthenticatedHistoryExhaustion;
+    use exi_venues::venue::language::{CallScope, ExecutionCall, ExecutionReply};
+    use p256::pkcs8::EncodePrivateKey;
+
+    if venue_registry::coinbase::catalog::by_native(v1::MarketType::Spot, "ETH-USD").is_err() {
+        let catalog_body = br#"{"products":[{"product_id":"ETH-USD","product_type":"SPOT","base_currency_id":"ETH","quote_currency_id":"USD","status":"online","price_increment":"0.01","base_increment":"0.0001","base_min_size":"0.0001","base_max_size":"10000","quote_min_size":"1"}]}"#;
+        venue_registry::coinbase::catalog::decode_catalog(
+            v1::MarketType::Spot,
+            &[catalog_body],
+            v1::Timestamp {
+                epoch_value: 1_700_000_000_000,
+                unit: v1::TimeUnit::Milliseconds as i32,
+                kind: v1::TimestampKind::Receive as i32,
+            },
+        )
+        .expect("synthetic Coinbase ETH-USD catalog decodes");
+    }
+
+    let private_key =
+        p256::SecretKey::from_slice(&[17_u8; 32]).expect("fixed Coinbase test scalar is valid");
+    let pem = private_key
+        .to_pkcs8_pem(p256::pkcs8::LineEnding::LF)
+        .expect("Coinbase test key encodes as PKCS8 PEM")
+        .to_string();
+    let credentials = VenueCredentials {
+        api_key: SecretValue::new("organizations/offline-org/apiKeys/offline-key".to_owned()),
+        api_secret: SecretValue::new(pem),
+        api_passphrase: None,
+    };
+    let row = |index: usize| {
+        serde_json::json!({
+            "entry_id": format!("entry-{index}"),
+            "trade_id": format!("trade-{index}"),
+            "order_id": format!("order-{index}"),
+            "trade_time": "2026-10-08T10:00:00Z",
+            "trade_type": "CORRECTION",
+            "price": "2500.00",
+            "size": "0.1",
+            "commission": "0.25",
+            "product_id": "ETH-USD",
+            "sequence_timestamp": "2026-10-08T10:00:00Z",
+            "liquidity_indicator": "MAKER",
+            "size_in_quote": false,
+            "side": "BUY",
+            "retail_portfolio_id": "offline-portfolio"
+        })
+    };
+    let complete_page = serde_json::json!({ "fills": [row(1)], "cursor": "" }).to_string();
+    let truncated_rows: Vec<_> = (0..100).map(row).collect();
+    let truncated_page = serde_json::json!({ "fills": truncated_rows, "cursor": "" }).to_string();
+
+    let account = v1::AccountIdentity {
+        venue: v1::ExiVenue::Coinbase as i32,
+        account_uid: "offline-coinbase-native-fills".to_owned(),
+    };
+    let (origin, server) = serve_http_sequence(vec![
+        r#"{"portfolio_uuid":"offline-portfolio","can_trade":true,"can_view":true}"#.to_owned(),
+        complete_page,
+        truncated_page,
+    ])
+    .await;
+    let config = config_for(
+        v1::ExiVenue::Coinbase,
+        &account.account_uid,
+        credentials,
+        origin,
+    );
+    let execution = execution_for(v1::ExiVenue::Coinbase, &config, &account, WallClock::System);
+    let context = v1::ExecutionContext {
+        account: Some(account.clone()),
+        namespace: "alpha".to_owned(),
+    };
+    let request = v1::GetFillsRequest {
+        context: Some(v1::ReadContext {
+            whole_account: false,
+            venue_fresh: Some(true),
+            context: Some(Box::new(context.clone())),
+            ..Default::default()
+        }),
+        account_scope: Some(v1::ExecutionAccountScope {
+            account: Some(account.clone()),
+            wallet: v1::WalletKind::Spot as i32,
+        }),
+        instrument: Some(v1::InstrumentIdentity {
+            venue: v1::ExiVenue::Coinbase as i32,
+            market_type: v1::MarketType::Spot as i32,
+            venue_symbol: "ETHUSD".to_owned(),
+            instrument_id: "instrument://coinbase/spot/ETHUSD".to_owned(),
+        }),
+        limit: 100,
+        ..Default::default()
+    };
+    let call = ExecutionCall::GetFills(request);
+    let scope =
+        CallScope::new("offline-coinbase-client", None).with_execution_context(Some(&context));
+
+    let mut history = None;
+    let reply = match execution
+        .execute(
+            scope,
+            &account,
+            &call,
+            None,
+            &mut history,
+            &NoRecordedOrders,
+        )
+        .await
+    {
+        Ok(reply) => reply,
+        Err(_) => panic!("complete native-only Coinbase fills page succeeds"),
+    };
+    let ExecutionReply::GetFills(result) = reply else {
+        panic!("unexpected reply variant");
+    };
+    let Some(v1::get_fills_result::Outcome::Batch(batch)) = result.outcome else {
+        panic!("expected fill batch");
+    };
+    assert!(batch.native_entries_only);
+    assert_eq!(batch.native_entries.len(), 1);
+    assert!(batch.fills.is_empty());
+    assert_eq!(
+        history.expect("history present").exhaustion,
+        AuthenticatedHistoryExhaustion::Exhausted
+    );
+
+    let mut truncated_history = None;
+    let _ = match execution
+        .execute(
+            scope,
+            &account,
+            &call,
+            None,
+            &mut truncated_history,
+            &NoRecordedOrders,
+        )
+        .await
+    {
+        Ok(reply) => reply,
+        Err(_) => panic!("truncated native-only Coinbase fills page decodes"),
+    };
+    assert!(matches!(
+        truncated_history.expect("history present").exhaustion,
+        AuthenticatedHistoryExhaustion::Unprovable { .. }
+    ));
+
+    server
+        .await
+        .expect("Coinbase loopback REST sequence finishes");
+}
+
 /// Rule: a client order ID belongs to the namespace whose prefix registered for that venue it starts with, and IDs obey venue byte rules.
 /// Owner: the registered prefixes and venue declarations.
 /// Interface: `Namespaces::owner` and `VenueDeclaration::client_order_id`.

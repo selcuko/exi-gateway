@@ -58,6 +58,11 @@ struct StoredOverflow {
     /// wrote has no such field, and its evidence is of facts no queue held.
     #[serde(default, skip_serializing_if = "is_false")]
     queued: bool,
+    /// A field an earlier EXI does not know and ignores. An earlier file
+    /// without it reads as evidence of either kind, which waits for a window
+    /// that proves the ordinary fills were read.
+    #[serde(default)]
+    native_entries_only: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -164,6 +169,7 @@ impl From<&OverflowInstrument> for StoredOverflow {
             oldest_time: instrument.oldest_time.as_ref().map(StoredTime::from),
             earliest: instrument.earliest.as_ref().map(StoredTime::from),
             queued: instrument.from_queue,
+            native_entries_only: instrument.native_entries_only,
         }
     }
 }
@@ -223,6 +229,7 @@ impl OverflowFile {
                 oldest_time: stored.oldest_time.as_ref().map(v1::Timestamp::from),
                 oldest: stored.oldest.clone(),
                 earliest: stored.earliest.as_ref().map(v1::Timestamp::from),
+                native_entries_only: stored.native_entries_only,
                 restored: true,
                 from_queue: stored.queued,
             })
