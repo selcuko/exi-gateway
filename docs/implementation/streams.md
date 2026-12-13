@@ -421,14 +421,19 @@ every read. A fills read that returns only native execution entries cannot
 record ordinary fills coverage, so its window moves on only evidence whose
 every fact is a native execution entry, and only when the store answered every
 entry in the window; a fill's evidence still waits for a window that proves
-the ordinary fills were read. A row the venue answered that EXI could not
-express, such as a
-fill whose order EXI could not read, holds the read back, because a later read
-may express it; while such a row stays, the problem and the gap stay with it.
-Coverage only advances over a window whose every fact was recorded, so the
-record gains a fact the store did not answer for from the venue
-([Tracking](../governance.md#tracking)). The problem
-stays until such a round has carried each of those instruments' read starts to
+the ordinary fills were read. A row the venue answered that EXI cannot express
+is refused with its reason. A refusal a dependency owns, such as a catalog that
+has not been read, holds the read back, because a later read may express it;
+while such a row stays, the problem and the gap stay with it. A refusal the
+contract owns holds no coverage back, because re-reading the row gives the same
+refusal: the round reports it on its fills problem beside the instrument and
+advances coverage past it, and the fill stays absent from the record. The
+evidence rule above is unchanged: a fill no queue kept holds its read from that
+fact's venue time until a read answers every fact of the instrument, so a
+contract refusal inside such a read keeps the evidence and its problem with it.
+Coverage advances over a window whose every fact was recorded or refused by the
+contract, so the record gains a fact the store did not answer for from the
+venue ([Tracking](../governance.md#tracking)). The problem
 the end of a read of the instrument that did not stop. A host clock behind the
 venue's therefore keeps it until the read reaches the fact's venue time. The
 read finds the fact only while the venue still serves its history. Order and
