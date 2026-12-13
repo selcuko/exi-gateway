@@ -259,12 +259,22 @@ pub fn spot_balance(row: &RawObject) -> Result<v1::BalanceRecord, Error> {
     })
 }
 
-pub fn futures_balance(row: &RawObject) -> Result<v1::BalanceRecord, Error> {
+pub fn require_classic_futures_account(row: &RawObject) -> Result<(), Error> {
     if p::optional::<bool>(row, "enable_credit")? == Some(true) {
         return Err(Error::Unavailable(
             "Gate unified credit accounts are outside the admitted classic account lane",
         ));
     }
+    if matches!(p::optional::<i64>(row, "margin_mode")?, Some(mode) if mode != 0) {
+        return Err(Error::Unavailable(
+            "Gate non-classic futures margin modes are outside the admitted classic account lane",
+        ));
+    }
+    Ok(())
+}
+
+pub fn futures_balance(row: &RawObject) -> Result<v1::BalanceRecord, Error> {
+    require_classic_futures_account(row)?;
     Ok(v1::BalanceRecord {
         asset: p::text(row, "currency")?.to_ascii_uppercase(),
         balance: Some(v1::balance_record::Balance::Futures(v1::FuturesBalance {
@@ -583,4 +593,43 @@ pub fn wallet_token(wallet: i32) -> Result<&'static str, Error> {
 
 pub fn format(value: &v1::ExactDecimal) -> Result<String, Error> {
     format_venue_decimal(value).map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn futures_balance_admits_classic_and_refuses_credit_or_non_classic_margin_modes() {
+        let decode_balance = |body: &str| {
+            let row: RawObject = p::decode(body.as_bytes()).expect("valid JSON object");
+            futures_balance(&row)
+        };
+
+        for classic in [
+            r#"{"currency":"USDT","total":"100","available":"80","unrealised_pnl":"5"}"#,
+            r#"{"currency":"USDT","total":"100","available":"80","unrealised_pnl":"5","enable_credit":false,"margin_mode":0}"#,
+        ] {
+            let record = decode_balance(classic).expect("classic futures balance is admitted");
+            assert_eq!(record.asset, "USDT");
+            let Some(v1::balance_record::Balance::Futures(balance)) = record.balance else {
+                panic!("expected futures balance");
+            };
+            assert_eq!(
+                balance.available_balance,
+                Some(crate::venue::parse_venue_decimal(b"80").unwrap())
+            );
+        }
+
+        for excluded in [
+            r#"{"currency":"USDT","total":"100","available":"80","enable_credit":true}"#,
+            r#"{"currency":"USDT","total":"100","available":"80","margin_mode":1}"#,
+            r#"{"currency":"USDT","total":"100","available":"80","margin_mode":2}"#,
+        ] {
+            assert!(
+                matches!(decode_balance(excluded), Err(Error::Unavailable(_))),
+                "excluded account mode must be refused: {excluded}"
+            );
+        }
+    }
 }
