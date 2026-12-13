@@ -178,7 +178,7 @@ package-check: sdk  ## Check the crates' and the SDK's packages, then the quicks
 dco:  ## Require a Signed-off-by naming the author on every commit after BASE
 	@status=0; \
 	for commit in $$(git rev-list --no-merges $(if $(BASE),"$(BASE)..HEAD",HEAD)); do \
-		author="$$(git log -1 --format='%an <%ae>' "$$commit")"; \
+		author="$$(git log -1 --format='%aN <%aE>' "$$commit")"; \
 		if ! git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$$commit" | grep -Fqx "$$author"; then \
 			echo "commit $$commit has no 'Signed-off-by: $$author'; sign it off with git commit -s" >&2; \
 			status=1; \
