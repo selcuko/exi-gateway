@@ -81,6 +81,22 @@ strip = true
 [profile.release.package.exi-gateway]
 strip = false
 
+# Fast-building release-level profile with full symbols and line tables for
+# local profiling runs; use `release` for quotable timing numbers.
+[profile.exi-debug]
+inherits = "release"
+strip = false
+debug = 2
+lto = "thin"
+codegen-units = 4
+incremental = false
+
+# Full release-codegen build with debug info for final symbol attribution.
+[profile.profiling]
+inherits = "release"
+strip = false
+debug = 2
+
 # tungstenite 0.30.0 with its open permessage-deflate pull request, for EXI's
 # public sessions. Removed once an upstream tungstenite release carries the
 # extension.

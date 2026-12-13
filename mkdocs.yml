@@ -103,5 +103,6 @@ nav:
       - Configuration: operations/configuration.md
       - Identity and status: operations/health.md
       - Development: operations/development.md
+      - Profiling: operations/profiling.md
       - Test suite: operations/test-suite.md
   - Writing documentation: writing.md
