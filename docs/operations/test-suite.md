@@ -237,8 +237,10 @@ identifier: `exi-suite/tests/private_corpus_identifiers.rs` reads every body of 
 with the rule the capture command applies before it writes a
 body, and a planted account UID is its control.
 
-Tests live outside EXI's production modules. Other EXI test changes can add
-files under a crate's `tests/` directory without changing this wiring.
+Integration and suite-wide tests live under each crate's `tests/` directory,
+and production modules may also carry `#[cfg(test)]` unit modules; `cargo test --locked`
+runs both. Other EXI test changes can add files under a crate's `tests/`
+directory without changing this wiring.
 
 ## What the decode tier judges
 
@@ -398,7 +400,8 @@ and trims those pages.
 
 Some readers compare a window or its rows with the wall clock: Binance futures
 statistics, trades and history candles, Bybit index and premium-index candles,
-OKX trades and statistics, and KuCoin index prices and open interest. The pass
+OKX trades, statistics and funding-rate history, Gate.io funding-rate history,
+and KuCoin index prices and open interest. The pass
 gives each call a REST authority whose wall clock states the time the capture
 recorded for that call: its first answer's observation time, or the catalog's
 for a call without an answer. A retained window is therefore judged as it was
@@ -596,8 +599,9 @@ rather than reported as a missing one.
 DataFirst still depends on the real clock. It withholds the target
 subscription's acknowledgement on the first connection in stage 0 until the
 acceptance in stage 2, and the target subscription's request on the reconnect
-in stage 3 until the acceptance in stage 5; the other subscriptions on that
-connection are answered as usual. The
+in stage 3 until the acceptance in stage 5; on the first connection the other
+subscriptions are answered as usual, while on the reconnect the controlled
+loopback answers only the target subscription's acceptance at stages 2 and 5. The
 trial fails if EXI's 10-second acknowledgement deadline fires in stage 0 or 3,
 where the deadline's connected status would precede the data, or in stage 2
 or 5, which expect no status or gap. The stages of each window end on

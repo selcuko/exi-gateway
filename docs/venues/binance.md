@@ -170,8 +170,10 @@ and `timeInForce`, and `STOP_LOSS` and `TAKE_PROFIT` as a MARKET order.
 Until the stop price is hit, Binance holds the order under its own IDs and
 states it `NEW` with `isWorking` false; EXI reports it live with venue status
 `NEW`. The order record has no trigger field, so `stopPrice`, `isWorking` and
-`workingTime` are not carried. List reports, order reads, open-order reads,
-cancel answers and `executionReport` events read these rows by this one rule.
+`workingTime` are not carried. Every Binance Spot order row EXI decodes —
+list reports, order and open-order reads, amend, cancel and cancel-replace
+answers, cancel-all rows, order history and `executionReport` events — reads
+these four types by this one rule.
 USD-M's `TAKE_PROFIT` is a limit order, so the four types are read on Spot rows
 only.
 
@@ -211,7 +213,7 @@ acknowledgement or stream frame carrying it does not decode.
 
 | Operation | Implementation and limit |
 | --- | --- |
-| Ordinary amendment | USD-M `PUT /fapi/v1/order`, after a native order read proves its side and LIMIT type. Spot `PUT /api/v3/order/amend/keepPriority` reduces total quantity only when the requested price matches the pre-read price, preserving the client label. Price-changing Spot amendments refuse. |
+| Ordinary amendment | USD-M `PUT /fapi/v1/order`, after a native order read proves its side and LIMIT type. Spot `PUT /api/v3/order/amend/keepPriority` reduces total quantity only when the requested price matches the pre-read price, preserving the client label. An untriggered Spot `STOP_LOSS_LIMIT` or `TAKE_PROFIT_LIMIT` leg decodes as `LIMIT` in that pre-read and therefore sends the keep-priority amend; Binance's answer decides (Binance documents `amend/keepPriority` for `LIMIT`, `STOP_LOSS_LIMIT`, `TAKE_PROFIT_LIMIT`, and order-list orders). Price-changing Spot amendments refuse. |
 | Native place/cancel/edit batches | USD-M `batchOrders`, at most five place/edit or ten cancel items. Cancels require one symbol and one ID kind. Every item keeps its request ID and native outcome or transport refusal with the observed phase, including lost or malformed batch replies. All nested grid/namespace checks precede the one batch mutation. |
 | Conditional submission/cancellation | Spot OCO/OTO/OTOCO lists, including integral BIPS trailing legs in above/below roles; USD-M price-trigger and fractional-callback trailing algo orders. Native IDs remain distinct from child order IDs. Unsupported references/forms and conditional amendment refuse before mutation; no trigger emulation or implicit cancel/place. |
 | Order and conditional history | Instrument-selected bounded native all-order/all-list/all-algo reads. Native IDs drive continuation. These account-wide reads require `whole_account` with no strategy namespace. |
