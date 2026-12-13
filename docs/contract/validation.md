@@ -110,8 +110,10 @@ identifier's separators.
 
 The contract accepts non-empty client order IDs of at most 36 bytes using ASCII
 letters, digits, `-`, `_`, `.`, `:` or `/`. Venue declarations narrow this rule
-before venue contact: Binance, Bybit and KuCoin allow 36 bytes, MEXC and OKX 32, and
-Kraken 18. OKX and Kraken accept ASCII alphanumeric IDs only. A registered
+before venue contact: Binance and KuCoin allow 36 bytes of that character set,
+Bybit 36 bytes of ASCII letters, digits, `-` or `_`, MEXC 32 bytes, Gate.io 28
+bytes, and Kraken 18 bytes; OKX allows 32 bytes of ASCII alphanumeric characters
+only. Coinbase admits the full contract rule. A registered
 namespace prefix meets the same venue rule; EXI refuses one that does not as a
 terminal failure that names the field.
 

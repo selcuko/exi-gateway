@@ -17,3 +17,4 @@ records its successor.
 
 | EMP | Title | Status | Issue | Record |
 | --- | --- | --- | --- | --- |
+| 0102 | Retry a failed polled feed from a one-second floor | Accepted | #102 | [emp-0102-retry-a-failed-polled-feed-from-a-one-second-floor.md](emp-0102-retry-a-failed-polled-feed-from-a-one-second-floor.md) |

@@ -813,7 +813,7 @@ mod tests {
             trade_ids(r#"{"data":[{"i":"1"},3]}"#),
             mismatch("array of objects")
         );
-        for other in ["\"x\"", "3", "null", "true"] {
+        for other in ["\"x\"", "3", "null", "true", r#"{"\ud800":1}"#] {
             assert_eq!(
                 trade_ids(&format!(r#"{{"data":{other}}}"#)),
                 mismatch("object or array of objects"),
