@@ -35,9 +35,9 @@ at pinned versions checked against their published SHA-256.
 | `make dco` | Require a `Signed-off-by` naming the author on every commit after `BASE`, or on every commit when `BASE` is unset |
 | `make verify` | Run `lint`, `test`, `test-postgres`, `coverage-map`, `contract-check`, `audit`, `package-check`, `docs` and `dco` |
 
-The repository runs no continuous integration on GitHub. A maintainer runs
-`make verify` on Linux and macOS before a change merges, and comments the result
-on its pull request. [Versioning](../versioning.md) describes the release targets.
+GitHub Actions runs `make verify` on Linux x86-64 and macOS ARM64 self-hosted
+runners for pull requests and pushes to `main`.
+[Versioning](../versioning.md) describes the release targets.
 
 ## Generation order
 
