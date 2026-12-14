@@ -2492,13 +2492,24 @@ pub(crate) fn attribute_order(
         .order
         .as_ref()
         .ok_or_else(|| dependency_problem("venue order lacks identity"))?;
-    let venue = reference
+    let instrument = reference
         .instrument
         .as_ref()
-        .ok_or_else(|| dependency_problem("venue order lacks instrument"))?
-        .venue;
-    record.namespace =
-        Some(namespaces.owner(venue, reference.client_order_id.as_deref().unwrap_or("")));
+        .ok_or_else(|| dependency_problem("venue order lacks instrument"))?;
+    // A label the order already carries is the one its fact was recorded
+    // with; resolving it again could answer differently after a registration
+    // and leave the stream event and the stored row in different namespaces.
+    if record
+        .namespace
+        .as_deref()
+        .is_some_and(|namespace| !namespace.is_empty())
+    {
+        return Ok(());
+    }
+    record.namespace = Some(namespaces.owner(
+        instrument.venue,
+        reference.client_order_id.as_deref().unwrap_or(""),
+    ));
     Ok(())
 }
 
@@ -2676,6 +2687,99 @@ mod tests {
             Some(v1::private_stream_item::Item::Event(event)) => event.namespace.as_deref(),
             _ => None,
         }
+    }
+
+    fn payload_namespace(broadcast: &Broadcast) -> Option<&str> {
+        match broadcast.item.item.as_ref() {
+            Some(v1::private_stream_item::Item::Event(event)) => match event
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.payload.as_ref())
+            {
+                Some(Payload::Order(record)) => record.namespace.as_deref(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    // Rule: Tracking; EXI labels a fact when it records it, and a label the
+    // fact already carries is not resolved again. Module/interface:
+    // attribute_order under the store's registrations. Control: an order that
+    // carries no label takes the owner its client ID names.
+    #[test]
+    fn an_order_that_carries_a_namespace_is_not_attributed_again() {
+        let namespaces = Namespaces::default();
+        namespaces.replace(
+            Registrations::from_rows([(
+                v1::ExiVenue::Binance,
+                "bn_".to_owned(),
+                "alpha".to_owned(),
+            )])
+            .expect("one prefix"),
+        );
+        let mut recorded = order("42", Some("bn_1"), v1::OrderState::Live, 1);
+        recorded.namespace = Some("foreign".into());
+        attribute_order(&mut recorded, &namespaces).expect("the order states an identity");
+        assert_eq!(
+            recorded.namespace.as_deref(),
+            Some("foreign"),
+            "the label the fact was recorded with is kept"
+        );
+
+        let mut unattributed = order("43", Some("bn_2"), v1::OrderState::Live, 1);
+        attribute_order(&mut unattributed, &namespaces).expect("the order states an identity");
+        assert_eq!(unattributed.namespace.as_deref(), Some("alpha"));
+    }
+
+    // Rule: Tracking; a fact's stream event and its stored row carry the one
+    // label resolved when the fact is recorded, so a registration committed
+    // between that label and the record does not split them.
+    // Module/interface: attribute_order -> Publisher::record_and_publish.
+    // Control: a registration in place before the fact is labeled gives the
+    // owner on both.
+    #[tokio::test]
+    async fn a_fact_keeps_the_namespace_it_was_recorded_with() {
+        let store = Arc::new(FactStore::from_env(1));
+        let mut record = order("42", Some("bn_1"), v1::OrderState::Live, 1);
+        attribute_order(&mut record, store.namespaces()).expect("the order states an identity");
+        assert_eq!(record.namespace.as_deref(), Some("foreign"));
+        // The registration commits after the fact is labeled and before it is
+        // recorded.
+        store.namespaces().replace(
+            Registrations::from_rows([(
+                v1::ExiVenue::Binance,
+                "bn_".to_owned(),
+                "alpha".to_owned(),
+            )])
+            .expect("one prefix"),
+        );
+        let (sender, mut published) = broadcast::channel(8);
+        let publisher = Publisher {
+            account: account(),
+            store,
+            sender,
+            pending: Arc::new(SyncMutex::new(AccountPending::default())),
+            transport_facts: Arc::new(exi_venues::TransportFacts::default()),
+        };
+        let shared = shared();
+        let scopes = shared.scopes.clone();
+
+        publisher
+            .record_and_publish(&shared, fact(record), false)
+            .await;
+        let event = published.recv().await.expect("the fact is published");
+        assert_eq!(
+            event_namespace(&event),
+            Some("foreign"),
+            "the event carries the label the fact was recorded with"
+        );
+        assert_eq!(
+            payload_namespace(&event),
+            event_namespace(&event),
+            "the label stored on the row and the event's label are the same"
+        );
+        assert!(item_matches_scopes(&event, &scopes, Some("foreign"), &[]));
     }
 
     // Rule: a later fact about a known order that states no client order ID is
