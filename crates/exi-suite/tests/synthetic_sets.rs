@@ -1236,14 +1236,15 @@ fn order_sizes(orders: &[v1::OrderRecord]) -> Vec<String> {
 }
 
 /// Rule: OKX sizes a Spot market order in the unit its `tgtCcy` names: `quote_ccy` is a quote
-/// quantity and `base_ccy` a base quantity. A Spot market order that names neither is refused;
-/// EXI does not take OKX's placement default as the row's unit.
+/// quantity and `base_ccy` a base quantity. A Spot market order that omits `tgtCcy`, or states it
+/// empty, is sized in quote for a buy and base for a sell. A Spot limit order stays a base
+/// quantity.
 /// Owner: the OKX order decoder.
 /// Interface: `OkxExecutionResponseDecoder::decode_open_orders`.
 /// Inputs: `corpora/okx/deterministic/rest_open_orders_quote_sized.json`: a market buy sized in
-/// quote, a market sell sized in base, and a market buy with an empty `tgtCcy`.
-/// Must observe: a quote size of 20, a base size of 0.01, and the third row refused naming
-/// `tgtCcy`.
+/// quote, a market sell sized in base, a market buy with an empty `tgtCcy`, a market sell with no
+/// `tgtCcy`, and a limit buy with no `tgtCcy`.
+/// Must observe: quote sizes of 20, base sizes of 0.01, 0.02 and 0.03, and no refused row.
 /// Proof limit: decoding of a hand-authored fixture; no OKX account is read.
 #[test]
 fn okx_orders_state_their_size_in_the_unit_tgt_ccy_names() {
@@ -1258,11 +1259,17 @@ fn okx_orders_state_their_size_in_the_unit_tgt_ccy_names() {
         1_700_000_000_100,
     )
     .expect("the open-order answer decodes");
-    assert_eq!(order_sizes(&batch.orders), ["quote 20", "base 0.01"]);
     assert_eq!(
-        refusal_details(&batch.refused_rows),
-        ["OKX response is missing tgtCcy"]
+        order_sizes(&batch.orders),
+        [
+            "quote 20",
+            "base 0.01",
+            "quote 20",
+            "base 0.02",
+            "base 0.03"
+        ]
     );
+    assert_eq!(refusal_details(&batch.refused_rows), Vec::<&str>::new());
 }
 
 /// Rule: OKX's `orders` channel sizes a Spot market order in the unit its `tgtCcy` names; the
@@ -1340,20 +1347,23 @@ fn okx_orders_other_than_spot_market_ignore_tgt_ccy() {
     assert_eq!(order_sizes(&batch.orders), ["base 0.01", "base 0.02"]);
 }
 
-/// Rule: an OKX `orders` row whose order EXI cannot express still reports its fill and remembers
-/// its deduplication key; the order is refused on its own beside it, and a hedge-mode row
-/// (`posSide` `long` or `short`) is refused whole.
+/// Rule: an OKX `orders` row sizes a Spot market order in the unit its `tgtCcy` names; an order
+/// that omits it, or states it empty, is sized in quote for a buy and base for a sell, and its fill
+/// keeps the base `fillSz` the row states. A row whose order EXI cannot express still reports its
+/// fill and remembers its deduplication key; the order is refused on its own beside it, and a
+/// hedge-mode row (`posSide` `long` or `short`) is refused whole.
 /// Owner: the OKX private-stream decoder.
 /// Interface: `OkxPrivateFrameDecoder::decode`.
-/// Inputs: `corpora/okx/deterministic/private_orders_size_refused.json`: a filled Spot market buy
-/// that states an empty `tgtCcy`, decoded twice on the same decoder, plus a linear-swap row
-/// stating `posSide: "long"`.
-/// Must observe: on the first decode, the fill with its trade ID and economics (`position_side`
-/// `None`) and the order rejected naming `tgtCcy`; on the second decode, no fill event (deduped)
-/// while the order still refuses; and the hedge-mode row refused whole with `posSide`.
+/// Inputs: `corpora/okx/deterministic/private_orders_tgt_ccy.json`: a filled Spot market buy that
+/// states an empty `tgtCcy` and one that names a `tgtCcy` EXI does not read, decoded twice on the
+/// same decoder, plus a linear-swap row stating `posSide: "long"`.
+/// Must observe: on the first decode, both fills with their trade IDs and economics
+/// (`position_side` `None`), the first order sized 30 in quote, and the second order rejected
+/// naming `tgtCcy`; on the second decode, no event (the trade rows are deduplicated); and the
+/// hedge-mode row refused whole with `posSide`.
 /// Proof limit: decoding of hand-authored fixtures; no OKX private session is opened.
 #[test]
-fn okx_private_orders_report_the_fill_of_a_refused_order() {
+fn okx_private_orders_apply_the_tgt_ccy_default_beside_a_refused_order() {
     okx_spot_instrument();
     venue_registry::okx::decode_catalog(
         v1::MarketType::Futures,
@@ -1364,36 +1374,67 @@ fn okx_private_orders_report_the_fill_of_a_refused_order() {
 
     let mut decoder =
         venue_registry::okx::OkxPrivateFrameDecoder::new("fixture-okx-uid".to_owned());
-    let payload = deterministic_fixture("okx", "private_orders_size_refused.json");
+    let payload = deterministic_fixture("okx", "private_orders_tgt_ccy.json");
     let first = decoder
         .decode(&okx_unified_scope(), &payload)
         .expect("the orders frame decodes");
     let exi_venues::PrivateFrameOutcome::Data(frame) = first else {
         panic!("the orders frame is data")
     };
-    assert_eq!(frame.events.len(), 1, "the fill is emitted once");
-    let Some(v1::private_event_payload::Payload::Fill(fill)) =
-        frame.events[0].payload.payload.as_ref()
-    else {
-        panic!("the emitted event is a fill")
-    };
-    assert_eq!(fill.namespace.as_deref(), None);
-    assert_eq!(fill.trade_id, "9096");
-    assert_eq!(fill.client_order_id, "web96");
+    assert_eq!(frame.events.len(), 3, "two fills and the expressible order");
+    let fills = frame
+        .events
+        .iter()
+        .filter_map(|event| match event.payload.payload.as_ref()? {
+            v1::private_event_payload::Payload::Fill(fill) => Some((
+                fill.trade_id.as_str(),
+                fill.client_order_id.as_str(),
+                fill.price.as_ref().map(decimal_text),
+                fill.quantity.as_ref().map(decimal_text),
+                fill.commission.as_ref().map(decimal_text),
+                fill.commission_asset.as_str(),
+                fill.position_side,
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
-        (
-            fill.price.as_ref().map(decimal_text).as_deref(),
-            fill.quantity.as_ref().map(decimal_text).as_deref(),
-            fill.commission.as_ref().map(decimal_text).as_deref(),
-            fill.commission_asset.as_str(),
-            fill.position_side,
-        ),
-        (Some("3000"), Some("0.01"), Some("0.00001"), "ETH", None,)
+        fills,
+        [
+            (
+                "9096",
+                "web96",
+                Some("3000".to_owned()),
+                Some("0.01".to_owned()),
+                Some("0.00001".to_owned()),
+                "ETH",
+                None,
+            ),
+            (
+                "9097",
+                "web97",
+                Some("3000".to_owned()),
+                Some("0.01".to_owned()),
+                Some("0.00001".to_owned()),
+                "ETH",
+                None,
+            ),
+        ],
+        "both fills keep their base quantity and stated economics"
     );
+    let orders = frame
+        .events
+        .iter()
+        .filter_map(|event| match event.payload.payload.as_ref()? {
+            v1::private_event_payload::Payload::Order(order) => Some(order.as_ref().clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(order_sizes(&orders), ["quote 30"]);
     assert_eq!(
         frame.rejected,
-        ["OKX response is missing tgtCcy"],
-        "the order is refused"
+        ["OKX response field tgtCcy is unsupported: other_ccy"],
+        "only the order that names an unread unit is refused"
     );
 
     let second = decoder
@@ -1404,11 +1445,11 @@ fn okx_private_orders_report_the_fill_of_a_refused_order() {
     };
     assert!(
         replay.events.is_empty(),
-        "the remembered fill is deduplicated across replays even though its order was refused"
+        "the remembered trade rows are deduplicated across replays even though an order was refused"
     );
     assert!(
         replay.rejected.is_empty(),
-        "deduplicating the remembered trade row skips re-reporting it: {:?}",
+        "deduplicating the remembered trade rows skips re-reporting them: {:?}",
         replay.rejected
     );
 
@@ -1417,8 +1458,8 @@ fn okx_private_orders_report_the_fill_of_a_refused_order() {
         "data": [{
             "instType": "SWAP",
             "instId": "ETH-USDT-SWAP",
-            "ordId": "97",
-            "clOrdId": "web97",
+            "ordId": "98",
+            "clOrdId": "web98",
             "state": "filled",
             "ordType": "limit",
             "side": "buy",
@@ -1435,8 +1476,8 @@ fn okx_private_orders_report_the_fill_of_a_refused_order() {
             "fillFeeCcy": "USDT",
             "fillPnl": "0",
             "execType": "T",
-            "tradeId": "9097",
-            "uTime": "1700000000099"
+            "tradeId": "9098",
+            "uTime": "1700000000100"
         }]
     })
     .to_string();
