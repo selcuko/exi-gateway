@@ -3923,7 +3923,7 @@ async fn authenticated_reads_have_permit_and_request_spans_and_commands_none() {
                 v1::MarketType::Spot,
                 item,
                 execution(call, read()),
-                Result::is_ok,
+                exi_venues::venue_inputs::read_outcome,
             )
             .instrument(server.clone())
             .await;
@@ -3973,12 +3973,13 @@ async fn authenticated_reads_have_permit_and_request_spans_and_commands_none() {
     assert!(children[0].closed.unwrap() <= children[1].opened);
     drop(spans);
 
-    // Every answer, the refused one and the command's included, is observed
-    // once and counted once.
+    // Every answer, the error status and the command's included, is observed
+    // once and counted once. The error status is the venue's typed answer, so
+    // it is decoded and no answer is refused, failed or cancelled.
     let text = rest_exposition(authority);
     for (item, answers) in [("list_open_orders", 2.0), ("place_order", 1.0)] {
         let cell = format!(r#"venue="bybit",market="spot",item="{item}""#);
-        let counted = ["decoded", "refused"]
+        let counted = ["decoded", "refused", "failed", "cancelled"]
             .map(|outcome| {
                 exposition_value(
                     &text,
@@ -3990,6 +3991,15 @@ async fn authenticated_reads_have_permit_and_request_spans_and_commands_none() {
             .iter()
             .sum::<f64>();
         assert_eq!(counted, answers);
+        assert_eq!(
+            exposition_value(
+                &text,
+                &format!(
+                    r#"exi_venue_inputs_total{{venue="bybit",market="spot",surface="rest",item="{item}",outcome="decoded"}}"#
+                ),
+            ),
+            answers
+        );
         assert_eq!(
             exposition_value(
                 &text,

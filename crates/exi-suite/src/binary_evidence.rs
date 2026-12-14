@@ -72,7 +72,11 @@ pub(crate) async fn run(exi: &PathBuf, corpus: &Corpus) -> Result<String, Box<dy
             *expected
                 .entry((item.clone(), "decoded".to_owned()))
                 .or_default() += 1;
-            expected.entry((item, "refused".to_owned())).or_default();
+            for outcome in ["refused", "failed", "cancelled"] {
+                expected
+                    .entry((item.clone(), outcome.to_owned()))
+                    .or_default();
+            }
         }
     }
     let bad_index = corpus

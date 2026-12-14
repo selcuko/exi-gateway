@@ -423,7 +423,7 @@ impl CatalogDiscovery {
                 v1::MarketType::try_from(scope.market_type).expect("validated catalog market"),
                 "get_catalog",
                 self.fetch(endpoint, wait_for_budget),
-                |_| true,
+                |_| exi_venues::venue_inputs::Outcome::Decoded,
             )
             .await;
         // An admission refresh deferred by the budget or the venue leaves the

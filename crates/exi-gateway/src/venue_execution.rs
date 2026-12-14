@@ -199,7 +199,7 @@ impl NativeVenueExecution {
                 v1::MarketType::Unspecified,
                 "api_key_information",
                 self.venue.key_statement(caller, account),
-                Result::is_ok,
+                exi_venues::venue_inputs::read_outcome,
             )
             .await
     }
@@ -256,7 +256,7 @@ impl NativeVenueExecution {
                 v1::MarketType::try_from(instrument.market_type).expect("typed constraint market"),
                 "execution_constraints",
                 self.venue.execution_constraints(caller, instrument),
-                Result::is_ok,
+                exi_venues::venue_inputs::read_outcome,
             )
             .await
         {
@@ -526,7 +526,7 @@ impl NativeVenueExecution {
                         reply
                     })
                 },
-                Result::is_ok,
+                exi_venues::venue_inputs::read_outcome,
             )
             .await;
         let result = result.map(|mut reply| {

@@ -5,8 +5,11 @@ use crate::{
 };
 use exi_contract::{v1, ContractValidationError, ValidateContract};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use thiserror::Error;
+
+/// The contract's event families, from the lowest to the highest value.
+const FAMILY_CELLS: usize = v1::EventFamily::Kline as usize + 1;
 
 #[derive(Debug, Error)]
 pub enum PublicFramePipelineError {
@@ -56,6 +59,10 @@ struct ScopedDecoder {
     venue: v1::ExiVenue,
     market_type: v1::MarketType,
     decoder: Mutex<Box<dyn VenueFrameDecoder>>,
+    /// One family's cell counters, built when the scope first counts that
+    /// family, so a frame adds to them without the process-wide count lock or
+    /// a fresh item label.
+    counts: Vec<OnceLock<Arc<exi_venues::venue_inputs::CellCounts>>>,
     /// Venue frames the scope's acquisition lane has finished with.
     frames_applied: AtomicU64,
 }
@@ -100,6 +107,7 @@ impl PublicFramePipeline {
                             venue: declaration.venue,
                             market_type: market,
                             decoder: Mutex::new(adapter.decoder(market)),
+                            counts: (0..FAMILY_CELLS).map(|_| OnceLock::new()).collect(),
                             frames_applied: AtomicU64::new(0),
                         })
                 })
@@ -122,17 +130,24 @@ impl PublicFramePipeline {
         self
     }
 
+    fn scope(
+        &self,
+        venue: v1::ExiVenue,
+        market_type: v1::MarketType,
+    ) -> Result<&ScopedDecoder, PublicFramePipelineError> {
+        self.decoders
+            .iter()
+            .find(|decoder| decoder.venue == venue && decoder.market_type == market_type)
+            .ok_or(PublicFramePipelineError::UnsupportedScope { venue, market_type })
+    }
+
     fn decoder(
         &self,
         venue: v1::ExiVenue,
         market_type: v1::MarketType,
     ) -> Result<std::sync::MutexGuard<'_, Box<dyn VenueFrameDecoder>>, PublicFramePipelineError>
     {
-        self.decoders
-            .iter()
-            .find(|decoder| decoder.venue == venue && decoder.market_type == market_type)
-            .ok_or(PublicFramePipelineError::UnsupportedScope { venue, market_type })?
-            .lock()
+        self.scope(venue, market_type)?.lock()
     }
 
     /// Count one venue frame the scope's lane has finished with. The count
@@ -225,10 +240,12 @@ impl PublicFramePipeline {
             receive_timestamp,
             payload,
         )?;
-        let mut decoder = self.decoder(venue, market_type)?;
+        let scope = self.scope(venue, market_type)?;
+        let mut decoder = scope.lock()?;
         let drafts = match decoder.decode(frame) {
             Ok(drafts) => {
-                // One count per family per frame keeps the shared lock off each event.
+                // One count per family per frame: the frame adds to each
+                // family's cached counters once, not once per event.
                 let mut families = std::collections::BTreeMap::<i32, u64>::new();
                 for draft in &drafts {
                     let feed = draft.contract().feed_key.as_ref().expect("decoded feed");
@@ -236,7 +253,12 @@ impl PublicFramePipeline {
                 }
                 for (family, count) in families {
                     let family = v1::EventFamily::try_from(family).expect("decoded family");
-                    self.input(venue, market_type, family, true, count);
+                    self.input(
+                        scope,
+                        family,
+                        exi_venues::venue_inputs::Outcome::Decoded,
+                        count,
+                    );
                 }
                 drafts
             }
@@ -254,16 +276,15 @@ impl PublicFramePipeline {
                             surface: "public",
                             item: "unknown".to_owned(),
                         },
-                        false,
+                        exi_venues::venue_inputs::Outcome::Refused,
                         1,
                     );
                 }
                 for family in families {
                     self.input(
-                        venue,
-                        market_type,
+                        scope,
                         v1::EventFamily::try_from(family).expect("frame family"),
-                        false,
+                        exi_venues::venue_inputs::Outcome::Refused,
                         1,
                     );
                 }
@@ -286,22 +307,23 @@ impl PublicFramePipeline {
 
     fn input(
         &self,
-        venue: v1::ExiVenue,
-        market: v1::MarketType,
+        scope: &ScopedDecoder,
         family: v1::EventFamily,
-        decoded: bool,
+        outcome: exi_venues::venue_inputs::Outcome,
         count: u64,
     ) {
-        self.inputs.record(
-            exi_venues::venue_inputs::Cell {
-                venue: venue as i32,
-                market: market as i32,
-                surface: "public",
-                item: exi_venues::venue_inputs::enum_label(family.as_str_name(), "EVENT_FAMILY_"),
-            },
-            decoded,
-            count,
-        );
+        let cell = || exi_venues::venue_inputs::Cell {
+            venue: scope.venue as i32,
+            market: scope.market_type as i32,
+            surface: "public",
+            item: exi_venues::venue_inputs::enum_label(family.as_str_name(), "EVENT_FAMILY_"),
+        };
+        match scope.counts.get(family as usize) {
+            Some(counts) => counts
+                .get_or_init(|| self.inputs.counters(cell()))
+                .add(outcome, count),
+            None => self.inputs.record(cell(), outcome, count),
+        }
     }
 
     /// The venue symbols and families a refused frame names, when its envelope

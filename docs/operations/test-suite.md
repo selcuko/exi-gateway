@@ -199,12 +199,15 @@ maintainer's use inventory, reports any command failure with its stderr,
 refuses a matrix without a use column or with any `unlisted` supported stage
 cell, and prints the inventory path it used. It reads the running candidate's
 `exi_venue_inputs_total` series and prints each supported, used cell's decoded
-count, rule-of-three target and refusals. It names the candidate revision and
-start time, says the deployment's EXIs serve every stage's cells, sums them
-when a cell is served by more than one, and exits non-zero for a missing or
-short cell or any refusal; an explicitly `unused` cell is reported as a probe
-cycle and does not block the gate. The count is the counter's value since the
-candidate process started; a restart after that start refuses the report.
+count, rule-of-three target and refusal count. A refusal is an answer EXI could
+not express; an answer it typed as a venue error is decoded, and a read that
+failed or was cancelled counts under its own outcome rather than as a refusal.
+It names the candidate revision and start time, says the deployment's EXIs
+serve every stage's cells, sums them when a cell is served by more than one,
+and exits non-zero for a missing or short cell or any refusal; an explicitly
+`unused` cell is reported as a probe cycle and does not block the gate. The
+count is the counter's value since the candidate process started; a restart
+after that start refuses the report.
 
 When a used cell's seven-day rate is zero, the report uses 100,000 for trades,
 BBO and depth, 1,000 for other public families, and 30 for everything else.

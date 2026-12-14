@@ -631,7 +631,7 @@ replay tier for its completion signal (both below). No series sums venues, strea
 or states readiness, health or a verdict, and nothing a consumer decides reads
 it. The series are described in
 [identity and status](operations/health.md#measurements-for-the-operator).
-The EXI freeze evidence report reads `exi_venue_inputs_total{venue, market, surface, item, outcome}` to judge inputs by venue, market, public/private/REST surface, family/frame-kind/operation item and decoded/refused outcome.
+The EXI freeze evidence report reads `exi_venue_inputs_total{venue, market, surface, item, outcome}` to judge inputs by venue, market, public/private/REST surface, family/frame-kind/operation item and outcome. An outcome is `decoded` when EXI expressed the venue's answer, a typed venue error included; `refused` when EXI could not express it; `failed` when a read ended in an error after its answer arrived; and `cancelled` when a read was abandoned before EXI classified its answer.
 The replay tier reads `exi_venue_frames_applied_total{venue, market}`, the
 public venue frames an acquisition lane has finished with, and one
 market-data stream's `exi_consumer_stream_queue_records` and

@@ -291,10 +291,15 @@ pub(super) async fn run_source(task: SourceTask) -> Result<(), PrivateServiceErr
                             Ok(PrivateFrameOutcome::SessionInvalidated { .. }) => true,
                             Err(_) => false,
                         };
+                        let outcome = if accepted {
+                            exi_venues::venue_inputs::Outcome::Decoded
+                        } else {
+                            exi_venues::venue_inputs::Outcome::Refused
+                        };
                         for market in markets {
                             round_source.backend.inputs.record(exi_venues::venue_inputs::Cell {
                                 venue: venue as i32, market: market as i32, surface: "private", item: kind.to_owned(),
-                            }, accepted, 1);
+                            }, outcome, 1);
                         }
                         match decoded {
                             Err(error) => {

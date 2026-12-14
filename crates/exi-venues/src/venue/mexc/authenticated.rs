@@ -965,7 +965,7 @@ impl MexcHttpClient {
                     offset_ms,
                 })
             },
-            Result::is_ok,
+            crate::venue_inputs::read_outcome,
         )
         .await
     }

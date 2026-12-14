@@ -3,6 +3,7 @@ use exi_contract::v1;
 pub use exi_venues::venue::administration_seam::AdministrationBuildError;
 use exi_venues::venue::administration_seam::{VenueAccountConfiguration, VenueAdministration};
 use exi_venues::venue::execution_seam::VenueFuture;
+use exi_venues::venue_inputs::Outcome;
 use exi_venues::venue_registry::{
     self, ApplyConfigurationRequest, ApplyConfigurationResult, ReadConfigurationRequest,
     ReadConfigurationResult,
@@ -158,11 +159,11 @@ impl AdministrationRuntime {
                             v1::MarketType::Unspecified,
                             "get_configuration",
                             adapter.read_configuration(caller, request),
-                            |result| {
-                                !matches!(
-                                    &result.outcome,
-                                    Some(venue_registry::ReadConfigurationOutcome::Failure(_))
-                                )
+                            |result| match &result.outcome {
+                                Some(venue_registry::ReadConfigurationOutcome::Failure(_)) => {
+                                    Outcome::Refused
+                                }
+                                _ => Outcome::Decoded,
                             },
                         )
                         .await
@@ -201,11 +202,11 @@ impl AdministrationRuntime {
                             exi_venues::venue_inputs::command(
                                 adapter.apply_configuration(caller, request),
                             ),
-                            |result| {
-                                !matches!(
-                                    &result.outcome,
-                                    Some(venue_registry::ApplyConfigurationOutcome::Failure(_))
-                                )
+                            |result| match &result.outcome {
+                                Some(venue_registry::ApplyConfigurationOutcome::Failure(_)) => {
+                                    Outcome::Refused
+                                }
+                                _ => Outcome::Decoded,
                             },
                         )
                         .await
@@ -246,11 +247,11 @@ impl AdministrationRuntime {
                             v1::MarketType::Unspecified,
                             "get_account_configuration",
                             adapter.read_account_configuration(caller, request),
-                            |result| {
-                                !matches!(
-                                    &result.outcome,
-                                    Some(v1::get_account_configuration_result::Outcome::Failure(_))
-                                )
+                            |result| match &result.outcome {
+                                Some(v1::get_account_configuration_result::Outcome::Failure(_)) => {
+                                    Outcome::Refused
+                                }
+                                _ => Outcome::Decoded,
                             },
                         )
                         .await
@@ -293,13 +294,11 @@ impl AdministrationRuntime {
                             exi_venues::venue_inputs::command(
                                 adapter.apply_account_configuration(caller, request),
                             ),
-                            |result| {
-                                !matches!(
-                                    &result.outcome,
-                                    Some(v1::apply_account_configuration_result::Outcome::Failure(
-                                        _
-                                    ))
-                                )
+                            |result| match &result.outcome {
+                                Some(v1::apply_account_configuration_result::Outcome::Failure(
+                                    _,
+                                )) => Outcome::Refused,
+                                _ => Outcome::Decoded,
                             },
                         )
                         .await
