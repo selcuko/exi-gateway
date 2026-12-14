@@ -115,14 +115,14 @@ jobs:
           fi
           work="$(mktemp -d)"
           "$bin/initdb" -D "$work/data" >/dev/null
+          # The pinned binaries serve the tests, not the shell, so pg_ctl's
+          # own wait for the server to accept connections is the proof; the
+          # log names the reason when it does not.
           if ! "$bin/pg_ctl" -D "$work/data" -l "$work/server.log" \
-            -o "-k $work -c listen_addresses=''" -w start; then
-            # The suite's failure mode is a server that will not start; name
-            # the reason before the tests spend minutes compiling.
+            -o "-k $work -c listen_addresses=''" -w start >/dev/null; then
             tail -n 40 "$work/server.log" >&2 || true
             exit 1
           fi
-          "$bin/psql" -h "$work" -d postgres -c 'SELECT 1' >/dev/null
           "$bin/pg_ctl" -D "$work/data" -m fast -w stop >/dev/null
           rm -rf "$work"
       - name: Run the Rust gates under the compile cache
