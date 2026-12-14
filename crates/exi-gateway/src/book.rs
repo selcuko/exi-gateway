@@ -1,6 +1,9 @@
 //! Explicit book interests and their views. Raw-feed owners never enter this
 //! registry. Acquisition supplies proved snapshots and reports source loss.
 
+// tonic 0.11 Status is unboxed (176 bytes).
+#![allow(clippy::result_large_err)]
+
 use crate::book_delivery::{book_view, BookSubscription, BookViewPublisher, BookWaker};
 use crate::book_source::{
     coverage_for_snapshot, wire_levels, BookSourceError, SourceBook, SourceDepth,

@@ -1,6 +1,9 @@
 //! Per-view book delivery. Ordinary snapshots coalesce; loss of continuity
 //! cannot disappear behind a later recovery while a subscriber is rate limited.
 
+// tonic 0.11 Status is unboxed (176 bytes).
+#![allow(clippy::result_large_err)]
+
 use exi_contract::{book_publish_interval_ns, v1, ValidateContract};
 use futures_util::{task::AtomicWaker, Stream};
 use std::future::Future;

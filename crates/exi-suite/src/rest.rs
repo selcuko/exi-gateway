@@ -2523,10 +2523,7 @@ fn request_symbol_input(venue: v1::ExiVenue, target: &str) -> RequestSymbolInput
         v1::ExiVenue::Gateio => &["currency_pair", "contract"],
         _ => &[],
     };
-    let is_okx_index = venue == v1::ExiVenue::Okx
-        && path
-            .iter()
-            .any(|segment| *segment == "history-index-candles");
+    let is_okx_index = venue == v1::ExiVenue::Okx && path.contains(&"history-index-candles");
     let is_kucoin_index = venue == v1::ExiVenue::Kucoin
         && path
             .windows(2)

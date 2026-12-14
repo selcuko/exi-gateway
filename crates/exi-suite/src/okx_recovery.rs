@@ -447,8 +447,7 @@ pub(crate) async fn run(exi: &PathBuf, corpus: &Corpus) -> Result<String, Box<dy
     }
     supervised.failed = false;
     Ok(format!(
-        "resubscribed books on epoch 1 ({} -> {} -> {})",
-        snap_seq, resub_snap_seq, continuing_seq
+        "resubscribed books on epoch 1 ({snap_seq} -> {resub_snap_seq} -> {continuing_seq})"
     ))
 }
 
