@@ -5,7 +5,6 @@ use exi_contract::exact_decimal::{
     add_venue_decimals, compare_venue_decimals, format_venue_decimal, is_zero_decimal,
 };
 use exi_contract::{v1, ValidateContract};
-use exi_venues::namespaces::Namespaces;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type OrderKey = (i32, String, String);
@@ -121,7 +120,7 @@ impl AccountPicture {
     /// The namespace of the picture's row for `record`'s order, when it holds
     /// one. A fact that states only one identity finds the row the picture
     /// keys by the other, so a fact without a client order ID still finds the
-    /// owner the known ID names.
+    /// namespace the order was recorded under.
     pub(super) fn order_namespace(&self, record: &v1::OrderRecord) -> Option<String> {
         let reference = record.order.as_ref()?;
         let key = order_key(reference)?;
@@ -350,7 +349,6 @@ impl AccountPicture {
 
     pub(super) fn observe(
         &mut self,
-        namespaces: &Namespaces,
         event: &v1::PrivateEventEnvelope,
         observed_at: &v1::Timestamp,
     ) -> Result<(), String> {
@@ -363,7 +361,7 @@ impl AccountPicture {
             .ok_or("private event lacks payload")?;
         use v1::private_event_payload::Payload;
         match payload {
-            Payload::Order(record) => self.observe_order(namespaces, record),
+            Payload::Order(record) => self.observe_order(record),
             Payload::OrderAbsent(absent) => self.observe_absence(absent),
             Payload::BalanceUpdate(update) => {
                 let patch = update
@@ -495,16 +493,11 @@ impl AccountPicture {
         Ok(())
     }
 
-    pub(super) fn observe_order(&mut self, namespaces: &Namespaces, record: &v1::OrderRecord) {
-        self.apply_order(namespaces, record, false);
+    pub(super) fn observe_order(&mut self, record: &v1::OrderRecord) {
+        self.apply_order(record, false);
     }
 
-    fn apply_order(
-        &mut self,
-        namespaces: &Namespaces,
-        record: &v1::OrderRecord,
-        from_correction: bool,
-    ) {
+    fn apply_order(&mut self, record: &v1::OrderRecord, from_correction: bool) {
         let Some(reference) = record.order.as_ref() else {
             return;
         };
@@ -591,15 +584,18 @@ impl AccountPicture {
                 }
             }
         }
-        // The namespace follows the client ID the merged order states. A fact
-        // that states none keeps the owner of the ID the picture already holds
-        // instead of moving a known order to the foreign namespace.
-        if let Some(reference) = &applied.order {
-            if let Some(instrument) = reference.instrument.as_ref() {
-                applied.namespace = Some(namespaces.owner(
-                    instrument.venue,
-                    reference.client_order_id.as_deref().unwrap_or(""),
-                ));
+        // The fact keeps the namespace it was recorded with. A fact that
+        // states no client ID keeps the namespace the picture already holds
+        // for the order instead of moving a known order to the foreign
+        // namespace.
+        let states_client_id = record
+            .order
+            .as_ref()
+            .and_then(|reference| reference.client_order_id.as_deref())
+            .is_some_and(|client_id| !client_id.is_empty());
+        if !states_client_id {
+            if let Some(held) = current.and_then(|current| current.namespace.clone()) {
+                applied.namespace = Some(held);
             }
         }
         if let Some(client_id) = reference.client_order_id.as_ref().filter(|_| client_unique) {
@@ -997,7 +993,6 @@ impl AccountPicture {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn correct(
         &mut self,
-        namespaces: &Namespaces,
         snapshots: &[v1::AccountSnapshot],
         orders: &[v1::OrderRecord],
         refused_orders: &[RefusedOrderRow],
@@ -1007,8 +1002,7 @@ impl AccountPicture {
     ) -> Result<Vec<v1::AccountCorrection>, String> {
         // Publish the complete application only after every field validates.
         let mut candidate = self.clone();
-        let corrections =
-            candidate.correct_inner(namespaces, snapshots, orders, absences, observed_at)?;
+        let corrections = candidate.correct_inner(snapshots, orders, absences, observed_at)?;
         candidate.refused_orders = refused_orders.to_vec();
         for wallet in snapshots
             .iter()
@@ -1026,7 +1020,6 @@ impl AccountPicture {
 
     fn correct_inner(
         &mut self,
-        namespaces: &Namespaces,
         snapshots: &[v1::AccountSnapshot],
         orders: &[v1::OrderRecord],
         absences: &[v1::OrderAbsent],
@@ -1273,7 +1266,7 @@ impl AccountPicture {
             // Fields touched after this correction began were skipped above.
             // The venue read can therefore replace an earlier incomparable
             // observation without ordering its timestamps across clock kinds.
-            self.apply_order(namespaces, record, true);
+            self.apply_order(record, true);
             let applied = self.orders.get(&key);
             if previous
                 .as_ref()
@@ -1642,12 +1635,11 @@ mod tests {
     #[test]
     fn the_oldest_terminal_orders_are_forgotten_past_the_cap() {
         let mut picture = AccountPicture::new();
-        let namespaces = Namespaces::default();
-        picture.observe_order(&namespaces, &order(0, v1::OrderState::Live));
+        picture.observe_order(&order(0, v1::OrderState::Live));
         let ended = RETAINED_TERMINAL_ORDERS + 2;
         for id in 1..=ended {
-            picture.observe_order(&namespaces, &order(id, v1::OrderState::Live));
-            picture.observe_order(&namespaces, &order(id, v1::OrderState::Terminal));
+            picture.observe_order(&order(id, v1::OrderState::Live));
+            picture.observe_order(&order(id, v1::OrderState::Terminal));
         }
         assert_eq!(
             picture.orders.len(),
@@ -1679,34 +1671,24 @@ mod tests {
     }
 
     // Rule: a later order fact that states no client order ID keeps the client
-    // ID the picture already holds, and the merged order's namespace follows
-    // that ID rather than the incoming fact's foreign namespace.
-    // Module/interface: AccountPicture::observe_order under the store's
-    // registrations. Control: an order the picture knows only by its venue ID
-    // stays foreign.
+    // ID the picture already holds, and keeps the namespace the order was
+    // recorded with rather than the incoming fact's foreign namespace.
+    // Module/interface: AccountPicture::observe_order. Control: an order the
+    // picture knows only by its venue ID stays foreign.
     #[test]
     fn a_later_fact_without_a_client_id_keeps_the_known_orders_namespace() {
-        let namespaces = Namespaces::default();
-        namespaces.replace(
-            exi_venues::namespaces::Registrations::from_rows([(
-                v1::ExiVenue::Binance,
-                "bn_".to_owned(),
-                "alpha".to_owned(),
-            )])
-            .expect("one registration"),
-        );
         let mut known = order(1, v1::OrderState::Live);
         known.order.as_mut().unwrap().client_order_id = Some("bn_a1_1".into());
         known.namespace = Some("alpha".into());
         let mut picture = AccountPicture::new();
-        picture.observe_order(&namespaces, &known);
+        picture.observe_order(&known);
         let mut later = order(1, v1::OrderState::Live);
         later.source_time = Some(v1::Timestamp {
             epoch_value: 2,
             unit: v1::TimeUnit::Milliseconds as i32,
             kind: v1::TimestampKind::SourceEvent as i32,
         });
-        picture.observe_order(&namespaces, &later);
+        picture.observe_order(&later);
         let open = picture.open_orders(Some(v1::WalletKind::Futures as i32), None, Some("alpha"));
         assert_eq!(open.len(), 1, "the known order keeps its owner");
         assert_eq!(
@@ -1720,8 +1702,8 @@ mod tests {
 
         let mut unknown = order(2, v1::OrderState::Live);
         unknown.namespace = Some("foreign".into());
-        picture.observe_order(&namespaces, &unknown);
-        picture.observe_order(&namespaces, &order(2, v1::OrderState::Live));
+        picture.observe_order(&unknown);
+        picture.observe_order(&order(2, v1::OrderState::Live));
         assert_eq!(
             picture
                 .open_orders(Some(v1::WalletKind::Futures as i32), None, Some("foreign"))
@@ -1739,15 +1721,14 @@ mod tests {
     #[test]
     fn a_correction_does_not_reopen_an_order_forgotten_while_it_ran() {
         let mut picture = AccountPicture::new();
-        let namespaces = Namespaces::default();
-        picture.observe_order(&namespaces, &order(1, v1::OrderState::Live));
+        picture.observe_order(&order(1, v1::OrderState::Live));
         picture.begin_correction();
         // The round's venue read lists order 1 live; then order 1 ends, and
         // as many orders end after it as the picture keeps.
-        picture.observe_order(&namespaces, &order(1, v1::OrderState::Terminal));
+        picture.observe_order(&order(1, v1::OrderState::Terminal));
         for id in 2..RETAINED_TERMINAL_ORDERS + 2 {
-            picture.observe_order(&namespaces, &order(id, v1::OrderState::Live));
-            picture.observe_order(&namespaces, &order(id, v1::OrderState::Terminal));
+            picture.observe_order(&order(id, v1::OrderState::Live));
+            picture.observe_order(&order(id, v1::OrderState::Terminal));
         }
         assert_eq!(holds(&picture, 1), None, "order 1 is forgotten");
         let observed_at = v1::Timestamp {
@@ -1757,7 +1738,6 @@ mod tests {
         };
         picture
             .correct(
-                &namespaces,
                 &[],
                 &[
                     order(1, v1::OrderState::Live),
@@ -1789,12 +1769,11 @@ mod tests {
     #[test]
     fn a_forgotten_order_is_reported_while_the_correction_runs() {
         let mut picture = AccountPicture::new();
-        let namespaces = Namespaces::default();
         picture.begin_correction();
         let lost = RETAINED_TERMINAL_ORDERS + 1;
         for id in 0..=lost {
-            picture.observe_order(&namespaces, &order(id, v1::OrderState::Live));
-            picture.observe_order(&namespaces, &order(id, v1::OrderState::Terminal));
+            picture.observe_order(&order(id, v1::OrderState::Live));
+            picture.observe_order(&order(id, v1::OrderState::Terminal));
         }
         assert!(holds(&picture, 0).is_none(), "the oldest order is gone");
         assert!(

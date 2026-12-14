@@ -486,9 +486,11 @@ longer serves stays unrecorded once its instrument's read covers its time.
 A source's picture keeps its newest 12,288 terminal orders and forgets the
 oldest first; it never forgets a live order. A later fact about an order the
 picture holds keeps the client order ID the picture knows when the fact states
-none, and the order's namespace follows that ID for the picture's reads and
-the published event, so an update that omits the ID does not move a known
-order to the foreign namespace. The store applies the same rule to its row.
+none, and keeps the namespace the order was recorded under for the picture's
+reads and the published event, so an update that omits the ID does not move a
+known order to the foreign namespace. The picture applies the label its fact
+carries instead of resolving the owner again; the store applies the same rule
+to its row.
 The store does not apply a live update over a terminal row, and its write
 says when it kept an order terminal
 that way; the picture then does not apply that update to an order it does not

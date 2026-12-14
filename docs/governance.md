@@ -373,8 +373,8 @@ holds when it records the fact. A fact recorded before the id's prefix was
 registered is foreign; a later fact about the same order that states the id
 carries the owner it names, and gives that owner and the id to the order's
 record row when the row is foreign and states no id. A later fact that states
-no client order id keeps the owner the order's known id names, and its push
-goes to that owner, so a known order is never moved to the foreign namespace.
+no client order id keeps the namespace the order was recorded under, and its
+push goes there, so a known order is never moved to the foreign namespace.
 A stored foreign fill that the venue delivers again once its owner is
 registered is recorded again with the owner, a republished attribution change.
 

@@ -114,18 +114,14 @@ impl Publisher {
         };
         envelope.namespace = namespace;
         if !forgotten {
-            if let Err(detail) =
-                state
-                    .picture
-                    .observe(self.store.namespaces(), &envelope, &observed_at)
-            {
+            if let Err(detail) = state.picture.observe(&envelope, &observed_at) {
                 state.picture.gap = true;
                 tracing::warn!(source = ?shared.source, detail, "a private event could not be applied to the picture");
             }
         }
-        // The event is routed by the owner of the order it names, which the
-        // picture derives from the client ID it already holds. A fact that
-        // states no client ID is not foreign when its order is known.
+        // The event is routed by the namespace the order's picture row holds,
+        // so a fact that states no client ID still reaches the owner of the
+        // order it names.
         let owner = match envelope
             .payload
             .as_ref()
