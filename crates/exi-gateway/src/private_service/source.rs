@@ -77,6 +77,28 @@ pub(super) async fn run_source_once(index: usize, task: SourceTask) -> SourceExi
     }
 }
 
+/// The next scheduled round and what it reads. When the picture holds a refused
+/// open-order row, the scheduled round comes within the prompt floor and reads
+/// only the wallets' open orders.
+pub(super) fn scheduled_round_at(
+    next_correction: tokio::time::Instant,
+    now: tokio::time::Instant,
+    refused_order: bool,
+) -> (tokio::time::Instant, RoundRead) {
+    if !refused_order {
+        return (next_correction, RoundRead::Projection);
+    }
+    // The floor caps the wait to the next correction; it never pulls a round
+    // forward. A round the fills or problem backoff already scheduled sooner
+    // still starts sooner, and reads the projection.
+    let prompt = now + Duration::from_millis(PROMPT_CORRECTION_MS.unsigned_abs());
+    if prompt < next_correction {
+        (prompt, RoundRead::OpenOrders)
+    } else {
+        (next_correction, RoundRead::Projection)
+    }
+}
+
 /// One source's worker: it owns the source's venue session and decoder,
 /// applies its events, and applies and records its correction rounds, which
 /// run on startup, a reconnect, a rejected frame, a source-sequence gap, a
@@ -139,13 +161,23 @@ pub(super) async fn run_source(task: SourceTask) -> Result<(), PrivateServiceErr
     let mut fills_retry = Duration::from_secs(1);
     let correction_fallback = Duration::from_millis(CORRECTION_FALLBACK_MS.unsigned_abs());
     loop {
+        // A refused order row is replaced only by a correction whose open-order
+        // read refuses nothing, and the stream event that ends the order starts
+        // no round; while one rests, the next round comes within the prompt
+        // floor and reads only the wallets' open orders.
+        let (ready_at, read_kind) = scheduled_round_at(
+            next_correction,
+            tokio::time::Instant::now(),
+            shared.state.lock().picture.holds_refused_orders(),
+        );
         tokio::select! {
-            () = tokio::time::sleep_until(next_correction), if !refused && round.is_none() => {
+            () = tokio::time::sleep_until(ready_at), if !refused && round.is_none() => {
                 start_round(
                     &mut round,
                     &round_source,
                     &publisher,
                     AuthenticatedTransportCallOrigin::ExiRecovery,
+                    read_kind,
                 )
                 .await;
             }
@@ -191,11 +223,12 @@ pub(super) async fn run_source(task: SourceTask) -> Result<(), PrivateServiceErr
                                 &round_source,
                                 &publisher,
                                 AuthenticatedTransportCallOrigin::Consumer,
+                                RoundRead::Projection,
                             )
                             .await;
                         }
                     }
-                    SourceCommand::RoundRead { round_id, read } => {
+                    SourceCommand::RoundRead { round_id, order_only, read } => {
                         if shared.state.lock().repair_round != Some(round_id) {
                             continue;
                         }
@@ -207,6 +240,36 @@ pub(super) async fn run_source(task: SourceTask) -> Result<(), PrivateServiceErr
                         // it may have recovered while the venue was read.
                         shared.state.lock().store_unanswered = None;
                         flush_pending(&shared, &publisher).await;
+                        if order_only {
+                            // The round reads only the wallets' open orders and
+                            // applies them without moving the source's status,
+                            // gap flag, last correction time or round counter.
+                            // The schedule it was due before stands; the prompt
+                            // floor brings the next round forward while a
+                            // refused row rests.
+                            match *read {
+                                Ok(read) => {
+                                    if let Err(problem) =
+                                        apply_order_correction(&shared, &publisher, read).await
+                                    {
+                                        tracing::warn!(
+                                            source = ?source,
+                                            detail = %problem.detail,
+                                            "an order-only correction was not applied"
+                                        );
+                                    }
+                                }
+                                Err(problem) => {
+                                    tracing::warn!(
+                                        source = ?source,
+                                        detail = %problem.detail,
+                                        "an order-only correction read failed"
+                                    );
+                                }
+                            }
+                            finish_order_round(&shared);
+                            continue;
+                        }
                         let outcome = match *read {
                             Ok(read) => apply_correction(&shared, &publisher, read).await,
                             Err(problem) => match postponed_retry_ms(&problem) {

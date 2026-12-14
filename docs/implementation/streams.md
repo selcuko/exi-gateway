@@ -344,8 +344,24 @@ named there too, while the source stays current: the row stays in the picture
 and reads of its scope answer it in `refused_rows`. A row that states an
 instrument charges that instrument's reads of its wallet and whole-wallet
 reads; one that states none stays charged to every read of the wallet. The
-problem clears at the next round that refuses no such row. A fills failure never fails the
-round's snapshot. The source keeps
+problem clears at the next round that refuses no such row. A fills failure
+never fails the round's snapshot.
+
+While the picture holds a refused open-order row, the next scheduled
+correction comes no later than sixty seconds after the round that left it
+(`PROMPT_CORRECTION_MS`). That round reads only the open orders of the wallets
+whose picture holds a refused row, over the instruments the venue declares for
+their private open orders. It reads no balances, positions or fills, and it
+applies an order-only update: it replaces the refused rows and applies the
+read's orders and absences, and leaves balances, positions, position refusals,
+correction scopes, the last correction time and the gap flag as they were. It
+publishes no balance update and cannot fail the source's repair status. A round
+that refuses nothing clears the rows, and the ordinary triggers take over. The
+floor caps the wait rather than moving a round earlier: a round the fills or
+problem backoff already scheduled sooner still runs sooner and reads the whole
+projection, and neither backoff changes.
+
+The source keeps
 what a round could not read (`FillsPending`): failed instruments, and moved
 assets whose pairs the catalog could not name yet, for example before EXI's
 first catalog read. The next round reads them, and while any remain the next

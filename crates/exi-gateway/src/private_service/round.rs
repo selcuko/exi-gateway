@@ -9,6 +9,15 @@ pub(super) struct RoundTask {
     pub(super) origin: AuthenticatedTransportCallOrigin,
 }
 
+/// What a scheduled round reads. A refused open-order row is not fills
+/// evidence and starts no round of its own, so while one rests the round reads
+/// only the wallets' open orders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RoundRead {
+    Projection,
+    OpenOrders,
+}
+
 /// Start one round's venue read in its own task. A restart tears down this read
 /// alone; the source's worker records and publishes what it returns inline, so
 /// a shutdown abort can interrupt that work too.
@@ -22,6 +31,7 @@ pub(super) async fn start_round(
     source: &RoundSource,
     publisher: &Publisher,
     origin: AuthenticatedTransportCallOrigin,
+    read_kind: RoundRead,
 ) {
     if round.is_some() {
         return;
@@ -30,7 +40,7 @@ pub(super) async fn start_round(
     // source degraded after Postgres recovered.
     source.shared.state.lock().store_unanswered = None;
     flush_pending(&source.shared, publisher).await;
-    let (round_id, known_orders) = {
+    let (round_id, known_orders, order_wallets) = {
         let mut state = source.shared.state.lock();
         // Queue evidence a fact leaving the queue made stale is rebuilt here,
         // so the file names the oldest fact the queue still holds.
@@ -44,16 +54,27 @@ pub(super) async fn start_round(
         state.repair_generation = state.repair_generation.wrapping_add(1);
         state.repair_round = Some(state.repair_generation);
         state.round_started_ms = epoch_ms();
-        (
-            state.repair_generation,
-            state.picture.open_orders(None, None, None),
-        )
+        let order_wallets = match read_kind {
+            RoundRead::Projection => None,
+            // The refused rows name the wallets whose open orders this round
+            // reads; a row names no instrument yet.
+            RoundRead::OpenOrders => Some(state.picture.refused_order_wallets()),
+        };
+        let known_orders = match &order_wallets {
+            None => state.picture.open_orders(None, None, None),
+            Some(wallets) => wallets
+                .iter()
+                .flat_map(|wallet| state.picture.open_orders(Some(*wallet as i32), None, None))
+                .collect(),
+        };
+        (state.repair_generation, known_orders, order_wallets)
     };
     let shared = Arc::clone(&source.shared);
     let backend = Arc::clone(&source.backend);
     let account = source.account.clone();
     let client_id = source.client_id.clone();
     let commands = source.commands.clone();
+    let order_only = order_wallets.is_some();
     let handle = tokio::spawn(async move {
         let caller = crate::ExiClient::new(&client_id).with_deadline(Some(
             tokio::time::Instant::now() + CORRECTION_ROUND_DEADLINE,
@@ -122,18 +143,28 @@ pub(super) async fn start_round(
                 problem,
             })
         };
-        let read = backend
-            .account_projection(
-                scope,
-                &account,
-                shared.source.wallet,
-                &evidence,
-                &known_orders,
-            )
-            .await;
+        let read = match order_wallets {
+            Some(wallets) => {
+                backend
+                    .open_orders_projection(scope, &account, &wallets, &known_orders, None)
+                    .await
+            }
+            None => {
+                backend
+                    .account_projection(
+                        scope,
+                        &account,
+                        shared.source.wallet,
+                        &evidence,
+                        &known_orders,
+                    )
+                    .await
+            }
+        };
         let _ = commands
             .send(SourceCommand::RoundRead {
                 round_id,
+                order_only,
                 read: Box::new(read),
             })
             .await;
@@ -164,7 +195,7 @@ pub(super) async fn restart_round_as(
     if let Some(task) = round.take() {
         task.handle.abort();
     }
-    start_round(round, source, publisher, origin).await;
+    start_round(round, source, publisher, origin, RoundRead::Projection).await;
 }
 
 /// The delay EXI's own rate estimate set when it postponed a round's read.
@@ -212,6 +243,16 @@ pub(super) fn finish_round(shared: &SourceShared, publisher: &Publisher, outcome
     shared
         .rounds
         .send_modify(|rounds| *rounds = rounds.wrapping_add(1));
+}
+
+/// Settle a finished order-only round: end the correction in flight and leave
+/// the source's status, gap flag and last correction time as they were. It
+/// moves no round counter, so a consumer's venue-fresh read still waits for a
+/// whole-account correction.
+pub(super) fn finish_order_round(shared: &SourceShared) {
+    let mut state = shared.state.lock();
+    state.repair_round = None;
+    state.picture.end_correction();
 }
 
 /// One problem naming what a completed round could not cover: a fills read
@@ -516,49 +557,10 @@ pub(super) async fn apply_correction(
             },
         );
     }
-    for record in &read.open_orders {
-        let Some((scope, market_type)) = record.order.as_ref().and_then(|reference| {
-            Some((
-                reference.account_scope.clone()?,
-                reference.instrument.as_ref()?.market_type,
-            ))
-        }) else {
-            return RoundOutcome::failed(dependency_problem("corrected order lacks scope"));
-        };
-        publisher
-            .record_and_publish(
-                shared,
-                correction_fact(
-                    scope,
-                    market_type,
-                    v1::private_event_payload::Payload::Order(Box::new(record.clone())),
-                    record.source_time.clone(),
-                ),
-                true,
-            )
-            .await;
-    }
-    for absent in &read.absences {
-        let Some((scope, market_type)) = absent.order.as_ref().and_then(|selector| {
-            Some((
-                selector.account_scope.clone()?,
-                selector.instrument.as_ref()?.market_type,
-            ))
-        }) else {
-            return RoundOutcome::failed(dependency_problem("venue absence lacks scope"));
-        };
-        publisher
-            .record_and_publish(
-                shared,
-                correction_fact(
-                    scope,
-                    market_type,
-                    v1::private_event_payload::Payload::OrderAbsent(absent.clone()),
-                    None,
-                ),
-                true,
-            )
-            .await;
+    if let Err(problem) =
+        record_order_read(shared, publisher, &read.open_orders, &read.absences).await
+    {
+        return RoundOutcome::failed(problem);
     }
     // An instrument whose venue read stopped still records the complete pages
     // it read before; one with an unrecorded fact records nothing after it.
@@ -948,10 +950,106 @@ pub(super) async fn apply_correction(
     }
 }
 
+/// Record and publish the orders one read returned and the known orders it
+/// found absent. A row without its scope fails the read's application.
+async fn record_order_read(
+    shared: &Arc<SourceShared>,
+    publisher: &Publisher,
+    open_orders: &[v1::OrderRecord],
+    absences: &[v1::OrderAbsent],
+) -> Result<(), v1::Problem> {
+    for record in open_orders {
+        let Some((scope, market_type)) = record.order.as_ref().and_then(|reference| {
+            Some((
+                reference.account_scope.clone()?,
+                reference.instrument.as_ref()?.market_type,
+            ))
+        }) else {
+            return Err(dependency_problem("corrected order lacks scope"));
+        };
+        publisher
+            .record_and_publish(
+                shared,
+                correction_fact(
+                    scope,
+                    market_type,
+                    v1::private_event_payload::Payload::Order(Box::new(record.clone())),
+                    record.source_time.clone(),
+                ),
+                true,
+            )
+            .await;
+    }
+    for absent in absences {
+        let Some((scope, market_type)) = absent.order.as_ref().and_then(|selector| {
+            Some((
+                selector.account_scope.clone()?,
+                selector.instrument.as_ref()?.market_type,
+            ))
+        }) else {
+            return Err(dependency_problem("venue absence lacks scope"));
+        };
+        publisher
+            .record_and_publish(
+                shared,
+                correction_fact(
+                    scope,
+                    market_type,
+                    v1::private_event_payload::Payload::OrderAbsent(absent.clone()),
+                    None,
+                ),
+                true,
+            )
+            .await;
+    }
+    Ok(())
+}
+
+/// Apply one order-only round's read: its orders, the rows its open-order reads
+/// refused, and the absences it found. Balances, positions, position refusals,
+/// correction scopes, the last correction time and the gap flag stay as they
+/// were, no balance update is published, and the round feeds no fills evidence.
+pub(super) async fn apply_order_correction(
+    shared: &Arc<SourceShared>,
+    publisher: &Publisher,
+    mut read: AccountProjectionRead,
+) -> Result<(), v1::Problem> {
+    let observed_at =
+        producer_timestamp_now().map_err(|error| dependency_problem(&error.to_string()))?;
+    for order in &mut read.open_orders {
+        if let Err(problem) = attribute_order(order, publisher.store.namespaces()) {
+            tracing::error!(source = ?shared.source, detail = %problem.detail, "a corrected order has no attributable namespace");
+        }
+    }
+    let corrections = {
+        let mut state = shared.state.lock();
+        state
+            .picture
+            .correct_orders(
+                &read.open_orders,
+                &read.refused_orders,
+                &read.absences,
+                &observed_at,
+            )
+            .map_err(|detail| dependency_problem(&detail))?
+    };
+    for correction in corrections {
+        let _ = publisher.sender.send(Broadcast {
+            item: v1::PrivateStreamItem {
+                item: Some(v1::private_stream_item::Item::Correction(Box::new(
+                    correction,
+                ))),
+            },
+            markets: Arc::clone(&shared.markets),
+        });
+    }
+    record_order_read(shared, publisher, &read.open_orders, &read.absences).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::venue_execution::FillsCorrection;
+    use crate::venue_execution::{FillsCorrection, RefusedOrderRow};
 
     fn selection(instrument_id: &str) -> CorrectionInstrument {
         CorrectionInstrument {
@@ -1139,6 +1237,214 @@ mod tests {
             })),
             ..Default::default()
         }
+    }
+
+    fn refused_order_row(wallet: i32) -> RefusedOrderRow {
+        RefusedOrderRow {
+            wallet,
+            instrument_id: None,
+            refusal: v1::RowRefusal {
+                row: r#"{"orderId":31,"type":"TRAILING_STOP"}"#.into(),
+                problem: Some(dependency_problem("the venue row cannot be expressed")),
+                instrument: None,
+            },
+        }
+    }
+
+    fn empty_order_read() -> AccountProjectionRead {
+        AccountProjectionRead {
+            snapshots: Vec::new(),
+            open_orders: Vec::new(),
+            refused_orders: Vec::new(),
+            refused_positions: BTreeMap::new(),
+            absences: Vec::new(),
+            fills: FillsCorrection {
+                declared: Vec::new(),
+                windows: Vec::new(),
+                problem: None,
+                failed: Vec::new(),
+            },
+            unresolved_assets: BTreeMap::new(),
+            evidence_problem: None,
+        }
+    }
+
+    // Rule: an order-only round replaces the refused rows and applies the
+    // read's orders and absences, while balances, positions, position refusals,
+    // correction scopes, the last correction time and the gap flag stay as they
+    // were (implementation/streams.md). Control: the same picture's refused row
+    // is gone, so the apply reached the rows it owns.
+    #[tokio::test]
+    async fn an_order_only_round_touches_only_its_rows_and_orders() {
+        let root = std::env::temp_dir().join(format!(
+            "exi-round-order-only-{}-{}",
+            std::process::id(),
+            epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let selection = kraken_selection();
+        let account = selection.scope.account.clone().unwrap();
+        let publisher = round_publisher(account);
+        let shared = round_shared(&root);
+        let mut broadcasts = publisher.sender.subscribe();
+        let wallet = selection.scope.wallet;
+        let balance = v1::BalanceRecord {
+            asset: "XBT".into(),
+            balance: Some(v1::balance_record::Balance::Futures(v1::FuturesBalance {
+                wallet_balance: Some(
+                    exi_contract::exact_decimal::parse_venue_decimal(b"1")
+                        .expect("a synthetic decimal"),
+                ),
+                available_balance: Some(
+                    exi_contract::exact_decimal::parse_venue_decimal(b"1")
+                        .expect("a synthetic decimal"),
+                ),
+                ..Default::default()
+            })),
+            freshness: None,
+        };
+        let position = v1::PositionRecord {
+            instrument: Some(selection.instrument.clone()),
+            position_side: v1::PositionSide::Long as i32,
+            quantity: Some(
+                exi_contract::exact_decimal::parse_venue_decimal(b"2")
+                    .expect("a synthetic decimal"),
+            ),
+            ..Default::default()
+        };
+        let snapshot = v1::AccountSnapshot {
+            account_scope: Some(selection.scope.clone()),
+            observed_at: Some(producer_time(6_000)),
+            source_update_time: Some(time(6_000)),
+            balances: vec![balance],
+            positions: vec![position],
+            permissions: Some(v1::AccountPermissions::default()),
+            ..Default::default()
+        };
+        let scope = v1::FillsCorrectionScope {
+            account_scope: Some(selection.scope.clone()),
+            instrument: Some(selection.instrument.clone()),
+        };
+        shared
+            .state
+            .lock()
+            .picture
+            .correct(
+                &[snapshot.clone()],
+                &[],
+                &[refused_order_row(wallet)],
+                &BTreeMap::from([(
+                    wallet,
+                    vec![v1::RowRefusal {
+                        row: "SIDEWAYS".into(),
+                        problem: None,
+                        instrument: None,
+                    }],
+                )]),
+                &[],
+                &time(6_000),
+            )
+            .expect("the refused row applies");
+        {
+            let mut state = shared.state.lock();
+            let picture = &mut state.picture;
+            picture.gap = false;
+            picture.last_corrected_at = Some(time(7_000));
+            picture.correction_scopes = vec![scope.clone()];
+            picture.correction_instruments = vec![selection.instrument.clone()];
+            picture.correction_start = Some(time(5_000));
+            picture.correction_end = Some(time(6_000));
+        }
+        let (
+            balances,
+            positions,
+            corrected_at,
+            gap,
+            scopes,
+            instruments,
+            start,
+            end,
+            refused_positions,
+        ) = {
+            let state = shared.state.lock();
+            let picture = &state.picture;
+            (
+                picture.accounts.clone(),
+                picture
+                    .accounts
+                    .get(&wallet)
+                    .map(|snapshot| snapshot.positions.clone()),
+                picture.last_corrected_at.clone(),
+                picture.gap,
+                picture.correction_scopes.clone(),
+                picture.correction_instruments.clone(),
+                picture.correction_start.clone(),
+                picture.correction_end.clone(),
+                picture.refused_positions(wallet).to_vec(),
+            )
+        };
+
+        apply_order_correction(&shared, &publisher, empty_order_read())
+            .await
+            .expect("an order-only round applies");
+        assert!(
+            broadcasts.try_recv().is_err(),
+            "an order-only round publishes no account update"
+        );
+
+        let state = shared.state.lock();
+        let picture = &state.picture;
+        assert!(
+            picture.refused_orders(wallet, None).is_empty(),
+            "an order-only round that refuses nothing clears the wallet's refused rows"
+        );
+        assert_eq!(
+            picture.accounts, balances,
+            "balances and positions stay bit-identical"
+        );
+        assert_eq!(
+            picture
+                .accounts
+                .get(&wallet)
+                .map(|snapshot| snapshot.positions.clone()),
+            positions,
+            "the wallet's positions stay bit-identical"
+        );
+        assert_eq!(
+            picture.last_corrected_at, corrected_at,
+            "the last correction time is untouched"
+        );
+        assert_eq!(picture.gap, gap, "the gap flag is untouched");
+        assert_eq!(
+            picture.correction_scopes, scopes,
+            "correction scopes are untouched"
+        );
+        assert_eq!(
+            picture.correction_instruments, instruments,
+            "correction instruments are untouched"
+        );
+        assert_eq!(
+            picture.correction_start, start,
+            "the correction start is untouched"
+        );
+        assert_eq!(
+            picture.correction_end, end,
+            "the correction end is untouched"
+        );
+        assert_eq!(
+            picture.refused_positions(wallet),
+            refused_positions.as_slice(),
+            "position refusals are untouched"
+        );
+        assert_eq!(
+            picture.correction_scopes,
+            vec![scope],
+            "the planted scope stays"
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // Rule: a complete native-entry-only correction round clears past-cap

@@ -1798,6 +1798,104 @@ fn a_stream_event_between_rounds_keeps_the_refusal() {
     });
 }
 
+/// The bound a prompt round's floor gives a refused row, with room for the
+/// loopback round trip.
+const PROMPT_BOUND: Duration = Duration::from_secs(75);
+
+// Rule: while the picture holds a refused open-order row, the source's next
+// scheduled correction reads only the wallets' open orders within a minute of
+// the round that left the row, while the stream's accepted terminal status
+// starts no round and leaves the row reported (implementation/streams.md).
+// Module/interfaces: a private source's scheduled round -> GetOpenOrders ->
+// account picture. Controls: no open-orders read enters before the floor, and
+// the row clears once the venue expresses every order row.
+#[test]
+fn a_refused_rows_prompt_round_clears_it_within_a_minute() {
+    postgres_support::run(|_postgres| async move {
+        let venue = Venue::start().await;
+        venue.answer_futures_open_orders(&format!(
+            "[{FUTURES_ORDER_ROW},{REFUSED_FUTURES_ORDER_ROW}]"
+        ));
+        let instance = venue.instance();
+        apply(&instance, &venue.request(0)).await;
+        let (stop, worker) = start_private_worker(&instance, v1::ExiVenue::Binance);
+
+        let refused = corrected_open_orders(&instance, futures_scope(), None, 1).await;
+        assert_refused(&refused.refused_rows, r#""orderId":31"#, "the futures read");
+
+        // The accepted terminal status applies to the picture at once and
+        // starts no correction round of its own; the refused row stays.
+        let (mut entered, release) = venue.hold_futures_open_orders();
+        send_futures_event(&venue, &resting_order_event(41, "CANCELED")).await;
+        let deadline = tokio::time::Instant::now() + PICTURE_DEADLINE;
+        let applied = loop {
+            let batch = open_orders(
+                &instance,
+                futures_scope(),
+                picture_context(None, false),
+                None,
+            )
+            .await;
+            if batch.orders.is_empty() || tokio::time::Instant::now() >= deadline {
+                break batch;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(
+            applied.orders.is_empty(),
+            "the stream's cancel of the expressed order applies at once"
+        );
+        assert_refused(
+            &applied.refused_rows,
+            r#""orderId":31"#,
+            "a read after the stream event",
+        );
+        assert!(
+            entered.try_recv().is_err(),
+            "the accepted terminal status starts no correction round"
+        );
+
+        // The venue now expresses every order row. The prompt round reads the
+        // wallets' open orders once the floor falls due and clears the row.
+        venue.answer_futures_open_orders(&format!("[{FUTURES_ORDER_ROW}]"));
+        let started = tokio::time::Instant::now();
+        tokio::time::timeout(PROMPT_BOUND, entered)
+            .await
+            .expect("the prompt round reads open orders within the bound")
+            .expect("the prompt round's read reaches the venue");
+        assert!(
+            started.elapsed() >= Duration::from_secs(50),
+            "the prompt round waits for the floor rather than the stream event"
+        );
+        release.send(()).expect("the prompt read is waiting");
+        let deadline = started + PROMPT_BOUND;
+        loop {
+            let batch = open_orders(
+                &instance,
+                futures_scope(),
+                picture_context(None, false),
+                None,
+            )
+            .await;
+            if batch.refused_rows.is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the prompt round clears the refused row within the bound"
+            );
+            tokio::task::yield_now().await;
+        }
+
+        stop.send(true).unwrap();
+        assert_eq!(
+            worker.await.unwrap(),
+            Ok(()),
+            "the private account worker stops"
+        );
+    });
+}
+
 /// Bybit's coin rows in its documented wallet-balance shape. USDC states no
 /// `locked`.
 const BYBIT_COINS: &str = r#"[{"coin":"USDT","walletBalance":"1","equity":"0.75","borrowAmount":"0.25","unrealisedPnl":"0","locked":"0.25","accruedInterest":"0.001","spotBorrow":"0.25"},{"coin":"USDC","walletBalance":"3","equity":"3","borrowAmount":"0","unrealisedPnl":"0","accruedInterest":"0","spotBorrow":"0"}]"#;

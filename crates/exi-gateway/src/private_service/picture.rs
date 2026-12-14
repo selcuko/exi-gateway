@@ -282,6 +282,24 @@ impl AccountPicture {
             .collect()
     }
 
+    /// Whether the picture holds an open-order row its last correction refused.
+    pub(super) fn holds_refused_orders(&self) -> bool {
+        !self.refused_orders.is_empty()
+    }
+
+    /// The wallets whose last correction refused an open-order row.
+    pub(super) fn refused_order_wallets(&self) -> Vec<v1::WalletKind> {
+        let mut wallets = Vec::new();
+        for row in &self.refused_orders {
+            if let Ok(wallet) = v1::WalletKind::try_from(row.wallet) {
+                if !wallets.contains(&wallet) {
+                    wallets.push(wallet);
+                }
+            }
+        }
+        wallets
+    }
+
     /// The position rows the wallet's last correction refused.
     pub(super) fn refused_positions(&self, wallet: i32) -> &[v1::RowRefusal] {
         self.refused_positions
@@ -989,6 +1007,25 @@ impl AccountPicture {
         }
     }
 
+    /// Apply one order-only correction's read: its orders, its absences, and
+    /// the refused rows its open-order reads state. Balances, positions,
+    /// position refusals, correction scopes, the last correction time and the
+    /// gap flag are not part of this update.
+    pub(super) fn correct_orders(
+        &mut self,
+        orders: &[v1::OrderRecord],
+        refused_orders: &[RefusedOrderRow],
+        absences: &[v1::OrderAbsent],
+        observed_at: &v1::Timestamp,
+    ) -> Result<Vec<v1::AccountCorrection>, String> {
+        // Publish the complete application only after every field validates.
+        let mut candidate = self.clone();
+        let corrections = candidate.apply_order_read(orders, absences, observed_at)?;
+        candidate.refused_orders = refused_orders.to_vec();
+        *self = candidate;
+        Ok(corrections)
+    }
+
     /// Apply one correction's complete read: its snapshots, orders, refused
     /// rows, absences and observation time. The parts stay separate so one
     /// malformed part refuses the whole application before anything applies.
@@ -1255,6 +1292,22 @@ impl AccountPicture {
             }
             self.accounts.insert(scope.wallet, replacement);
         }
+        corrections.extend(self.apply_order_read(orders, absences, observed_at)?);
+        self.touched_values.clear();
+        Ok(corrections)
+    }
+
+    /// Apply the orders and absences one read returned. A whole-account
+    /// correction and an order-only round share this; only the order-only round
+    /// leaves every balance, position, correction scope and correction time as
+    /// it was.
+    fn apply_order_read(
+        &mut self,
+        orders: &[v1::OrderRecord],
+        absences: &[v1::OrderAbsent],
+        observed_at: &v1::Timestamp,
+    ) -> Result<Vec<v1::AccountCorrection>, String> {
+        let mut corrections = Vec::new();
         for record in orders {
             let reference = record
                 .order
@@ -1301,7 +1354,6 @@ impl AccountPicture {
         for absent in absences {
             self.observe_absence(absent);
         }
-        self.touched_values.clear();
         self.touched_orders.clear();
         self.revision = self.revision.wrapping_add(1);
         self.last_observed_at = Some(observed_at.clone());

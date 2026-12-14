@@ -128,6 +128,12 @@ impl FillsCorrection {
 /// Start a correction round after a private source goes an hour without one.
 pub(crate) const CORRECTION_FALLBACK_MS: i64 = 3_600_000;
 
+/// The longest a private source waits to correct a refused open-order row. The
+/// row is replaced only by a correction whose open-order read refuses nothing,
+/// and the stream event that ends the order starts no round, so while one rests
+/// the source reads the wallets' open orders again within this bound.
+pub(crate) const PROMPT_CORRECTION_MS: i64 = 60_000;
+
 /// The instruments a correction round reads fills for, and the moved assets
 /// whose spot pairs it could not name yet.
 pub(crate) struct RoundEvidence {
@@ -195,6 +201,26 @@ impl NativeVenueExecution {
             fact_store,
             catalog,
         })
+    }
+
+    /// A backend over a unit case's own venue seam: its reads reach the case,
+    /// not a venue.
+    #[cfg(test)]
+    pub(crate) fn with_venue(
+        venue: Box<dyn VenueExecution>,
+        declaration: &'static VenueDeclaration,
+        fact_store: Arc<FactStore>,
+        catalog: Arc<CatalogRegistry>,
+    ) -> Self {
+        Self {
+            venue,
+            inputs: Arc::default(),
+            declaration,
+            execution_constraints: Arc::new(ExecutionConstraintRegistry::default()),
+            capture_locks: std::sync::Mutex::default(),
+            fact_store,
+            catalog,
+        }
     }
 
     /// What the venue says about the key this execution signs with.
@@ -682,31 +708,8 @@ impl NativeVenueExecution {
                 .await
             }
         });
-        let mut open_order_reads = Vec::new();
-        for &wallet in &order_wallets {
-            let scope = account_scope(account, wallet);
-            for instrument in self.private_open_order_instruments(wallet)? {
-                let context = context.clone();
-                let scope = scope.clone();
-                open_order_reads.push(async move {
-                    let instrument_id = instrument
-                        .as_ref()
-                        .map(|instrument| instrument.instrument_id.clone());
-                    let reply = self
-                        .execute(
-                            caller,
-                            account,
-                            &ExecutionCall::GetOpenOrders(v1::GetOpenOrdersRequest {
-                                context: Some(context),
-                                account_scope: Some(scope),
-                                instrument,
-                            }),
-                        )
-                        .await;
-                    (wallet, instrument_id, reply)
-                });
-            }
-        }
+        let open_order_reads =
+            self.projection_open_orders(caller, account, &context, &order_wallets, None);
         let position_reads = position_wallets.iter().map(|&wallet| {
             let scope = account_scope(account, wallet);
             let context = context.clone();
@@ -729,9 +732,7 @@ impl NativeVenueExecution {
         // bounded or a token-bucket burst wedges the repair read.
         let (balance_replies, open_order_replies, position_replies) = tokio::join!(
             futures_util::future::join_all(balance_reads),
-            stream::iter(open_order_reads)
-                .buffer_unordered(MAX_PROJECTION_ORDER_READ_CONCURRENCY)
-                .collect::<Vec<_>>(),
+            open_order_reads,
             futures_util::future::join_all(position_reads),
         );
         let mut snapshots = Vec::new();
@@ -757,22 +758,7 @@ impl NativeVenueExecution {
                 _ => return Err(dependency_problem("account snapshot query was deferred")),
             }
         }
-        let mut open_orders = Vec::new();
-        let mut refused_orders = Vec::new();
-        for (wallet, instrument_id, reply) in open_order_replies {
-            let batch = open_orders_reply_batch(reply)?;
-            open_orders.extend(batch.orders);
-            refused_orders.extend(
-                batch
-                    .refused_rows
-                    .into_iter()
-                    .map(|refusal| RefusedOrderRow {
-                        wallet: wallet as i32,
-                        instrument_id: instrument_id.clone(),
-                        refusal,
-                    }),
-            );
-        }
+        let (mut open_orders, refused_orders) = open_order_replies?;
         let mut refused_positions = BTreeMap::<i32, Vec<v1::RowRefusal>>::new();
         for (scope, reply) in position_replies {
             let batch = positions_reply_batch(reply)?;
@@ -791,80 +777,9 @@ impl NativeVenueExecution {
                 .extend(batch.refused_rows.iter().cloned());
             snapshot.refused_rows.extend(batch.refused_rows);
         }
-        let mut absences = Vec::new();
-        for known in known_orders {
-            let reference = known
-                .order
-                .as_ref()
-                .ok_or_else(|| dependency_problem("known order lacks identity"))?;
-            if open_orders.iter().any(|current| {
-                current
-                    .order
-                    .as_ref()
-                    .is_some_and(|current| same_order_identity(current, reference))
-            }) {
-                continue;
-            }
-            let selector = v1::OrderSelector {
-                account_scope: reference.account_scope.clone(),
-                instrument: reference.instrument.clone(),
-                order_id: reference
-                    .exchange_order_id
-                    .clone()
-                    .map(v1::order_selector::OrderId::ExchangeOrderId)
-                    .or_else(|| {
-                        reference
-                            .client_order_id
-                            .clone()
-                            .map(v1::order_selector::OrderId::ClientOrderId)
-                    }),
-            };
-            let answer = self
-                .execute(
-                    caller,
-                    account,
-                    &ExecutionCall::GetOrder(v1::GetOrderRequest {
-                        context: Some(context.clone()),
-                        order: Some(selector),
-                    }),
-                )
-                .await;
-            // An omitted order stays unchanged, and correction stays in a gap,
-            // until this exact venue identity read answers it.
-            match answer {
-                VenueExecutionOutcome::Definitive(reply) => match *reply {
-                    crate::execution::ExecutionReply::GetOrder(result) => match result.outcome {
-                        Some(v1::get_order_result::Outcome::Order(record)) => {
-                            open_orders.push(*record)
-                        }
-                        Some(v1::get_order_result::Outcome::Absent(absent)) => {
-                            absences.push(*absent)
-                        }
-                        Some(v1::get_order_result::Outcome::Failure(failure)) => {
-                            return Err(exi_venues::venue::dispatch::private_failure_problem(
-                                *failure,
-                            ));
-                        }
-                        None => {
-                            return Err(dependency_problem(
-                                "omitted order identity has no venue outcome",
-                            ));
-                        }
-                    },
-                    _ => {
-                        return Err(dependency_problem(
-                            "omitted order identity reply is mismatched",
-                        ));
-                    }
-                },
-                VenueExecutionOutcome::Unavailable { problem } => return Err(*problem),
-                _ => {
-                    return Err(dependency_problem(
-                        "omitted order identity query was deferred",
-                    ));
-                }
-            }
-        }
+        let absences = self
+            .projection_absences(caller, account, &context, known_orders, &mut open_orders)
+            .await?;
         let orders = known_orders.iter().chain(&open_orders).collect::<Vec<_>>();
         // Fill reads resolve venue IDs through the record. Write only this
         // round's venue answers, not the older known orders. Keep publication
@@ -966,6 +881,204 @@ impl NativeVenueExecution {
             unresolved_assets,
             evidence_problem,
         })
+    }
+
+    /// One order-only correction read: the open orders of `wallets`, the rows
+    /// those reads refused, and the known orders the venue no longer lists. It
+    /// reads no balances, positions or fills, and applies no account update.
+    ///
+    /// `instruments` narrows each wallet's read to the named instruments; a
+    /// caller that passes `None` reads every instrument the venue declares for
+    /// the wallet's private open orders. A refused row names no instrument yet,
+    /// so the order-only round passes `None`; the instrument narrowing wires
+    /// here when a row names its instrument.
+    pub(crate) async fn open_orders_projection(
+        &self,
+        caller: CallScope<'_>,
+        account: &v1::AccountIdentity,
+        wallets: &[v1::WalletKind],
+        known_orders: &[v1::OrderRecord],
+        instruments: Option<&[v1::InstrumentIdentity]>,
+    ) -> Result<AccountProjectionRead, v1::Problem> {
+        let context = v1::ReadContext {
+            namespace: None,
+            whole_account: true,
+            venue_fresh: Some(true),
+            context: None,
+        };
+        let (mut open_orders, refused_orders) = self
+            .projection_open_orders(caller, account, &context, wallets, instruments)
+            .await?;
+        let absences = self
+            .projection_absences(caller, account, &context, known_orders, &mut open_orders)
+            .await?;
+        Ok(AccountProjectionRead {
+            snapshots: Vec::new(),
+            open_orders,
+            refused_orders,
+            refused_positions: BTreeMap::new(),
+            absences,
+            fills: FillsCorrection {
+                declared: Vec::new(),
+                windows: Vec::new(),
+                problem: None,
+                failed: Vec::new(),
+            },
+            unresolved_assets: BTreeMap::new(),
+            evidence_problem: None,
+        })
+    }
+
+    /// Each wallet's open-order reads, with the row each read refused. Only the
+    /// named wallets are read; `instruments` narrows each read where a caller
+    /// knows them.
+    async fn projection_open_orders(
+        &self,
+        caller: CallScope<'_>,
+        account: &v1::AccountIdentity,
+        context: &v1::ReadContext,
+        wallets: &[v1::WalletKind],
+        instruments: Option<&[v1::InstrumentIdentity]>,
+    ) -> Result<(Vec<v1::OrderRecord>, Vec<RefusedOrderRow>), v1::Problem> {
+        let mut reads = Vec::new();
+        for &wallet in wallets {
+            let scope = account_scope(account, wallet);
+            let selections: Vec<Option<v1::InstrumentIdentity>> = match instruments {
+                Some(instruments) => instruments.iter().cloned().map(Some).collect(),
+                None => self.private_open_order_instruments(wallet)?,
+            };
+            for instrument in selections {
+                let context = context.clone();
+                let scope = scope.clone();
+                reads.push(async move {
+                    let instrument_id = instrument
+                        .as_ref()
+                        .map(|instrument| instrument.instrument_id.clone());
+                    let reply = self
+                        .execute(
+                            caller,
+                            account,
+                            &ExecutionCall::GetOpenOrders(v1::GetOpenOrdersRequest {
+                                context: Some(context),
+                                account_scope: Some(scope),
+                                instrument,
+                            }),
+                        )
+                        .await;
+                    (wallet, instrument_id, reply)
+                });
+            }
+        }
+        // Rate authority applies no backpressure; keep the per-instrument
+        // fan-out bounded or a token-bucket burst wedges the repair read.
+        let replies = stream::iter(reads)
+            .buffer_unordered(MAX_PROJECTION_ORDER_READ_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+        let mut open_orders = Vec::new();
+        let mut refused_orders = Vec::new();
+        for (wallet, instrument_id, reply) in replies {
+            let batch = open_orders_reply_batch(reply)?;
+            open_orders.extend(batch.orders);
+            refused_orders.extend(
+                batch
+                    .refused_rows
+                    .into_iter()
+                    .map(|refusal| RefusedOrderRow {
+                        wallet: wallet as i32,
+                        instrument_id: instrument_id.clone(),
+                        refusal,
+                    }),
+            );
+        }
+        Ok((open_orders, refused_orders))
+    }
+
+    /// The known orders the venue no longer lists: each absent answer is
+    /// recorded, and an order the venue still states joins the read's orders.
+    async fn projection_absences(
+        &self,
+        caller: CallScope<'_>,
+        account: &v1::AccountIdentity,
+        context: &v1::ReadContext,
+        known_orders: &[v1::OrderRecord],
+        open_orders: &mut Vec<v1::OrderRecord>,
+    ) -> Result<Vec<v1::OrderAbsent>, v1::Problem> {
+        let mut absences = Vec::new();
+        for known in known_orders {
+            let reference = known
+                .order
+                .as_ref()
+                .ok_or_else(|| dependency_problem("known order lacks identity"))?;
+            if open_orders.iter().any(|current| {
+                current
+                    .order
+                    .as_ref()
+                    .is_some_and(|current| same_order_identity(current, reference))
+            }) {
+                continue;
+            }
+            let selector = v1::OrderSelector {
+                account_scope: reference.account_scope.clone(),
+                instrument: reference.instrument.clone(),
+                order_id: reference
+                    .exchange_order_id
+                    .clone()
+                    .map(v1::order_selector::OrderId::ExchangeOrderId)
+                    .or_else(|| {
+                        reference
+                            .client_order_id
+                            .clone()
+                            .map(v1::order_selector::OrderId::ClientOrderId)
+                    }),
+            };
+            let answer = self
+                .execute(
+                    caller,
+                    account,
+                    &ExecutionCall::GetOrder(v1::GetOrderRequest {
+                        context: Some(context.clone()),
+                        order: Some(selector),
+                    }),
+                )
+                .await;
+            // An omitted order stays unchanged, and correction stays in a gap,
+            // until this exact venue identity read answers it.
+            match answer {
+                VenueExecutionOutcome::Definitive(reply) => match *reply {
+                    crate::execution::ExecutionReply::GetOrder(result) => match result.outcome {
+                        Some(v1::get_order_result::Outcome::Order(record)) => {
+                            open_orders.push(*record)
+                        }
+                        Some(v1::get_order_result::Outcome::Absent(absent)) => {
+                            absences.push(*absent)
+                        }
+                        Some(v1::get_order_result::Outcome::Failure(failure)) => {
+                            return Err(exi_venues::venue::dispatch::private_failure_problem(
+                                *failure,
+                            ));
+                        }
+                        None => {
+                            return Err(dependency_problem(
+                                "omitted order identity has no venue outcome",
+                            ));
+                        }
+                    },
+                    _ => {
+                        return Err(dependency_problem(
+                            "omitted order identity reply is mismatched",
+                        ));
+                    }
+                },
+                VenueExecutionOutcome::Unavailable { problem } => return Err(*problem),
+                _ => {
+                    return Err(dependency_problem(
+                        "omitted order identity query was deferred",
+                    ));
+                }
+            }
+        }
+        Ok(absences)
     }
 
     pub(crate) async fn correct_named_fills<F, Fut>(
