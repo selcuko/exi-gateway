@@ -26,9 +26,21 @@ successful scoped refresh receives the generic catalog problem 7619. See
 [feed admission](../guides/market-data.md#opening-a-stream) for when a refresh
 can run and how to retry a refused feed.
 
-Coinbase publishes a margin formula rather than a tier schedule, so
-`GetMarginTerms` remains not declared. Futures execution constraints state
-that there is no minimum notional; the native minimum is a base quantity.
+`GetMarginTerms` requires an account scope and reads the account's margin model
+from `private/get_account_summary`
+([margin types](https://help.coinbase.com/en/coinbase/derivatives/global-derivatives-margin-types)).
+For a Cross Standard Margin (`cross_sm`) account, EXI returns the published
+standard-margin curve parameters (`C1`–`C4`, tier assignment, `NMax`, and the
+`2/3` maintenance-to-initial ratio) in `MarginTerms.standard_margin_formula`,
+each citing its official documentation URL
+([standard margin](https://support.deribit.com/hc/en-us/articles/25944811528477-Standard-Margin),
+[requirements by instrument](https://support.deribit.com/hc/en-us/articles/39858424876829-Standard-Margin-Requirements-by-Instrument)),
+and computes no margin values. When the futures catalog is loaded, EXI
+cross-checks the instrument's public `max_leverage` against its tier `C1` and
+refuses if they disagree. Cross Portfolio Margin (`cross_pm`) accounts and
+untiered contracts (such as RWA perpetuals) receive a typed unsupported refusal
+naming the reason. Futures execution constraints state that there is no minimum
+notional; the native minimum is a base quantity.
 
 Spot uses these channels on `advanced-trade-ws.coinbase.com`:
 

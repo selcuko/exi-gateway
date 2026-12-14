@@ -1,0 +1,18 @@
+venue = "coinbase"
+provenance = "deterministic synthetic assurance fixtures; not captured venue or production private data"
+capture_source = "hand-authored from Coinbase Global Derivatives and Deribit standard-margin documentation for repeatable decoder and cross-check tests"
+contains_production_facts = false
+markets = ["futures"]
+families = ["catalog", "margin-terms"]
+
+[files."standard_margin_terms.json"]
+bytes = 1984
+sha256 = "2c025a159ea3dbb1b69341985f8885d0bdb0d8ce75468406e7254e32f3d33c95"
+capture_source = "Transcription of the published six-tier Standard Margin parameters, representative linear perpetual assignments across all six tiers, and the worked BTC example"
+documentation_url = "https://support.deribit.com/hc/en-us/articles/25944811528477-Standard-Margin"
+
+[files."global_catalog_sample.json"]
+bytes = 3648
+sha256 = "e2abfb9c43b1c8896d6da117aceecb6d8d82095902dfc629cc13bf494722833d"
+capture_source = "Synthetic public/get_instruments answer covering one linear USDC perpetual per Standard Margin tier plus one untiered RWA perpetual"
+documentation_url = "https://docs.cdp.coinbase.com/api-reference/coinbase-deribit-app-api/adv-starbase-openapi.json"

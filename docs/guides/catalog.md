@@ -93,7 +93,7 @@ terms for an earlier price window.
 | [Kraken](../venues/kraken.md#rest-orders-and-account-reads) | Public: `GET /derivatives/api/v3/instruments` | Professional `marginLevels`, not retail or portfolio margin |
 | [KuCoin](../venues/kucoin.md#public-history) | Public: `GET /api/v1/contracts/risk-limit/{symbol}` | Classic isolated futures margin |
 | [Gate](../venues/gateio.md#instruments-and-quantities) | Public: `GET /api/v4/futures/{settle}/risk_limit_tiers` or `GET /api/v4/delivery/{settle}/risk_limit_tiers` | Catalog-selected perpetual or delivery contract |
-| [Coinbase](../venues/coinbase.md#instruments-and-public-acquisition) | Not declared | Publishes a margin formula, not a tier schedule |
+| [Coinbase](../venues/coinbase.md#instruments-and-public-acquisition) | Account: `private/get_account_summary` + published standard-margin curve parameters (`standard_margin_formula`) | Linear USDC perpetuals on `cross_sm` accounts; requires `account_scope`; `cross_pm` and untiered contracts refuse |
 
 Public sources need no account scope. `GetRiskTiers` remains available for
 those public tables; Binance instead serves the account read

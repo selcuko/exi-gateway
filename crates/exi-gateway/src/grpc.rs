@@ -426,8 +426,16 @@ macro_rules! impl_execution_service {
                 request.get_ref().validate_contract().map_err(invalid_contract_status)?;
                 let instrument = request.get_ref().instrument.as_ref().expect("validated instrument");
                 let venue = v1::ExiVenue::try_from(instrument.venue).expect("validated venue");
-                let Some(declaration) = exi_venues::venue_registry::venue(venue)
-                    .and_then(|adapter| adapter.margin_terms()) else {
+                let Some(adapter) = exi_venues::venue_registry::venue(venue) else {
+                    return validated_response(v1::GetMarginTermsResult {
+                        outcome: Some(Outcome::Problem(
+                            exi_venues::venue::language::unsupported_problem(
+                                "margin terms are not declared for this venue",
+                            ),
+                        )),
+                    });
+                };
+                let Some(declaration) = adapter.margin_terms() else {
                     return validated_response(v1::GetMarginTermsResult {
                         outcome: Some(Outcome::Problem(
                             exi_venues::venue::language::unsupported_problem(
@@ -464,6 +472,8 @@ macro_rules! impl_execution_service {
                                     notional_coefficient: snapshot.notional_coefficient,
                                     account_scope: snapshot.account_scope,
                                     method: Some(declaration.method),
+                                    standard_margin_formula: None,
+                                    account_margin_model: None,
                                 }))
                             }
                             v1::get_leverage_brackets_result::Outcome::Failure(failure) => {
@@ -486,10 +496,41 @@ macro_rules! impl_execution_service {
                                     notional_coefficient: None,
                                     account_scope: None,
                                     method: Some(declaration.method),
+                                    standard_margin_formula: None,
+                                    account_margin_model: None,
                                 }))
                             }
                             v1::get_risk_tiers_result::Outcome::Problem(problem) => Outcome::Problem(problem),
                         }
+                    }
+                    MarginTermsSource::AccountStandardMarginFormula => {
+                        if request.account_scope.is_none() {
+                            return validated_response(v1::GetMarginTermsResult {
+                                outcome: Some(Outcome::Problem(
+                                    exi_venues::venue::language::invalid_problem(
+                                        "get_margin_terms_request.account_scope is required by this venue",
+                                    ),
+                                )),
+                            });
+                        }
+                        let requested_instrument = request
+                            .instrument
+                            .expect("validated margin terms request has an instrument");
+                        let response = self.get_derivatives_configuration(Request::from_parts(
+                            metadata,
+                            extensions,
+                            v1::GetDerivativesConfigurationRequest {
+                                context: request.context,
+                                account_scope: request.account_scope,
+                                instrument: None,
+                            },
+                        )).await?.into_inner();
+                        resolve_standard_margin_terms(
+                            adapter,
+                            declaration.method,
+                            &requested_instrument,
+                            response,
+                        )
                     }
                 };
                 validated_response(v1::GetMarginTermsResult { outcome: Some(outcome) })
@@ -1833,5 +1874,174 @@ mod market_data_stream_service {
                 )))
             })
         }
+    }
+}
+
+fn resolve_standard_margin_terms(
+    adapter: &dyn exi_venues::venue::adapter::Venue,
+    method: v1::MarginMethod,
+    instrument: &v1::InstrumentIdentity,
+    response: v1::DerivativesConfigurationResult,
+) -> v1::get_margin_terms_result::Outcome {
+    use v1::get_margin_terms_result::Outcome;
+    match response
+        .outcome
+        .expect("validated derivatives configuration result has an outcome")
+    {
+        v1::derivatives_configuration_result::Outcome::Configuration(config) => {
+            match config
+                .margin_model
+                .and_then(|value| v1::DerivativesMarginModel::try_from(value).ok())
+            {
+                Some(model @ v1::DerivativesMarginModel::CrossStandard) => {
+                    let observed_at = config
+                        .observed_at
+                        .expect("validated derivatives configuration has observed_at");
+                    match adapter.standard_margin_formula(
+                        instrument,
+                        observed_at,
+                        "private/get_account_summary".to_owned(),
+                    ) {
+                        Ok(formula) => Outcome::Terms(Box::new(v1::MarginTerms {
+                            table: None,
+                            notional_coefficient: None,
+                            account_scope: config.account_scope,
+                            method: Some(method),
+                            standard_margin_formula: Some(formula),
+                            account_margin_model: Some(model as i32),
+                        })),
+                        Err(problem) => Outcome::Problem(problem),
+                    }
+                }
+                Some(model) => {
+                    Outcome::Problem(exi_venues::venue::language::unsupported_problem(&format!(
+                        "margin terms are not declared for account margin model {}",
+                        model.as_str_name()
+                    )))
+                }
+                None => Outcome::Problem(exi_venues::venue::language::unsupported_problem(
+                    "margin terms require a venue-stated account margin model",
+                )),
+            }
+        }
+        v1::derivatives_configuration_result::Outcome::Failure(failure) => Outcome::Problem(
+            exi_venues::venue::dispatch::private_failure_problem(*failure),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exi_contract::{format_instrument_id, ValidateContract};
+
+    fn coinbase_btc() -> v1::InstrumentIdentity {
+        v1::InstrumentIdentity {
+            instrument_id: format_instrument_id(
+                v1::ExiVenue::Coinbase,
+                v1::MarketType::Futures,
+                "BTCUSDCPERP",
+            ),
+            venue: v1::ExiVenue::Coinbase as i32,
+            market_type: v1::MarketType::Futures as i32,
+            venue_symbol: "BTCUSDCPERP".into(),
+        }
+    }
+
+    fn coinbase_scope() -> v1::ExecutionAccountScope {
+        v1::ExecutionAccountScope {
+            account: Some(v1::AccountIdentity {
+                venue: v1::ExiVenue::Coinbase as i32,
+                account_uid: "cb-uid".into(),
+            }),
+            wallet: v1::WalletKind::Futures as i32,
+        }
+    }
+
+    fn config_result(
+        model: Option<v1::DerivativesMarginModel>,
+    ) -> v1::DerivativesConfigurationResult {
+        v1::DerivativesConfigurationResult {
+            outcome: Some(
+                v1::derivatives_configuration_result::Outcome::Configuration(Box::new(
+                    v1::DerivativesConfiguration {
+                        account_scope: Some(coinbase_scope()),
+                        instrument: None,
+                        margin_model: model.map(|m| m as i32),
+                        custom_leverage: None,
+                        maximum_leverage: None,
+                        observed_at: Some(v1::Timestamp {
+                            epoch_value: 1_700_000_000_000,
+                            unit: v1::TimeUnit::Milliseconds as i32,
+                            kind: v1::TimestampKind::Producer as i32,
+                        }),
+                    },
+                )),
+            ),
+        }
+    }
+
+    // Rule: Coinbase `GetMarginTerms` serves the published standard-margin
+    // formula for a `cross_sm` account and returns a typed not-declared
+    // problem naming the account model for `cross_pm` (or absent model).
+    // Module/interface: `resolve_standard_margin_terms` in `grpc.rs`.
+    #[test]
+    fn coinbase_margin_terms_gates_on_account_margin_model() {
+        let adapter = exi_venues::venue_registry::venue(v1::ExiVenue::Coinbase).unwrap();
+        let method = adapter.margin_terms().unwrap().method;
+        let inst = coinbase_btc();
+
+        let cross_sm = resolve_standard_margin_terms(
+            adapter,
+            method.clone(),
+            &inst,
+            config_result(Some(v1::DerivativesMarginModel::CrossStandard)),
+        );
+        let terms = match cross_sm {
+            v1::get_margin_terms_result::Outcome::Terms(terms) => terms,
+            other => panic!("expected Terms for cross_sm, got {other:?}"),
+        };
+        terms
+            .validate_contract()
+            .expect("cross_sm MarginTerms is contract-valid");
+        assert_eq!(
+            terms.account_margin_model,
+            Some(v1::DerivativesMarginModel::CrossStandard as i32)
+        );
+        assert_eq!(
+            terms
+                .standard_margin_formula
+                .as_ref()
+                .unwrap()
+                .tier
+                .as_ref()
+                .unwrap()
+                .tier,
+            "Tier 1"
+        );
+
+        let cross_pm = resolve_standard_margin_terms(
+            adapter,
+            method.clone(),
+            &inst,
+            config_result(Some(v1::DerivativesMarginModel::CrossPortfolio)),
+        );
+        let problem = match cross_pm {
+            v1::get_margin_terms_result::Outcome::Problem(problem) => problem,
+            other => panic!("expected Problem for cross_pm, got {other:?}"),
+        };
+        assert!(
+            problem
+                .detail
+                .contains("DERIVATIVES_MARGIN_MODEL_CROSS_PORTFOLIO"),
+            "cross_pm refusal must name its account model: {problem:?}"
+        );
+
+        let missing_model =
+            resolve_standard_margin_terms(adapter, method, &inst, config_result(None));
+        assert!(matches!(
+            missing_model,
+            v1::get_margin_terms_result::Outcome::Problem(_)
+        ));
     }
 }

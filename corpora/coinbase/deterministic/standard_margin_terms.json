@@ -1,0 +1,33 @@
+{
+  "documentation_urls": {
+    "standard_margin": "https://support.deribit.com/hc/en-us/articles/25944811528477-Standard-Margin",
+    "requirements_by_instrument": "https://support.deribit.com/hc/en-us/articles/39858424876829-Standard-Margin-Requirements-by-Instrument",
+    "margin_types": "https://help.coinbase.com/en/coinbase/derivatives/global-derivatives-margin-types"
+  },
+  "maintenance_to_initial_ratio": {
+    "numerator": "2",
+    "denominator": "3"
+  },
+  "tiers": [
+    { "tier": "Tier 1", "c1": "50", "c2": "4", "c3": "0.05", "c4": "0.40" },
+    { "tier": "Tier 2", "c1": "50", "c2": "4", "c3": "0.04", "c4": "0.40" },
+    { "tier": "Tier 3", "c1": "50", "c2": "2", "c3": "0.04", "c4": "0.40" },
+    { "tier": "Tier 4", "c1": "25", "c2": "4", "c3": "0.03", "c4": "0.35" },
+    { "tier": "Tier 5", "c1": "25", "c2": "2", "c3": "0.02", "c4": "0.30" },
+    { "tier": "Tier 6", "c1": "10", "c2": "2", "c3": "0.02", "c4": "0.25" }
+  ],
+  "instruments": [
+    { "venue_symbol": "BTCUSDCPERP", "tier": "Tier 1", "c1": "50", "c2": "4", "c3": "0.05", "c4": "0.40", "nmax": "1769" },
+    { "venue_symbol": "ETHUSDCPERP", "tier": "Tier 1", "c1": "50", "c2": "4", "c3": "0.05", "c4": "0.40", "nmax": "54916" },
+    { "venue_symbol": "LTCUSDCPERP", "tier": "Tier 2", "c1": "50", "c2": "4", "c3": "0.04", "c4": "0.40", "nmax": "84135" },
+    { "venue_symbol": "AAVEUSDCPERP", "tier": "Tier 3", "c1": "50", "c2": "2", "c3": "0.04", "c4": "0.40", "nmax": "34165" },
+    { "venue_symbol": "DOGEUSDCPERP", "tier": "Tier 4", "c1": "25", "c2": "4", "c3": "0.03", "c4": "0.35", "nmax": "80310104" },
+    { "venue_symbol": "BCHUSDCPERP", "tier": "Tier 5", "c1": "25", "c2": "2", "c3": "0.02", "c4": "0.30", "nmax": "24100" },
+    { "venue_symbol": "TRUMPUSDCPERP", "tier": "Tier 6", "c1": "10", "c2": "2", "c3": "0.02", "c4": "0.25", "nmax": "1402918" }
+  ],
+  "worked_example": {
+    "venue_symbol": "BTCUSDCPERP",
+    "position_size_n": 150.0,
+    "published_leverage_approx": 25.51
+  }
+}

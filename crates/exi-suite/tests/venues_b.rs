@@ -10767,9 +10767,15 @@ fn public_margin_tiers_preserve_bounds_and_additive_deductions() {
     );
 
     let coinbase = venue_registry::venue(v1::ExiVenue::Coinbase).unwrap();
+    let coinbase_terms = coinbase
+        .margin_terms()
+        .expect("Coinbase declares account-gated standard-margin formula terms");
     assert!(
-        coinbase.margin_terms().is_none(),
-        "Coinbase guide declares no margin tier schedule"
+        matches!(
+            coinbase_terms.source,
+            exi_venues::venue::adapter::MarginTermsSource::AccountStandardMarginFormula
+        ),
+        "Coinbase uses the standard-margin formula source"
     );
     assert!(
         coinbase.risk_tiers(v1::MarketType::Futures).is_none(),

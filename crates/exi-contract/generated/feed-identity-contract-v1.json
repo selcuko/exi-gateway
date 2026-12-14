@@ -2,7 +2,7 @@
   "contract_version": "28.1.0",
   "contract_version_component_maximum": 4294967295,
   "contract_version_major": 28,
-  "descriptor_sha256": "998f2928accb957bc83e458931e7e64bcf5957f886d993779bfb0aaa4dbf89b1",
+  "descriptor_sha256": "6c0ac9c92a4b312740a534f8f70195177fda745bbfffe75e4132abfe61e38990",
   "families": [
     {
       "enum_name": "EVENT_FAMILY_TRADE",

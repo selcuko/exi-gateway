@@ -14,6 +14,7 @@ use crate::{RestAuthority, VenueConfig, VenueCredentials};
 pub enum MarginTermsSource {
     AccountLeverageBrackets,
     PublicRiskTiers,
+    AccountStandardMarginFormula,
 }
 
 pub struct MarginTermsDeclaration {
@@ -22,9 +23,23 @@ pub struct MarginTermsDeclaration {
 }
 
 pub trait Venue: PublicVenue {
-    /// Absent until the venue declares its method and the source of its tiers.
+    /// Absent until the venue declares its method and the source of its tiers
+    /// or formula parameters.
     fn margin_terms(&self) -> Option<MarginTermsDeclaration> {
         None
+    }
+
+    /// Published continuous standard-margin formula parameters for one futures
+    /// instrument, when `margin_terms()` uses `AccountStandardMarginFormula`.
+    fn standard_margin_formula(
+        &self,
+        _instrument: &exi_contract::v1::InstrumentIdentity,
+        _observed_at: exi_contract::v1::Timestamp,
+        _source_endpoint: String,
+    ) -> Result<exi_contract::v1::StandardMarginFormula, exi_contract::v1::Problem> {
+        Err(crate::venue::language::unsupported_problem(
+            "standard margin formula is not declared for this venue",
+        ))
     }
 
     fn account_configuration(

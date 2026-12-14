@@ -223,6 +223,22 @@ impl PublicVenue for Adapter {
 }
 
 impl Venue for Adapter {
+    fn margin_terms(&self) -> Option<crate::venue::adapter::MarginTermsDeclaration> {
+        Some(crate::venue::adapter::MarginTermsDeclaration {
+            source: crate::venue::adapter::MarginTermsSource::AccountStandardMarginFormula,
+            method: super::margin_terms::margin_method(),
+        })
+    }
+
+    fn standard_margin_formula(
+        &self,
+        instrument: &v1::InstrumentIdentity,
+        observed_at: v1::Timestamp,
+        source_endpoint: String,
+    ) -> Result<v1::StandardMarginFormula, v1::Problem> {
+        super::margin_terms::standard_margin_formula(instrument, observed_at, source_endpoint)
+    }
+
     fn account_configuration(
         &self,
         configuration: Option<(&crate::VenueConfig, crate::RestAuthority)>,

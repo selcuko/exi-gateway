@@ -8,6 +8,7 @@ mod global_execution;
 mod global_private;
 mod global_response;
 mod historical;
+pub mod margin_terms;
 mod native_orders;
 mod private;
 pub mod protocol;

@@ -4630,8 +4630,97 @@ contract_rules!(margin_terms_rules, v1::MarginTerms, margin_terms(), v, {
     "account scope agrees with table" => { v.account_scope = Some(scope()); },
     "coefficient is positive" => { v.notional_coefficient = Some(decimal("0")); },
     "method is required" => { v.method = None; },
-    "method is valid" => { v.method = Some(v1::MarginMethod::default()); }
+    "method is valid" => { v.method = Some(v1::MarginMethod::default()); },
+    "account margin model is nonzero" => { v.account_margin_model = Some(0); }
 });
+
+fn standard_margin_formula() -> v1::StandardMarginFormula {
+    let url = "https://support.deribit.com/hc/en-us/articles/25944811528477-Standard-Margin";
+    let dec = |value: &str| {
+        Some(v1::MarginDecimalFact {
+            value: Some(decimal(value)),
+            documentation_url: url.into(),
+        })
+    };
+    v1::StandardMarginFormula {
+        instrument: Some(instrument(v1::ExiVenue::Coinbase, v1::MarketType::Futures)),
+        tier: Some(v1::MarginTierLabelFact {
+            tier: "Tier 1".into(),
+            documentation_url: url.into(),
+        }),
+        start_leverage_c1: dec("50"),
+        end_leverage_c2: dec("4"),
+        extended_leverage_c3: dec("0.05"),
+        steepness_c4: dec("0.40"),
+        max_amount_nmax: dec("1769"),
+        maintenance_to_initial_numerator: dec("2"),
+        maintenance_to_initial_denominator: dec("3"),
+        observed_at: Some(v1::Timestamp {
+            epoch_value: 1_700_000_000_000,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Producer as i32,
+        }),
+        source_endpoint: "private/get_account_summary".into(),
+    }
+}
+
+contract_rules!(
+    standard_margin_formula_rules,
+    v1::StandardMarginFormula,
+    standard_margin_formula(),
+    v,
+    {
+        "instrument is required" => { v.instrument = None; },
+        "instrument is futures" => { v.instrument = Some(instrument(v1::ExiVenue::Coinbase, v1::MarketType::Spot)); },
+        "tier is required" => { v.tier = None; },
+        "tier label is non-empty" => { v.tier.as_mut().unwrap().tier.clear(); },
+        "C1 is required" => { v.start_leverage_c1 = None; },
+        "C1 is positive" => { v.start_leverage_c1.as_mut().unwrap().value = Some(decimal("0")); },
+        "C2 is required" => { v.end_leverage_c2 = None; },
+        "C3 is required" => { v.extended_leverage_c3 = None; },
+        "C4 is required" => { v.steepness_c4 = None; },
+        "NMax is required" => { v.max_amount_nmax = None; },
+        "numerator is required" => { v.maintenance_to_initial_numerator = None; },
+        "denominator is required" => { v.maintenance_to_initial_denominator = None; },
+        "observed_at is Producer" => { v.observed_at.as_mut().unwrap().kind = v1::TimestampKind::SourceEvent as i32; },
+        "source_endpoint is non-empty" => { v.source_endpoint.clear(); }
+    }
+);
+
+#[test]
+fn margin_terms_accepts_formula_and_forbids_both_table_and_formula() {
+    let formula_terms = v1::MarginTerms {
+        table: None,
+        notional_coefficient: None,
+        account_scope: Some(v1::ExecutionAccountScope {
+            account: Some(v1::AccountIdentity {
+                venue: v1::ExiVenue::Coinbase as i32,
+                account_uid: "cb-uid".into(),
+            }),
+            wallet: v1::WalletKind::Futures as i32,
+        }),
+        method: Some(margin_method()),
+        standard_margin_formula: Some(standard_margin_formula()),
+        account_margin_model: Some(v1::DerivativesMarginModel::CrossStandard as i32),
+    };
+    formula_terms
+        .validate_contract()
+        .expect("formula-based margin terms are valid");
+
+    let mut both = margin_terms();
+    both.standard_margin_formula = Some(standard_margin_formula());
+    assert!(
+        both.validate_contract().is_err(),
+        "table and standard_margin_formula are mutually exclusive"
+    );
+
+    let mut with_coeff = formula_terms;
+    with_coeff.notional_coefficient = Some(decimal("1"));
+    assert!(
+        with_coeff.validate_contract().is_err(),
+        "formula margin terms forbid notional_coefficient"
+    );
+}
 contract_rules!(get_margin_terms_rules, v1::GetMarginTermsRequest, v1::GetMarginTermsRequest {
     context: Some(read_context()), account_scope: Some(futures_scope()), instrument: position().instrument }, v, {
     "context is required" => { v.context = None; },
