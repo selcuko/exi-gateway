@@ -426,7 +426,7 @@ publishes it; every view a consumer asks for is derived from that one raw book
 and never kept as a second book. Each venue and market's deepest native depth
 product is available beside its shallower ones, and the book uses the deepest;
 a public book never depends on an account's credentials, so KuCoin spot's book
-uses its credential-free 100-level product.
+uses its credential-free full-depth product.
 
 A consumer subscribes to a **view** and names the number of native price
 levels per side and the fastest rate at which it wants pushes. Full depth is

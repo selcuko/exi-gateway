@@ -14,13 +14,29 @@ reads the closed candles from KuCoin's history through EXI.
 ## Depth
 
 EXI builds the spot and futures books from the venue's level 2 increment
-topics and joins each to the REST full-order-book snapshot by KuCoin's own
+topics and joins each to a REST snapshot by KuCoin's own
 procedure. The snapshot can answer ahead of the stream, so the first deltas
 after it can carry sequences the snapshot already contains. The book discards
 a delta whose `sequenceEnd` is at or below the joined snapshot's sequence and
 applies the first delta that passes it. KuCoin states the rule for
 [spot](https://www.kucoin.com/docs-new/3470068w0.md) and
 [futures](https://www.kucoin.com/docs-new/3470082w0.md).
+
+The spot seed is UTA's credential-free full-depth answer,
+[`GET /api/ua/v2/market/orderbook?tradeType=SPOT&symbol=…&limit=FULL`](https://www.kucoin.com/docs-new/v2/rest/ua/get-orderbook).
+It holds the venue's whole spot book, so EXI keeps every level the snapshot
+lists and marks both sides complete with no price boundary; a touch that moves
+past the deepest seeded level no longer invalidates the book. The answer
+states an integer `sequence` and rows `[price, size]` with no per-row sequence
+and no time, so the book carries EXI's observation time and no venue time.
+Futures keeps `GET /api/v1/level2/snapshot`.
+
+KuCoin's join example also ignores the change rows at or below the snapshot's
+sequence inside a delta whose range straddles it. EXI applies such a delta
+whole, because a change row reaches the book without the row's own sequence.
+A row older than the seed can therefore rewind its price until the next row
+for that price arrives; every other part of the join follows the venue's
+procedure.
 
 A spot change row whose price is 0 is a sequence-only update: the
 [level 2 guide](https://www.kucoin.com/docs-new/3470068w0.md) says to ignore

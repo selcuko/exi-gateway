@@ -14,6 +14,11 @@ use serde_json::Value;
 pub struct KucoinSupplementDecoder;
 
 impl KucoinSupplementDecoder {
+    /// Decode a REST depth seed: the spot UTA full-depth answer,
+    /// `GET /api/ua/v2/market/orderbook?tradeType=SPOT&symbol=…&limit=FULL`,
+    /// or the futures `GET /api/v1/level2/snapshot`. The UTA answer states an
+    /// integer `sequence`, rows `[price, size]` with no sequence of their own,
+    /// and no time at all.
     pub fn decode_depth_snapshot(
         &mut self,
         frame: RawVenueFrame<'_>,
@@ -54,11 +59,11 @@ impl KucoinSupplementDecoder {
             ));
         }
         let sequence = flexible_u64(data, "sequence")?;
+        // The UTA full-depth answer states no time, so the seed carries none
+        // and the book states EXI's own observation time; the futures snapshot
+        // states its nanosecond `ts`.
         let source_timestamp = match frame.market_type() {
-            v1::MarketType::Spot => Some(timestamp(
-                flexible_i64(data, "time")?,
-                v1::TimeUnit::Milliseconds,
-            )?),
+            v1::MarketType::Spot => None,
             v1::MarketType::Futures => Some(timestamp(
                 flexible_i64(data, "ts")?,
                 v1::TimeUnit::Nanoseconds,
@@ -97,8 +102,15 @@ fn ladder(
         field,
         expected: "array of price and quantity arrays",
     })?;
+    // The spot seed is the venue's whole book, so it drops no row. The futures
+    // snapshot keeps the declared depth.
+    let kept = match market_type {
+        v1::MarketType::Spot => usize::MAX,
+        v1::MarketType::Futures => depth_levels(market_type) as usize,
+        v1::MarketType::Unspecified => unreachable!(),
+    };
     rows.into_iter()
-        .take(depth_levels(market_type) as usize)
+        .take(kept)
         .map(|row| {
             if row.len() < 2 {
                 return Err(VenueDecodeError::MissingField("depth level quantity"));
