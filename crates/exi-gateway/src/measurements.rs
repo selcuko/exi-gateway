@@ -14,7 +14,7 @@
 use crate::rest_authority::{RestAuthority, RestMeasurements, RestWindowReading};
 use crate::{BudgetKey, HistoricalKlineService, MarketStreamHub, PublicFramePipeline};
 use exi_contract::v1;
-use exi_venues::venue_inputs::{enum_label, ResponseTimes, REST_RESPONSE_BOUNDS_SECONDS};
+use exi_venues::venue_inputs::{enum_label, Outcome, ResponseTimes, REST_RESPONSE_BOUNDS_SECONDS};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -148,10 +148,10 @@ impl Measurements {
         text.family(
             "exi_venue_inputs_total",
             "counter",
-            "Venue inputs decoded or refused, by evidence cell.",
+            "Venue inputs decoded, refused, failed or cancelled, by evidence cell.",
             inputs.snapshot().into_iter().flat_map(|(cell, counts)| {
                 let (venue, market) = cell.venue_market();
-                ["decoded", "refused"]
+                Outcome::ALL
                     .into_iter()
                     .zip(counts)
                     .map(move |(outcome, count)| {
@@ -161,7 +161,7 @@ impl Measurements {
                                 ("market", market.clone()),
                                 ("surface", cell.surface.to_owned()),
                                 ("item", cell.item.clone()),
-                                ("outcome", outcome.to_owned()),
+                                ("outcome", outcome.label().to_owned()),
                             ],
                             count as f64,
                         )

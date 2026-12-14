@@ -18,6 +18,7 @@ use exi_contract::{
 };
 use exi_venues::kline_interval::{canonical_chart_kline_interval, KlineIntervalBoundary};
 use exi_venues::venue::history_acquisition::HISTORICAL_RATE_LIMIT_ERROR_ID;
+use exi_venues::venue_inputs::Outcome;
 use exi_venues::venue_registry::{declaration, find_declaration};
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -270,6 +271,17 @@ pub enum HistoricalKlineServiceError {
     Observation(#[from] io::Error),
 }
 
+/// The outcome of a historical read's answers: a read that succeeded or whose
+/// error names a typed answer is decoded, and one whose answer could not be
+/// expressed is refused.
+fn observed_outcome<T, E>(result: &Result<T, E>, expressed: impl FnOnce(&E) -> bool) -> Outcome {
+    match result {
+        Ok(_) => Outcome::Decoded,
+        Err(error) if expressed(error) => Outcome::Decoded,
+        Err(_) => Outcome::Refused,
+    }
+}
+
 /// Whether EXI expressed the venue's answer. A typed venue refusal is
 /// expressed; an undecodable body or an invalid contract answer is not.
 fn history_expressed(error: &HistoricalKlineServiceError) -> bool {
@@ -467,7 +479,7 @@ impl HistoricalKlineService {
                 market_type,
                 call.input_item(),
                 self.history_read(caller, call, credential, catalog),
-                |_| true,
+                |_| Outcome::Decoded,
             )
             .await
     }
@@ -553,7 +565,7 @@ impl HistoricalKlineService {
                 market_type,
                 "get_exchange_time",
                 self.exchange_time_read(client_id, deadline, scope),
-                |result| result.as_ref().map_or_else(history_expressed, |_| true),
+                |result| observed_outcome(result, history_expressed),
             )
             .await
     }
@@ -692,7 +704,7 @@ impl HistoricalKlineService {
                 market_type,
                 "get_historical_mark_price_klines",
                 self.mark_price_page_read(client_id, deadline, request),
-                |result| result.as_ref().map_or_else(history_expressed, |_| true),
+                |result| observed_outcome(result, history_expressed),
             )
             .await
     }
@@ -885,7 +897,7 @@ impl HistoricalKlineService {
                 market_type,
                 "get_historical_funding_rates",
                 self.funding_rate_page_read(client_id, deadline, request),
-                |result| result.as_ref().map_or_else(funding_expressed, |_| true),
+                |result| observed_outcome(result, funding_expressed),
             )
             .await
     }
@@ -1059,7 +1071,7 @@ impl HistoricalKlineService {
                 market_type,
                 "get_risk_tiers",
                 self.risk_tier_table_read(client_id, deadline, request),
-                |result| result.as_ref().map_or_else(risk_tier_expressed, |_| true),
+                |result| observed_outcome(result, risk_tier_expressed),
             )
             .await
     }
@@ -1153,7 +1165,7 @@ impl HistoricalKlineService {
                 market_type,
                 "get_historical_klines",
                 self.get_page_read(client_id, deadline, request),
-                |result| result.as_ref().map_or_else(history_expressed, |_| true),
+                |result| observed_outcome(result, history_expressed),
             )
             .await
     }
@@ -1433,7 +1445,7 @@ impl HistoricalKlineService {
                 market_type,
                 "get_open_span_kline",
                 self.open_span_kline_read(client_id, deadline, class, instrument, interval),
-                |result| result.as_ref().map_or_else(history_expressed, |_| true),
+                |result| observed_outcome(result, history_expressed),
             )
             .await
     }
@@ -1571,7 +1583,7 @@ impl HistoricalKlineService {
                     market_type,
                     class,
                 ),
-                |result| result.as_ref().map_or_else(history_expressed, |_| true),
+                |result| observed_outcome(result, history_expressed),
             )
             .await
     }

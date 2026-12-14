@@ -703,6 +703,11 @@ impl PublicSupplementPoller {
 
     fn record_inputs(&self, plan: &SupplementRequest, family: i32, decoded: bool, count: u64) {
         let family = v1::EventFamily::try_from(family).expect("supplement has a declared family");
+        let outcome = if decoded {
+            exi_venues::venue_inputs::Outcome::Decoded
+        } else {
+            exi_venues::venue_inputs::Outcome::Refused
+        };
         self.rest_authority.venue_inputs().record(
             exi_venues::venue_inputs::Cell {
                 venue: plan.venue as i32,
@@ -710,7 +715,7 @@ impl PublicSupplementPoller {
                 surface: "public",
                 item: exi_venues::venue_inputs::enum_label(family.as_str_name(), "EVENT_FAMILY_"),
             },
-            decoded,
+            outcome,
             count,
         );
     }

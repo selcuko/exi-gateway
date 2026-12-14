@@ -4,6 +4,7 @@
 use exi_contract::v1;
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -47,26 +48,89 @@ pub struct ResponseTimes {
     pub sum: Duration,
 }
 
+/// What became of one observed venue answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// EXI expressed the answer. A venue error EXI typed is decoded.
+    Decoded,
+    /// EXI could not express the answer.
+    Refused,
+    /// The read ended in an error after the answer arrived.
+    Failed,
+    /// The read was abandoned before EXI classified the answer.
+    Cancelled,
+}
+
+impl Outcome {
+    /// Every outcome, in the order `/metrics` prints them.
+    pub const ALL: [Self; 4] = [Self::Decoded, Self::Refused, Self::Failed, Self::Cancelled];
+
+    /// The lowercase label `/metrics` gives this outcome.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Decoded => "decoded",
+            Self::Refused => "refused",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The number of outcomes every cell counts.
+const OUTCOMES: usize = Outcome::ALL.len();
+
+/// One cell's counts. A recorder that counts often keeps the handle and adds
+/// without taking the process-wide lock.
+#[derive(Default)]
+pub struct CellCounts {
+    outcomes: [AtomicU64; OUTCOMES],
+}
+
+impl CellCounts {
+    pub fn add(&self, outcome: Outcome, count: u64) {
+        self.outcomes[outcome.index()].fetch_add(count, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> [u64; OUTCOMES] {
+        std::array::from_fn(|index| self.outcomes[index].load(Ordering::Relaxed))
+    }
+}
+
 #[derive(Default)]
 pub struct VenueInputs {
-    counts: Mutex<BTreeMap<Cell, [u64; 2]>>,
+    counts: Mutex<BTreeMap<Cell, Arc<CellCounts>>>,
     response_times: Mutex<BTreeMap<Cell, ResponseTimes>>,
 }
 
 impl VenueInputs {
-    pub fn record(&self, cell: Cell, decoded: bool, count: u64) {
-        self.counts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(cell)
-            .or_default()[usize::from(!decoded)] += count;
+    /// One cell's counters, for a recorder that keeps the handle and counts
+    /// without the process-wide lock.
+    pub fn counters(&self, cell: Cell) -> Arc<CellCounts> {
+        Arc::clone(
+            self.counts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(cell)
+                .or_default(),
+        )
     }
 
-    pub fn snapshot(&self) -> BTreeMap<Cell, [u64; 2]> {
+    pub fn record(&self, cell: Cell, outcome: Outcome, count: u64) {
+        self.counters(cell).add(outcome, count);
+    }
+
+    pub fn snapshot(&self) -> BTreeMap<Cell, [u64; OUTCOMES]> {
         self.counts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .iter()
+            .map(|(cell, counts)| (cell.clone(), counts.snapshot()))
+            .collect()
     }
 
     pub fn response_times(&self) -> BTreeMap<Cell, ResponseTimes> {
@@ -95,13 +159,17 @@ impl VenueInputs {
 
     /// The scope ends at the venue decoder, before persistence or publication.
     /// Only HTTP responses observed inside it contribute; local answers do not.
+    /// `outcome` classifies the read's answers the decoder did not: a read that
+    /// expressed its answer is decoded, one whose answer could not be expressed
+    /// is refused, and one that ended in an error after the answer arrived is
+    /// failed.
     pub async fn rest<T>(
         self: &Arc<Self>,
         venue: v1::ExiVenue,
         market: v1::MarketType,
         item: impl Into<String>,
         read: impl Future<Output = T>,
-        decoded: impl FnOnce(&T) -> bool,
+        outcome: impl FnOnce(&T) -> Outcome,
     ) -> T {
         let observation = Arc::new(RestObservation {
             inputs: Arc::clone(self),
@@ -116,16 +184,32 @@ impl VenueInputs {
         REST_INPUT
             .scope(Arc::clone(&observation), async {
                 let result = read.await;
-                let decoded = decoded(&result);
-                for answer in observation
-                    .answers
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter_mut()
-                {
-                    if answer.is_none() {
-                        *answer = Some(decoded);
+                let outcome = outcome(&result);
+                let failed = {
+                    let mut answers = observation
+                        .answers
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut failed = 0;
+                    for answer in answers.iter_mut() {
+                        if answer.is_none() {
+                            *answer = Some(outcome);
+                            if outcome == Outcome::Failed {
+                                failed += 1;
+                            }
+                        }
                     }
+                    failed
+                };
+                if failed > 0 {
+                    let (venue, market) = observation.cell.venue_market();
+                    tracing::warn!(
+                        venue = venue.as_str(),
+                        market = market.as_str(),
+                        item = observation.cell.item.as_str(),
+                        answers = failed,
+                        "venue read failed after its answer arrived"
+                    );
                 }
                 result
             })
@@ -133,21 +217,48 @@ impl VenueInputs {
     }
 }
 
+/// The outcome for a read's answers: decoded when the read succeeded, failed
+/// when it ended in an error after an answer arrived.
+pub fn read_outcome<T, E>(result: &Result<T, E>) -> Outcome {
+    if result.is_ok() {
+        Outcome::Decoded
+    } else {
+        Outcome::Failed
+    }
+}
+
 struct RestObservation {
     inputs: Arc<VenueInputs>,
     cell: Cell,
-    answers: Mutex<Vec<Option<bool>>>,
+    answers: Mutex<Vec<Option<Outcome>>>,
 }
 
 impl Drop for RestObservation {
     fn drop(&mut self) {
-        for decoded in self
+        let mut cancelled = 0;
+        for answer in self
             .answers
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
         {
-            self.inputs
-                .record(self.cell.clone(), decoded.unwrap_or(false), 1);
+            let outcome = match *answer {
+                Some(outcome) => outcome,
+                None => {
+                    cancelled += 1;
+                    Outcome::Cancelled
+                }
+            };
+            self.inputs.record(self.cell.clone(), outcome, 1);
+        }
+        if cancelled > 0 {
+            let (venue, market) = self.cell.venue_market();
+            tracing::warn!(
+                venue = venue.as_str(),
+                market = market.as_str(),
+                item = self.cell.item.as_str(),
+                answers = cancelled,
+                "venue read was cancelled after its answer arrived"
+            );
         }
     }
 }
@@ -180,7 +291,7 @@ pub async fn execution<T>(
 pub async fn rest_operation<T>(
     item: &'static str,
     read: impl Future<Output = T>,
-    decoded: impl FnOnce(&T) -> bool,
+    outcome: impl FnOnce(&T) -> Outcome,
 ) -> T {
     match REST_INPUT.try_with(Arc::clone) {
         Ok(parent) => {
@@ -191,7 +302,7 @@ pub async fn rest_operation<T>(
                     v1::MarketType::try_from(parent.cell.market).expect("typed venue market"),
                     item,
                     read,
-                    decoded,
+                    outcome,
                 )
                 .await
         }
@@ -234,7 +345,7 @@ impl RestRequest {
                 .answers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((!status.is_success()).then_some(true));
+                .push((!status.is_success()).then_some(Outcome::Decoded));
             observation
                 .inputs
                 .observe_response(&observation.cell, elapsed);
@@ -267,15 +378,15 @@ fn cell_span(name: &'static str) -> tracing::Span {
 
 /// A venue error that EXI typed from its native code counts as decoded.
 pub fn rest_decoded() {
-    mark_last(true);
+    mark_last(Outcome::Decoded);
 }
 
 /// An answer EXI could not express: an unrepresentable row.
 pub fn rest_refused() {
-    mark_last(false);
+    mark_last(Outcome::Refused);
 }
 
-fn mark_last(decoded: bool) {
+fn mark_last(outcome: Outcome) {
     let _ = REST_INPUT.try_with(|observation| {
         if let Some(answer) = observation
             .answers
@@ -283,7 +394,7 @@ fn mark_last(decoded: bool) {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .last_mut()
         {
-            *answer = Some(decoded);
+            *answer = Some(outcome);
         }
     });
 }
@@ -292,4 +403,119 @@ pub fn enum_label(name: &str, prefix: &str) -> String {
     name.strip_prefix(prefix)
         .unwrap_or(name)
         .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::StatusCode;
+
+    fn cell() -> Cell {
+        Cell {
+            venue: v1::ExiVenue::Bybit as i32,
+            market: v1::MarketType::Spot as i32,
+            surface: "rest",
+            item: "list_open_orders".to_owned(),
+        }
+    }
+
+    fn counts(inputs: &VenueInputs) -> [u64; OUTCOMES] {
+        inputs.snapshot().remove(&cell()).unwrap_or_default()
+    }
+
+    fn answer(status: StatusCode) {
+        RestRequest::start().received(status);
+    }
+
+    #[tokio::test]
+    async fn a_typed_venue_error_answer_is_decoded() {
+        let inputs = Arc::new(VenueInputs::default());
+        let result = inputs
+            .rest(
+                v1::ExiVenue::Bybit,
+                v1::MarketType::Spot,
+                "list_open_orders",
+                async {
+                    answer(StatusCode::BAD_REQUEST);
+                    Err::<(), ()>(())
+                },
+                read_outcome,
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(counts(&inputs), [1, 0, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_answer_is_refused() {
+        let inputs = Arc::new(VenueInputs::default());
+        inputs
+            .rest(
+                v1::ExiVenue::Bybit,
+                v1::MarketType::Spot,
+                "list_open_orders",
+                async {
+                    answer(StatusCode::OK);
+                    rest_refused();
+                },
+                |_| Outcome::Decoded,
+            )
+            .await;
+        assert_eq!(counts(&inputs), [0, 1, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn an_answered_read_that_ends_in_an_error_is_failed() {
+        let inputs = Arc::new(VenueInputs::default());
+        let result = inputs
+            .rest(
+                v1::ExiVenue::Bybit,
+                v1::MarketType::Spot,
+                "list_open_orders",
+                async {
+                    answer(StatusCode::OK);
+                    Err::<(), ()>(())
+                },
+                read_outcome,
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(counts(&inputs), [0, 0, 1, 0]);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_read_is_cancelled() {
+        let inputs = Arc::new(VenueInputs::default());
+        let (answered, wait) = tokio::sync::oneshot::channel();
+        let task = {
+            let inputs = Arc::clone(&inputs);
+            tokio::spawn(async move {
+                inputs
+                    .rest(
+                        v1::ExiVenue::Bybit,
+                        v1::MarketType::Spot,
+                        "list_open_orders",
+                        async move {
+                            answer(StatusCode::OK);
+                            let _ = answered.send(());
+                            std::future::pending::<()>().await;
+                        },
+                        |_| Outcome::Decoded,
+                    )
+                    .await
+            })
+        };
+        wait.await.unwrap();
+        task.abort();
+        let _ = task.await;
+        assert_eq!(counts(&inputs), [0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn one_cells_counts_are_shared_across_handles() {
+        let inputs = VenueInputs::default();
+        inputs.counters(cell()).add(Outcome::Decoded, 2);
+        inputs.counters(cell()).add(Outcome::Failed, 1);
+        assert_eq!(counts(&inputs), [2, 0, 1, 0]);
+    }
 }

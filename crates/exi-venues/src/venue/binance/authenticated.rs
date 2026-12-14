@@ -991,7 +991,7 @@ impl BinanceScheduledRestClient {
                     1,
                 )
             },
-            |_| true,
+            |_| crate::venue_inputs::Outcome::Decoded,
         )
         .await?;
         self.client.synchronize_clock(scope).await?;
@@ -1077,7 +1077,7 @@ impl BinanceRestClient {
                     .observe(server_time_ms, local_before_ms, local_after_ms)
                     .map_err(Into::into)
             },
-            Result::is_ok,
+            crate::venue_inputs::read_outcome,
         )
         .await
     }
