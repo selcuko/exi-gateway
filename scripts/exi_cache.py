@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.request
 import uuid
@@ -605,20 +606,57 @@ def shared_server(cache: Path, environment: Mapping[str, str]) -> Iterator[None]
                         fcntl.flock(clients, fcntl.LOCK_UN)
 
 
+def pinned_toolchain(checkout: Path) -> tuple[str, list[str]] | None:
+    """The channel and components the checkout pins, or None without a pin.
+
+    The toolchain file is the one authority for what compiles this
+    workspace; a checkout that pins no channel keeps the host's own
+    selection.
+    """
+    path = checkout / "rust-toolchain.toml"
+    if not path.is_file():
+        return None
+    with path.open("rb") as handle:
+        settings = tomllib.load(handle)
+    toolchain = settings.get("toolchain")
+    if not isinstance(toolchain, dict):
+        return None
+    channel = toolchain.get("channel")
+    if not isinstance(channel, str) or not channel:
+        return None
+    components = toolchain.get("components", [])
+    if not isinstance(components, list):
+        components = []
+    return channel, [name for name in components if isinstance(name, str)]
+
+
 def compiler(environment: Mapping[str, str], checkout: Path) -> tuple[str, str]:
     """The real compiler and cargo this workspace's toolchain selects.
 
-    The compile server probes `rustc +stable` when it sees a rustup proxy,
-    which would install that unrelated toolchain, so both must see the
-    compiler the pinned toolchain already provides.
+    The checkout's pinned toolchain outranks the host's own selection and
+    is installed where the host lacks it: an exported compiler, a rustup
+    override or the default toolchain would compile the workspace with a
+    compiler its packages refuse, and the compile server would probe
+    `rustc +stable` through a rustup proxy and install that unrelated
+    toolchain, so both must see the compiler the pinned toolchain
+    provides.
     """
-    configured = environment.get("RUSTC")
-    if configured:
-        return configured, str(Path(configured).with_name("cargo"))
     variables = dict(environment)
-    rustc = subprocess.check_output(
-        ("rustup", "which", "rustc"), cwd=checkout, env=variables, text=True
-    ).strip()
+    # A host-side rustup selection must not outrank the checkout's pin.
+    variables.pop("RUSTUP_TOOLCHAIN", None)
+    pinned = pinned_toolchain(checkout)
+    if pinned is None:
+        configured = variables.get("RUSTC")
+        if configured:
+            return configured, str(Path(configured).with_name("cargo"))
+        selection: tuple[str, ...] = ("rustup", "which", "rustc")
+    else:
+        channel, components = pinned
+        install = ["rustup", "toolchain", "install", channel, "--profile", "minimal"]
+        install.extend(argument for name in components for argument in ("--component", name))
+        subprocess.run(install, env=variables, check=True)
+        selection = ("rustup", "which", "--toolchain", channel, "rustc")
+    rustc = subprocess.check_output(selection, cwd=checkout, env=variables, text=True).strip()
     return rustc, str(Path(rustc).with_name("cargo"))
 
 
