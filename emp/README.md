@@ -19,5 +19,9 @@ records its successor.
 | --- | --- | --- | --- | --- |
 | 0102 | Retry a failed polled feed from a one-second floor | Accepted | #102 | [emp-0102-retry-a-failed-polled-feed-from-a-one-second-floor.md](emp-0102-retry-a-failed-polled-feed-from-a-one-second-floor.md) |
 | 0103 | Keep a private queue's instruments as restart evidence | Accepted | #103 | [emp-0103-keep-a-private-queues-instruments-as-restart-evidence.md](emp-0103-keep-a-private-queues-instruments-as-restart-evidence.md) |
-| 0122 | Verify changes through the shared compile cache | Accepted | #113 | [emp-0122-verify-changes-through-the-shared-compile-cache.md](emp-0122-verify-changes-through-the-shared-compile-cache.md) |
 | 0104 | Report contract-refused fill rows and advance coverage | Accepted | #62 | [emp-0104-report-contract-refused-fill-rows-and-advance-coverage.md](emp-0104-report-contract-refused-fill-rows-and-advance-coverage.md) |
+| 0117 | Count only inexpressible answers as refused, with failed and cancelled counted separately | Accepted | #120 | [emp-0117-count-only-inexpressible-answers-as-refused.md](emp-0117-count-only-inexpressible-answers-as-refused.md) |
+| 0118 | A refused row names its instrument | Accepted | #123 | [emp-0118-a-refused-row-names-its-instrument.md](emp-0118-a-refused-row-names-its-instrument.md) |
+| 0120 | Seed the KuCoin spot book from the public full-depth snapshot | Accepted | #131 | [emp-0120-seed-the-kucoin-spot-book-from-the-public-full-depth-snapshot.md](emp-0120-seed-the-kucoin-spot-book-from-the-public-full-depth-snapshot.md) |
+| 0122 | Verify changes through the shared compile cache | Accepted | #113 | [emp-0122-verify-changes-through-the-shared-compile-cache.md](emp-0122-verify-changes-through-the-shared-compile-cache.md) |
+| 0123 | A prompt order-only correction while a refused order row is held | Accepted | #134 | [emp-0123-a-prompt-order-only-correction-while-a-refused-order-row-is-held.md](emp-0123-a-prompt-order-only-correction-while-a-refused-order-row-is-held.md) |
