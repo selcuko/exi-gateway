@@ -34,10 +34,18 @@ at pinned versions checked against their published SHA-256.
 | `make test-corpora` | Run the tiers that read real captures; see [Test suite](test-suite.md) |
 | `make profile` | Build with `exi-debug`, time the decode tier, and record a CPU trace; see [Profiling](profiling.md) |
 | `make dco` | Require a `Signed-off-by` naming the author on every commit after `BASE`, or on every commit when `BASE` is unset |
-| `make verify` | Run `lint`, `test`, `test-postgres`, `coverage-map`, `contract-check`, `audit`, `package-check`, `docs` and `dco` |
+| `make verify` | Run `lint`, `test`, `test-postgres`, `coverage-map`, `contract-check`, `audit`, `package-check` and `dco` |
 
-GitHub Actions runs `make verify` on Linux x86-64 and macOS ARM64 self-hosted
-runners for pull requests and pushes to `main`.
+GitHub Actions verifies pull requests, pushes to `main` and manual runs of the
+Verify workflow by running the gates each change's inputs select. The Rust
+gates — `lint`, `test`, `test-postgres` and `coverage-map` — run on Linux
+x86-64 and macOS ARM64 self-hosted runners, and the contract, documentation,
+license and packaging gates run on Linux. A gate whose inputs the change does
+not touch reports itself skipped, and one `Required` job aggregates the gates
+and the sign-off check, so branch protection requires only that context. A
+compiling job runs under the shared compile cache through
+`scripts/exi_cache.py`, which the runner host's variables enable; a pull
+request from another repository runs the same gates without it.
 [Versioning](../versioning.md) describes the release targets.
 
 ## Generation order

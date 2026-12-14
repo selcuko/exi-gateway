@@ -27,8 +27,10 @@ CORPORA_FEATURES := exi-gateway/corpora,exi-venues/corpora,exi-suite/corpora
 EXI_REPLAY_CONCURRENCY ?= 4
 
 # Tools the targets download at pinned versions, each checked against the
-# SHA-256 its project publishes.
-TOOLS := $(CURDIR)/.tools
+# SHA-256 its project publishes. The directory defaults to the checkout; a
+# host that runs the targets repeatedly points it at a directory its jobs
+# share, and the unique temporary names keep concurrent downloads sound.
+TOOLS ?= $(CURDIR)/.tools
 PLATFORM := $(shell uname -s)-$(shell uname -m)
 
 BUF_VERSION := 1.72.0
@@ -187,7 +189,7 @@ dco:  ## Require a Signed-off-by naming the author on every commit after BASE
 	exit $$status
 
 # Everything a change must pass before it merges. Run it on Linux and macOS.
-verify: lint test test-postgres coverage-map contract-check audit package-check docs dco  ## Run every check a change must pass
+verify: lint test test-postgres coverage-map contract-check audit package-check dco  ## Run every check a change must pass
 
 # The release, in order: release-tag on main's head; release-archive-linux on a
 # Linux x86-64 host with Docker and release-archive on an Apple silicon Mac,
@@ -214,25 +216,27 @@ release-publish:  ## Publish dist/ as the GitHub release, then the crates and th
 $(BUF):
 	@test -n "$(BUF_SHA256_$(PLATFORM))" || { echo "no pinned Buf for $(PLATFORM)" >&2; exit 1; }
 	mkdir -p "$(TOOLS)"
-	curl -fsSL -o "$@.download" "https://github.com/bufbuild/buf/releases/download/v$(BUF_VERSION)/buf-$(PLATFORM)"
-	echo "$(BUF_SHA256_$(PLATFORM))  $@.download" | shasum -a 256 -c - > /dev/null
-	chmod +x "$@.download"
-	mv "$@.download" "$@"
+	curl -fsSL -o "$@.download.$$$$" "https://github.com/bufbuild/buf/releases/download/v$(BUF_VERSION)/buf-$(PLATFORM)" && \
+	echo "$(BUF_SHA256_$(PLATFORM))  $@.download.$$$$" | shasum -a 256 -c - > /dev/null && \
+	chmod +x "$@.download.$$$$" && \
+	mv "$@.download.$$$$" "$@"
 
 $(CARGO_ABOUT):
 	@test -n "$(CARGO_ABOUT_TARGET_$(PLATFORM))" || { echo "no pinned cargo-about for $(PLATFORM)" >&2; exit 1; }
 	mkdir -p "$(TOOLS)"
-	curl -fsSL -o "$@.tar.gz" "https://github.com/EmbarkStudios/cargo-about/releases/download/$(CARGO_ABOUT_VERSION)/cargo-about-$(CARGO_ABOUT_VERSION)-$(CARGO_ABOUT_TARGET_$(PLATFORM)).tar.gz"
-	echo "$(CARGO_ABOUT_SHA256_$(PLATFORM))  $@.tar.gz" | shasum -a 256 -c - > /dev/null
-	tar -xzf "$@.tar.gz" -C "$(TOOLS)"
-	mv "$(TOOLS)/cargo-about-$(CARGO_ABOUT_VERSION)-$(CARGO_ABOUT_TARGET_$(PLATFORM))/cargo-about" "$@"
-	rm -rf "$@.tar.gz" "$(TOOLS)/cargo-about-$(CARGO_ABOUT_VERSION)-$(CARGO_ABOUT_TARGET_$(PLATFORM))"
+	curl -fsSL -o "$@.tar.gz.$$$$" "https://github.com/EmbarkStudios/cargo-about/releases/download/$(CARGO_ABOUT_VERSION)/cargo-about-$(CARGO_ABOUT_VERSION)-$(CARGO_ABOUT_TARGET_$(PLATFORM)).tar.gz" && \
+	echo "$(CARGO_ABOUT_SHA256_$(PLATFORM))  $@.tar.gz.$$$$" | shasum -a 256 -c - > /dev/null && \
+	unpack="$(TOOLS)/.unpack.$$$$" && mkdir -p "$$unpack" && \
+	tar -xzf "$@.tar.gz.$$$$" -C "$$unpack" && \
+	mv "$$unpack/cargo-about-$(CARGO_ABOUT_VERSION)-$(CARGO_ABOUT_TARGET_$(PLATFORM))/cargo-about" "$@" && \
+	rm -rf "$$unpack" "$@.tar.gz.$$$$"
 
 $(CARGO_DENY):
 	@test -n "$(CARGO_DENY_TARGET_$(PLATFORM))" || { echo "no pinned cargo-deny for $(PLATFORM)" >&2; exit 1; }
 	mkdir -p "$(TOOLS)"
-	curl -fsSL -o "$@.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/$(CARGO_DENY_VERSION)/cargo-deny-$(CARGO_DENY_VERSION)-$(CARGO_DENY_TARGET_$(PLATFORM)).tar.gz"
-	echo "$(CARGO_DENY_SHA256_$(PLATFORM))  $@.tar.gz" | shasum -a 256 -c - > /dev/null
-	tar -xzf "$@.tar.gz" -C "$(TOOLS)"
-	mv "$(TOOLS)/cargo-deny-$(CARGO_DENY_VERSION)-$(CARGO_DENY_TARGET_$(PLATFORM))/cargo-deny" "$@"
-	rm -rf "$@.tar.gz" "$(TOOLS)/cargo-deny-$(CARGO_DENY_VERSION)-$(CARGO_DENY_TARGET_$(PLATFORM))"
+	curl -fsSL -o "$@.tar.gz.$$$$" "https://github.com/EmbarkStudios/cargo-deny/releases/download/$(CARGO_DENY_VERSION)/cargo-deny-$(CARGO_DENY_VERSION)-$(CARGO_DENY_TARGET_$(PLATFORM)).tar.gz" && \
+	echo "$(CARGO_DENY_SHA256_$(PLATFORM))  $@.tar.gz.$$$$" | shasum -a 256 -c - > /dev/null && \
+	unpack="$(TOOLS)/.unpack.$$$$" && mkdir -p "$$unpack" && \
+	tar -xzf "$@.tar.gz.$$$$" -C "$$unpack" && \
+	mv "$$unpack/cargo-deny-$(CARGO_DENY_VERSION)-$(CARGO_DENY_TARGET_$(PLATFORM))/cargo-deny" "$@" && \
+	rm -rf "$$unpack" "$@.tar.gz.$$$$"
