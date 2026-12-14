@@ -2,7 +2,7 @@ use super::catalog::{catalog_lookup_wire, KucoinCatalogError, KucoinInstrument};
 use crate::venue::dispatch::row_refusal_for;
 use crate::venue::language::placement_acknowledgement;
 use crate::venue::{
-    add_venue_decimals, authenticated_from_slice, compare_venue_decimals,
+    add_venue_decimals, authenticated_from_slice, compare_venue_decimals, is_zero_decimal,
     multiply_decimal_power_of_ten, negate_venue_decimal, parse_venue_decimal, CatalogNotRead,
     OrderProvenance, VenueDecimalError, VenueOrderState,
 };
@@ -803,8 +803,32 @@ pub(super) fn decode_order(
         return Err(KucoinResponseError::IdentityMismatch);
     }
     let order_type = order_type(&required_string(row, "type")?)?;
-    let wire_size = decimal(raw, "size")?;
-    let original_quantity = metadata.base_quantity(&wire_size)?;
+    let wire_size = optional_decimal(raw, "size")?;
+    // KuCoin sizes a market order by `size` or by `funds`, the amount of the
+    // priced asset, which is the quote currency. A market row that states a
+    // positive `funds` and no positive `size` states its quote quantity.
+    let quote_sized =
+        order_type == v1::OrderType::Market && wire_size.as_ref().is_none_or(is_zero_decimal);
+    let wire_funds = if quote_sized {
+        optional_decimal(raw, "funds")?.filter(|funds| !is_zero_decimal(funds))
+    } else {
+        None
+    };
+    let original_size = match wire_funds {
+        Some(funds) => v1::order_size::Size::QuoteQuantity(funds),
+        None => {
+            let size = wire_size
+                .as_ref()
+                .ok_or(KucoinResponseError::Missing("size"))?;
+            v1::order_size::Size::BaseQuantity(metadata.base_quantity(size)?)
+        }
+    };
+    // The filled comparison reads a base size, which a quote-sized market row
+    // does not state; it compares zero.
+    let original_quantity = match &original_size {
+        v1::order_size::Size::BaseQuantity(quantity) => quantity.clone(),
+        v1::order_size::Size::QuoteQuantity(_) => parse_venue_decimal(b"0")?,
+    };
     let executed_wire = decimal(
         raw,
         if market == v1::MarketType::Spot {
@@ -855,7 +879,7 @@ pub(super) fn decode_order(
         side: Some(order_side(&required_string(row, "side")?)? as i32),
         order_type: Some(order_type as i32),
         original_size: Some(v1::OrderSize {
-            size: Some(v1::order_size::Size::BaseQuantity(original_quantity)),
+            size: Some(original_size),
         }),
         price,
         execution_constraint: constraint,
