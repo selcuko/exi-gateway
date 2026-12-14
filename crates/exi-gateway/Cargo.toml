@@ -40,7 +40,7 @@ serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["arbitrary_precision", "raw_value"] }
 sha2 = "=0.10.9"
 thiserror = "=2.0.18"
-time = { version = "=0.3.41", features = ["parsing"] }
+time = { version = "=0.3.55", features = ["parsing"] }
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-stream = { version = "=0.1.18", features = ["net", "sync"] }
 tokio-postgres = { version = "0.7", features = ["with-time-0_3"] }

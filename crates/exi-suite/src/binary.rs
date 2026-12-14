@@ -2249,7 +2249,7 @@ pub fn run(exi: PathBuf, root: PathBuf) -> Result<bool, Box<dyn Error>> {
     };
     enum Task {
         Ready(String, bool),
-        Run(Corpus, CaptureInput),
+        Run(Corpus, Box<CaptureInput>),
     }
     let mut tasks = Vec::new();
     let mut selected = BTreeSet::new();
@@ -2357,14 +2357,14 @@ pub fn run(exi: PathBuf, root: PathBuf) -> Result<bool, Box<dyn Error>> {
         }
         tasks.push(Task::Run(
             corpus,
-            CaptureInput {
+            Box::new(CaptureInput {
                 expected,
                 tokens,
                 non_json,
                 skipped,
                 retained_skip,
                 subscription_subjects,
-            },
+            }),
         ));
     }
     let total = tasks.len();
@@ -2375,7 +2375,7 @@ pub fn run(exi: PathBuf, root: PathBuf) -> Result<bool, Box<dyn Error>> {
             Task::Ready(message, failed) => {
                 ready.insert(index, (message, failed));
             }
-            Task::Run(corpus, input) => queue.push_back((index, corpus, input)),
+            Task::Run(corpus, input) => queue.push_back((index, corpus, *input)),
         }
     }
     let queue = Arc::new(Mutex::new(queue));

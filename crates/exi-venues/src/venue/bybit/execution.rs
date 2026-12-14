@@ -856,9 +856,7 @@ impl BybitExecutionCodec {
         cursor: Option<&str>,
     ) -> Result<BybitRestCall, BybitExecutionCodecError> {
         let windows = Self::borrow_interest_windows(request)?;
-        let exact_window = windows
-            .iter()
-            .any(|window| *window == (start_ms, end_exclusive_ms));
+        let exact_window = windows.contains(&(start_ms, end_exclusive_ms));
         if !exact_window {
             return Err(BybitExecutionCodecError::InvalidTimestamp);
         }

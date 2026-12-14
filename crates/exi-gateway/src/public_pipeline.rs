@@ -14,7 +14,7 @@ const FAMILY_CELLS: usize = v1::EventFamily::Kline as usize + 1;
 #[derive(Debug, Error)]
 pub enum PublicFramePipelineError {
     #[error("book publication failed: {0}")]
-    Book(#[from] tonic::Status),
+    Book(Box<tonic::Status>),
     #[error("EXI has no public decoder for {venue:?}/{market_type:?}")]
     UnsupportedScope {
         venue: v1::ExiVenue,
@@ -32,6 +32,12 @@ pub enum PublicFramePipelineError {
     Clock(#[from] ExiClockError),
     #[error(transparent)]
     Contract(#[from] ContractValidationError),
+}
+
+impl From<tonic::Status> for PublicFramePipelineError {
+    fn from(status: tonic::Status) -> Self {
+        Self::Book(Box::new(status))
+    }
 }
 
 impl PublicFramePipelineError {

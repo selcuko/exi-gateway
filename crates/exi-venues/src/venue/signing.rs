@@ -3,7 +3,6 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
-use p256::elliptic_curve::rand_core::{OsRng, RngCore};
 use p256::pkcs8::DecodePrivateKey;
 use serde::Serialize;
 use thiserror::Error;
@@ -53,9 +52,7 @@ impl Es256Key {
 
 pub fn jwt_nonce() -> Result<String, JwtSigningError> {
     let mut bytes = [0_u8; 16];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .map_err(|_| JwtSigningError::Entropy)?;
+    getrandom::fill(&mut bytes).map_err(|_| JwtSigningError::Entropy)?;
     let mut nonce = String::with_capacity(32);
     for byte in bytes {
         use std::fmt::Write;

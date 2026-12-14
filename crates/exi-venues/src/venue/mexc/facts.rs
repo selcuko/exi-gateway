@@ -9,7 +9,7 @@ pub(super) fn payload(document: &Value) -> Result<&Value, String> {
     if document.get("success").is_some_and(|v| v != true)
         || document.get("code").is_some_and(|v| v != 0)
     {
-        return Err(format!("MEXC reports {}", document));
+        return Err(format!("MEXC reports {document}"));
     }
     document
         .get("data")

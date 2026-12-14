@@ -980,7 +980,7 @@ fn ensure_requested_amount(
     if compare_venue_decimals(actual, expected)? != Ordering::Equal {
         return Err(BybitResponseDecodeError::Unsupported {
             field: "result.amount",
-            value: format!("{:?}", actual),
+            value: format!("{actual:?}"),
         });
     }
     Ok(())

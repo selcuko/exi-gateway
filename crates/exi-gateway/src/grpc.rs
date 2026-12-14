@@ -101,6 +101,8 @@ impl ExiGrpcHandlers {
         self
     }
 
+    // tonic 0.11 Status is unboxed (176 bytes).
+    #[allow(clippy::result_large_err)]
     fn credentials(&self) -> Result<&CredentialAuthority, Status> {
         self.credentials
             .as_deref()
@@ -1670,6 +1672,8 @@ impl ExiGrpcServer {
     }
 }
 
+// tonic 0.11 Status is unboxed (176 bytes).
+#[allow(clippy::result_large_err)]
 fn identify_client_request(
     mut request: Request<()>,
     measurements: &Measurements,
@@ -1700,6 +1704,8 @@ fn exi_client<T>(request: &Request<T>) -> ExiClient {
         .unwrap_or_else(ExiClient::neutral)
 }
 
+// tonic 0.11 Status is unboxed (176 bytes).
+#[allow(clippy::result_large_err)]
 fn validated_response<T>(value: T) -> Result<Response<T>, Status>
 where
     T: ValidateContract,
