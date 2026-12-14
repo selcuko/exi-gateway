@@ -262,12 +262,14 @@ unavailable mappings. Each venue owns its native limits and units.
 The shared acquisition serves 1–1,000 records in one published page and follows
 each venue's pagination and rate budget within the caller's deadline. Without a
 caller deadline, each upstream request retains its 10-second bound. Native
-smaller limits still apply. A page refuses overflow instead of reporting a
-trimmed success. A continuation lets callers page through any volume and binds
-the original operation, scope, kind, interval, window, page size, selected
-credential account and native starting ID. Inclusive boundaries retain
-delivered native identities; a dense page without provable cursor progress
-refuses with 7902.
+smaller limits still apply. The page bound prices one published page's
+response size and latency; venue native maxima differ (300 to 2,000 rows),
+and a continuation serves the rest. A page refuses
+overflow instead of reporting a trimmed success. A continuation lets
+callers page through any volume and binds the original operation, scope,
+kind, interval, window, page size, selected credential account and native
+starting ID. Inclusive boundaries retain delivered native identities; a
+dense page without provable cursor progress refuses with 7902.
 
 `GetRecentDepthCommits` selects a bounded count of complete versioned changes,
 with source time absent when unstated. It promises no historical recovery.

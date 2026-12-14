@@ -5,6 +5,9 @@ use exi_contract::{v1, ContractValidationError, ValidateContract};
 use std::time::Duration;
 use tokio::time::Instant;
 
+/// One upstream request's bound when the caller set no deadline, so one
+/// request may not hang forever; a caller deadline shortens it to its
+/// remainder.
 pub const HISTORY_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Rate-limit `Problem.error_id` for historical reads.
 pub const HISTORICAL_RATE_LIMIT_ERROR_ID: u32 = 7_643;
