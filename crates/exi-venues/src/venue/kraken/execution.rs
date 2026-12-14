@@ -1202,7 +1202,11 @@ fn append_spot_execution_constraint(
                 "fill-or-kill Spot order",
             ));
         }
-        Some(v1::OrderExecutionConstraint::Unspecified) => {
+        Some(
+            v1::OrderExecutionConstraint::Rpi
+            | v1::OrderExecutionConstraint::Gtd
+            | v1::OrderExecutionConstraint::Unspecified,
+        ) => {
             return Err(KrakenExecutionCodecError::Unsupported(
                 "execution constraint",
             ));

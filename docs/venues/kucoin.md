@@ -168,6 +168,8 @@ A market order row carries no price and no time in force. KuCoin states a
 market order with price 0 and its default `GTC`, and says time in force does
 not apply to market orders
 ([order by clientOid](https://www.kucoin.com/docs-new/rest/spot-trading/orders/get-order-by-clientoid)).
+A limit order row with `timeInForce` `GTT` remains a refused row, because
+KuCoin's order documentation mis-states the expiry parameter's units.
 
 KuCoin sizes a market order by `size` or by `funds`, the amount of the priced
 asset, which is the quote currency

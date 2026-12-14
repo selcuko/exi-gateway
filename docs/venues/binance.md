@@ -176,7 +176,15 @@ list reports, order and open-order reads, amend, cancel and cancel-replace
 answers, cancel-all rows, order history and `executionReport` events — reads
 these four types by this one rule.
 USD-M's `TAKE_PROFIT` is a limit order, so the four types are read on Spot rows
-only.
+only. A USD-M trigger-type row in an ordinary order read remains a refused row;
+USD-M conditional orders belong to the conditional surface.
+
+A USD-M limit row with `timeInForce` `GTD` decodes as
+`ORDER_EXECUTION_CONSTRAINT_GTD` with `expires_at` from `goodTillDate` (or `gtd`
+on the private order stream), a mandatory millisecond timestamp retained at
+second precision
+([query order](https://developers.binance.com/legacy-docs/derivatives/usds-margined-futures/trade/rest-api/Query-Order)).
+A `GTD` row without a positive expiry timestamp is refused.
 
 Cancelling one order of a Spot order list cancels the whole list
 ([cancel order list](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/trading-endpoints#delete-order-list)).

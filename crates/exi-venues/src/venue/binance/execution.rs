@@ -909,6 +909,11 @@ fn time_in_force(
         v1::OrderExecutionConstraint::PostOnly => Err(BinanceExecutionCodecError::Unsupported(
             "post-only constraint must use LIMIT_MAKER on spot",
         )),
+        v1::OrderExecutionConstraint::Rpi | v1::OrderExecutionConstraint::Gtd => {
+            Err(BinanceExecutionCodecError::Unsupported(
+                "execution constraint is not supported for order placement",
+            ))
+        }
         v1::OrderExecutionConstraint::Unspecified => Err(BinanceExecutionCodecError::Unsupported(
             "unspecified execution constraint",
         )),

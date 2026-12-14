@@ -1732,6 +1732,10 @@ impl FactStore {
             original_size,
             price: stored.price.clone(),
             execution_constraint: stored.execution_constraint.map(i32::from),
+            expires_at: stored
+                .source_fact
+                .as_ref()
+                .and_then(|fact| fact.expires_at.clone()),
             executed_quantity,
             cumulative_quote_quantity,
             state: stored.state as i32,

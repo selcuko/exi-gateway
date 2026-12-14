@@ -1135,6 +1135,11 @@ fn execution_constraint(value: Option<i32>) -> Result<&'static str, BybitExecuti
         v1::OrderExecutionConstraint::Ioc => Ok("IOC"),
         v1::OrderExecutionConstraint::Fok => Ok("FOK"),
         v1::OrderExecutionConstraint::PostOnly => Ok("PostOnly"),
+        v1::OrderExecutionConstraint::Rpi | v1::OrderExecutionConstraint::Gtd => {
+            Err(BybitExecutionCodecError::Unsupported(
+                "execution constraint is not supported for order placement",
+            ))
+        }
         v1::OrderExecutionConstraint::Unspecified => Err(BybitExecutionCodecError::Unsupported(
             "unspecified execution constraint",
         )),

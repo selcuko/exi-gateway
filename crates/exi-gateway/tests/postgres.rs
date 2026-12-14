@@ -5212,3 +5212,48 @@ fn a_refusal_past_the_one_kept_is_counted_on_its_instrument_and_kind() {
         );
     });
 }
+
+// Rule: `OrderExecutionConstraint::Rpi` and `OrderExecutionConstraint::Gtd`
+// (with `expires_at`) persist and reload through Postgres intact.
+// Module/interface: `FactStore::upsert_venue_order` and `order_by_exchange_id`.
+#[test]
+fn rpi_and_gtd_orders_round_trip_through_fact_store() {
+    postgres_support::run(|_postgres| async move {
+        let store = registered_store(2);
+        let mut rpi = order(ALPHA_ID, "order-rpi");
+        rpi.execution_constraint = Some(v1::OrderExecutionConstraint::Rpi as i32);
+        rpi.validate_contract().unwrap();
+        store.upsert_venue_order(&rpi, &observed()).await.unwrap();
+        let stored_rpi = store
+            .order_by_exchange_id(&scope(), &instrument(), "order-rpi")
+            .await
+            .unwrap()
+            .expect("RPI order stored");
+        let loaded_rpi = store.order_record(&stored_rpi, None).await.unwrap();
+        loaded_rpi.validate_contract().unwrap();
+        assert_eq!(
+            loaded_rpi.execution_constraint,
+            Some(v1::OrderExecutionConstraint::Rpi as i32)
+        );
+        assert_eq!(loaded_rpi.expires_at, None);
+
+        let expiry = time(86_400_000, v1::TimestampKind::SourceEvent);
+        let mut gtd = order("bn_a1_gtd_01", "order-gtd");
+        gtd.execution_constraint = Some(v1::OrderExecutionConstraint::Gtd as i32);
+        gtd.expires_at = Some(expiry.clone());
+        gtd.validate_contract().unwrap();
+        store.upsert_venue_order(&gtd, &observed()).await.unwrap();
+        let stored_gtd = store
+            .order_by_exchange_id(&scope(), &instrument(), "order-gtd")
+            .await
+            .unwrap()
+            .expect("GTD order stored");
+        let loaded_gtd = store.order_record(&stored_gtd, None).await.unwrap();
+        loaded_gtd.validate_contract().unwrap();
+        assert_eq!(
+            loaded_gtd.execution_constraint,
+            Some(v1::OrderExecutionConstraint::Gtd as i32)
+        );
+        assert_eq!(loaded_gtd.expires_at, Some(expiry));
+    });
+}

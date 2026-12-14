@@ -270,6 +270,7 @@ fn spot_order_wire(wire: &SpotExecutionWire) -> OrderWire {
         cummulative_quote_qty: wire.cumulative_quote_quantity.clone(),
         cum_quote: None,
         time_in_force: wire.time_in_force.clone(),
+        good_till_date: None,
         update_time: Some(wire.transact_time),
         transact_time: Some(wire.transact_time),
         time: None,
@@ -308,6 +309,7 @@ fn futures_order_wire(
         cummulative_quote_qty: None,
         cum_quote: None,
         time_in_force: wire.time_in_force.clone(),
+        good_till_date: wire.good_till_date,
         update_time: Some(wire.transact_time),
         transact_time: Some(wire.transact_time),
         time: None,
@@ -817,6 +819,8 @@ struct FuturesOrderWire {
     position_side: Option<String>,
     #[serde(rename = "R", default)]
     reduce_only: bool,
+    #[serde(rename = "gtd", default)]
+    good_till_date: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

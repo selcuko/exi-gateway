@@ -963,13 +963,36 @@ impl ValidateContract for v1::OrderRecord {
                                 field: "order_record.execution_constraint",
                             },
                         )?;
-                        known_nonzero_enum::<v1::OrderExecutionConstraint>(
+                        let constraint = known_nonzero_enum::<v1::OrderExecutionConstraint>(
                             "order_record.execution_constraint",
                             constraint,
                         )?;
+                        match (constraint, self.expires_at.as_ref()) {
+                            (v1::OrderExecutionConstraint::Gtd, Some(expires_at)) => {
+                                validate_required_timestamp_kind(
+                                    "order_record.expires_at",
+                                    Some(expires_at),
+                                    v1::TimestampKind::SourceEvent,
+                                )?;
+                            }
+                            (v1::OrderExecutionConstraint::Gtd, None) => {
+                                return Err(ContractValidationError::MissingField {
+                                    field: "order_record.expires_at",
+                                });
+                            }
+                            (_, Some(_)) => {
+                                return Err(ContractValidationError::InvalidValue {
+                                    field: "order_record.expires_at",
+                                });
+                            }
+                            (_, None) => {}
+                        }
                     }
                     v1::OrderType::Market | v1::OrderType::OptimalLimitIoc => {
-                        if self.price.is_some() || self.execution_constraint.is_some() {
+                        if self.price.is_some()
+                            || self.execution_constraint.is_some()
+                            || self.expires_at.is_some()
+                        {
                             return Err(ContractValidationError::InvalidValue {
                                 field: "order_record.market_order_options",
                             });
@@ -985,6 +1008,7 @@ impl ValidateContract for v1::OrderRecord {
                     || self.original_size.is_some()
                     || self.price.is_some()
                     || self.execution_constraint.is_some()
+                    || self.expires_at.is_some()
                     || self.reduce_only.is_some()
                 {
                     return Err(ContractValidationError::InvalidValue {

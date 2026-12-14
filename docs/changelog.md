@@ -10,15 +10,21 @@ Every release carries one version for all of its packages. See
 
 ## 28.1.0
 
-Compatibility: minor release from `28.0.1`. The contract adds one optional
-field; every existing field, value and meaning is unchanged, so a consumer
-built against `28.0.1` reads every answer of this release.
+Compatibility: minor release from `28.0.1`. The contract adds optional fields
+and enum values; every existing field, value and meaning is unchanged, so a
+consumer built against `28.0.1` reads every answer of this release.
 
-`RowRefusal` gains `instrument`: the instrument the venue row states, where the
-decoder could read it before refusing. A refused open-order row makes only that
-instrument's reads of its wallet incomplete, and a refused position row no
-longer makes the wallet's balance reads incomplete. A refusal raised before the
-decoder could read the instrument states none and keeps the whole-wallet scope.
+- `RowRefusal` gains `instrument`: the instrument the venue row states, where
+  the decoder could read it before refusing. A refused open-order row makes
+  only that instrument's reads of its wallet incomplete, and a refused position
+  row no longer makes the wallet's balance reads incomplete. A refusal raised
+  before the decoder could read the instrument states none and keeps the
+  whole-wallet scope.
+- `OrderExecutionConstraint` gains `ORDER_EXECUTION_CONSTRAINT_RPI` (Bybit
+  retail price improvement, excluded from Open-API matching and kept distinct
+  from post-only) and `ORDER_EXECUTION_CONSTRAINT_GTD` (Binance USD-M good till
+  date). `OrderRecord` gains `expires_at`, present when and only when
+  `execution_constraint` is `ORDER_EXECUTION_CONSTRAINT_GTD`.
 
 This release publishes:
 
@@ -30,7 +36,8 @@ This release publishes:
 
 Consumer action: no change is required. A consumer that reads `RowRefusal`
 can attribute a refused row to the instrument the venue stated instead of
-treating the whole wallet as incomplete.
+treating the whole wallet as incomplete, and a consumer that reads
+`OrderRecord` can recognize `RPI` and `GTD` (with `expires_at`) orders.
 
 ## 28.0.1
 
