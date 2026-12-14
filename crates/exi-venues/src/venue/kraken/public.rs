@@ -11,12 +11,11 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use serde_json::value::RawValue;
 
 use crate::venue::{
-    build_ws_event, decimal, decimal_value, depth_parameters, empty_parameters,
-    format_venue_decimal_into, frame_feed_key, interval_parameters, optional_decimal,
-    optional_exponent_decimal, raw_field, raw_integer, raw_nonempty_str, raw_nonempty_string,
-    raw_optional_i64, raw_unsigned, source_sequence, source_sequence_inclusive_zero,
-    source_timestamp, FrameSubject, NativeBook, NativeBookPoint, RawFields, RawVenueFrame,
-    VenueDecodeError, VenueFrameDecoder,
+    build_ws_event, decimal, decimal_value, depth_parameters, empty_parameters, frame_feed_key,
+    interval_parameters, optional_decimal, optional_exponent_decimal, raw_field, raw_integer,
+    raw_nonempty_str, raw_nonempty_string, raw_optional_i64, raw_unsigned, source_sequence,
+    source_sequence_inclusive_zero, source_timestamp, FrameSubject, NativeBook, NativeBookPoint,
+    RawFields, RawVenueFrame, VenueDecodeError, VenueFrameDecoder,
 };
 use crate::UnsequencedMarketEvent;
 
@@ -49,16 +48,27 @@ pub struct KrakenFrameDecoder {
 #[derive(Default)]
 struct ChecksumScratch {
     input: String,
-    lexeme: String,
 }
 
 struct BookState {
     retained_depth: Option<usize>,
     point: NativeBookPoint,
     levels: OrderBook<WireDecimal, WireDecimal>,
+    /// Exact checksum digit strings `(price_digits, qty_digits)` as written by
+    /// Kraken's Spot WS v2 `book` channel, keyed by canonical `WireDecimal`
+    /// price. Empty for futures books.
+    bid_checksum_digits: BTreeMap<WireDecimal, (String, String)>,
+    ask_checksum_digits: BTreeMap<WireDecimal, (String, String)>,
 }
 
 type BookLevel = (WireDecimal, WireDecimal);
+
+struct SpotBookLevel {
+    price: WireDecimal,
+    quantity: WireDecimal,
+    price_digits: String,
+    qty_digits: Option<String>,
+}
 
 impl VenueFrameDecoder for KrakenFrameDecoder {
     fn native_book(
@@ -327,15 +337,42 @@ impl KrakenFrameDecoder {
                 v1::TimestampKind::SourceEvent,
             )?;
             let expected = required_u32(&book, "checksum")?;
-            let bids = book_levels(&book, "bids")?;
-            let asks = book_levels(&book, "asks")?;
+            let raw_bids = spot_book_levels(&book, "bids")?;
+            let raw_asks = spot_book_levels(&book, "asks")?;
+            let bids: Vec<BookLevel> = raw_bids
+                .iter()
+                .map(|level| (level.price.clone(), level.quantity.clone()))
+                .collect();
+            let asks: Vec<BookLevel> = raw_asks
+                .iter()
+                .map(|level| (level.price.clone(), level.quantity.clone()))
+                .collect();
             let mut previous_views = BTreeMap::new();
             if action == "snapshot" {
                 self.spot_books.remove(&metadata.canonical_symbol);
                 let mut levels = OrderBook::default();
+                let mut bid_checksum_digits = BTreeMap::new();
+                let mut ask_checksum_digits = BTreeMap::new();
+                for level in raw_bids {
+                    if let Some(qty_digits) = level.qty_digits {
+                        bid_checksum_digits.insert(level.price, (level.price_digits, qty_digits));
+                    }
+                }
+                for level in raw_asks {
+                    if let Some(qty_digits) = level.qty_digits {
+                        ask_checksum_digits.insert(level.price, (level.price_digits, qty_digits));
+                    }
+                }
+                trim_checksum_digits(&mut bid_checksum_digits, &mut ask_checksum_digits, retained);
                 let accepted = levels
                     .try_apply_snapshot(&bids, &asks, Some(retained), |levels| {
-                        validate_checksum(levels, metadata, expected, &mut self.checksum)
+                        validate_checksum(
+                            levels,
+                            &bid_checksum_digits,
+                            &ask_checksum_digits,
+                            expected,
+                            &mut self.checksum,
+                        )
                     })
                     .is_ok();
                 if accepted {
@@ -345,6 +382,8 @@ impl KrakenFrameDecoder {
                             retained_depth: Some(retained),
                             levels,
                             point: NativeBookPoint::new(frame, vec![timestamp.clone()], None),
+                            bid_checksum_digits,
+                            ask_checksum_digits,
                         },
                     );
                 } else {
@@ -382,6 +421,35 @@ impl KrakenFrameDecoder {
                     for depth in depths.iter().copied().filter(|depth| *depth < source_depth) {
                         previous_views.insert(depth, state.levels.top_levels(depth as usize));
                     }
+                    for level in raw_bids {
+                        match level.qty_digits {
+                            Some(qty_digits) => {
+                                state
+                                    .bid_checksum_digits
+                                    .insert(level.price, (level.price_digits, qty_digits));
+                            }
+                            None => {
+                                state.bid_checksum_digits.remove(&level.price);
+                            }
+                        }
+                    }
+                    for level in raw_asks {
+                        match level.qty_digits {
+                            Some(qty_digits) => {
+                                state
+                                    .ask_checksum_digits
+                                    .insert(level.price, (level.price_digits, qty_digits));
+                            }
+                            None => {
+                                state.ask_checksum_digits.remove(&level.price);
+                            }
+                        }
+                    }
+                    trim_checksum_digits(
+                        &mut state.bid_checksum_digits,
+                        &mut state.ask_checksum_digits,
+                        retained,
+                    );
                     let updates = bids
                         .iter()
                         .map(|(price, quantity)| (true, price.clone(), quantity.clone()))
@@ -392,7 +460,13 @@ impl KrakenFrameDecoder {
                     let applied = state
                         .levels
                         .try_apply_deltas(updates, Some(retained), |levels| {
-                            validate_checksum(levels, metadata, expected, &mut self.checksum)
+                            validate_checksum(
+                                levels,
+                                &state.bid_checksum_digits,
+                                &state.ask_checksum_digits,
+                                expected,
+                                &mut self.checksum,
+                            )
                         })
                         .is_ok();
                     if applied {
@@ -947,6 +1021,8 @@ fn decode_futures_book_snapshot(
                 retained_depth: None,
                 point: NativeBookPoint::new(frame, vec![timestamp.clone()], Some(sequence)),
                 levels,
+                bid_checksum_digits: BTreeMap::new(),
+                ask_checksum_digits: BTreeMap::new(),
             },
         );
     } else if books.remove(&metadata.canonical_symbol).is_some() {
@@ -1229,6 +1305,41 @@ fn book_levels(
         .collect()
 }
 
+fn spot_book_levels(
+    object: &RawFields<'_>,
+    name: &'static str,
+) -> Result<Vec<SpotBookLevel>, VenueDecodeError> {
+    let raw = object
+        .get(name)
+        .ok_or(VenueDecodeError::MissingField(name))?;
+    let levels: Vec<RawBookLevel<'_>> =
+        serde_json::from_str(raw.get()).map_err(|_| VenueDecodeError::TypeMismatch {
+            field: name,
+            expected: "array of objects",
+        })?;
+    levels
+        .into_iter()
+        .map(|level| {
+            let raw_price = level.price.ok_or(VenueDecodeError::MissingField("price"))?;
+            let raw_qty = level.qty.ok_or(VenueDecodeError::MissingField("qty"))?;
+            let price = WireDecimal::try_from(decimal_value(raw_price, "price")?)?;
+            let quantity = WireDecimal::try_from(decimal_value(raw_qty, "qty")?)?;
+            let price_digits = raw_checksum_digits(raw_price.get(), "price")?;
+            let qty_digits = if quantity == WireDecimal::default() {
+                None
+            } else {
+                Some(raw_checksum_digits(raw_qty.get(), "qty")?)
+            };
+            Ok(SpotBookLevel {
+                price,
+                quantity,
+                price_digits,
+                qty_digits,
+            })
+        })
+        .collect()
+}
+
 /// The top levels a Kraken Spot checksum names, per side.
 const CHECKSUM_DEPTH: usize = 10;
 
@@ -1236,58 +1347,103 @@ const CHECKSUM_DEPTH: usize = 10;
 /// and 16 digits of precision padding.
 const CHECKSUM_INPUT_BOUND: usize = 2 * 2 * CHECKSUM_DEPTH * (39 + 16);
 
-/// Append one checksum component: the canonical lexeme at its catalog
-/// precision, its point removed and its leading zeros dropped. The scratches
-/// are reused so a book frame writes no throwaway string per level.
-fn push_checksum_component(
-    input: &mut String,
-    lexeme: &mut String,
-    value: &v1::ExactDecimal,
-    precision: u32,
-    field: &'static str,
-) -> Result<(), VenueDecodeError> {
-    lexeme.clear();
-    format_venue_decimal_into(lexeme, value).map_err(|error| VenueDecodeError::InvalidDecimal {
-        field,
-        message: error.to_string(),
-    })?;
-    if lexeme.starts_with('-') {
+/// Extracts the CRC32 checksum digits from a raw JSON price or quantity token
+/// exactly as Kraken wrote it on the WS v2 `book` channel: decimal point
+/// removed, leading zeros dropped, trailing zeros preserved.
+fn raw_checksum_digits(raw: &str, field: &'static str) -> Result<String, VenueDecodeError> {
+    let token = raw.trim().trim_matches('"');
+    if token.is_empty() || token.starts_with('-') || token.starts_with('+') {
         return Err(VenueDecodeError::TypeMismatch {
             field,
             expected: "plain unsigned decimal",
         });
     }
-    let precision = usize::try_from(precision).map_err(|_| VenueDecodeError::InvalidDecimal {
-        field,
-        message: "precision is too large".to_owned(),
-    })?;
-    let fractional = lexeme
-        .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len());
-    if fractional > precision {
-        return Err(VenueDecodeError::InvalidDecimal {
+    let digits = if let Some((mantissa, exp_str)) = token.split_once(['e', 'E']) {
+        let exp: i32 = exp_str
+            .parse()
+            .map_err(|_| VenueDecodeError::TypeMismatch {
+                field,
+                expected: "unsigned decimal",
+            })?;
+        let (whole, frac) = match mantissa.split_once('.') {
+            Some((w, f)) => (w, f),
+            None => (mantissa, ""),
+        };
+        if !whole
+            .bytes()
+            .chain(frac.bytes())
+            .all(|b| b.is_ascii_digit())
+        {
+            return Err(VenueDecodeError::TypeMismatch {
+                field,
+                expected: "unsigned decimal",
+            });
+        }
+        let mut combined = String::with_capacity(whole.len() + frac.len());
+        combined.push_str(whole);
+        combined.push_str(frac);
+        let frac_len = i32::try_from(frac.len()).map_err(|_| VenueDecodeError::InvalidDecimal {
             field,
-            message: "value exceeds catalog precision".to_owned(),
-        });
-    }
-    let mut significant = false;
-    for byte in lexeme.bytes() {
-        if byte == b'.' {
-            continue;
+            message: "fraction length overflow".to_owned(),
+        })?;
+        let new_frac = frac_len
+            .checked_sub(exp)
+            .ok_or(VenueDecodeError::InvalidDecimal {
+                field,
+                message: "exponent overflow".to_owned(),
+            })?;
+        if new_frac < 0 {
+            let pad = usize::try_from(-new_frac).map_err(|_| VenueDecodeError::InvalidDecimal {
+                field,
+                message: "exponent overflow".to_owned(),
+            })?;
+            combined.extend(std::iter::repeat_n('0', pad));
         }
-        if !significant && byte == b'0' {
-            continue;
+        combined
+    } else {
+        let mut plain = String::with_capacity(token.len());
+        let mut seen_dot = false;
+        for byte in token.bytes() {
+            if byte == b'.' {
+                if seen_dot {
+                    return Err(VenueDecodeError::TypeMismatch {
+                        field,
+                        expected: "plain unsigned decimal",
+                    });
+                }
+                seen_dot = true;
+                continue;
+            }
+            if !byte.is_ascii_digit() {
+                return Err(VenueDecodeError::TypeMismatch {
+                    field,
+                    expected: "plain unsigned decimal",
+                });
+            }
+            plain.push(char::from(byte));
         }
-        significant = true;
-        input.push(char::from(byte));
-    }
-    if !significant {
+        plain
+    };
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
         return Err(VenueDecodeError::MalformedFrame(
             "Kraken checksum book contains a zero component",
         ));
     }
-    input.extend(std::iter::repeat_n('0', precision - fractional));
-    Ok(())
+    Ok(trimmed.to_owned())
+}
+
+fn trim_checksum_digits(
+    bids: &mut BTreeMap<WireDecimal, (String, String)>,
+    asks: &mut BTreeMap<WireDecimal, (String, String)>,
+    retained: usize,
+) {
+    while bids.len() > retained {
+        bids.pop_first();
+    }
+    while asks.len() > retained {
+        asks.pop_last();
+    }
 }
 
 // Smaller Kraken Spot products are views of the deepest active subscription.
@@ -1325,31 +1481,32 @@ fn removed_level(price: &WireDecimal) -> v1::DepthLevel {
 
 fn validate_checksum(
     book: &OrderBook<WireDecimal, WireDecimal>,
-    metadata: &KrakenInstrument,
+    bid_digits: &BTreeMap<WireDecimal, (String, String)>,
+    ask_digits: &BTreeMap<WireDecimal, (String, String)>,
     expected: u32,
     scratch: &mut ChecksumScratch,
 ) -> Result<(), VenueDecodeError> {
     scratch.input.clear();
     scratch.input.reserve(CHECKSUM_INPUT_BOUND);
-    scratch.lexeme.reserve(64);
-    for (price, quantity) in book
-        .top_ask_levels(CHECKSUM_DEPTH)
-        .chain(book.top_bid_levels(CHECKSUM_DEPTH))
-    {
-        push_checksum_component(
-            &mut scratch.input,
-            &mut scratch.lexeme,
-            price.as_wire(),
-            metadata.price_precision,
-            "price",
-        )?;
-        push_checksum_component(
-            &mut scratch.input,
-            &mut scratch.lexeme,
-            quantity.as_wire(),
-            metadata.quantity_precision,
-            "qty",
-        )?;
+    for (price, _) in book.top_ask_levels(CHECKSUM_DEPTH) {
+        let (price_digits, qty_digits) =
+            ask_digits
+                .get(price)
+                .ok_or(VenueDecodeError::MalformedFrame(
+                    "ask level missing checksum digits",
+                ))?;
+        scratch.input.push_str(price_digits);
+        scratch.input.push_str(qty_digits);
+    }
+    for (price, _) in book.top_bid_levels(CHECKSUM_DEPTH) {
+        let (price_digits, qty_digits) =
+            bid_digits
+                .get(price)
+                .ok_or(VenueDecodeError::MalformedFrame(
+                    "bid level missing checksum digits",
+                ))?;
+        scratch.input.push_str(price_digits);
+        scratch.input.push_str(qty_digits);
     }
     let actual = crc32fast::hash(scratch.input.as_bytes());
     if actual != expected {
@@ -1545,5 +1702,157 @@ mod tests {
                 .venue_symbol,
             "ETHUSDT"
         );
+    }
+
+    // Rule: Kraken Spot book checksum hashes the exact formatted digits the
+    // server wrote on the `book` channel, even when display precision exceeds
+    // AssetPairs `pair_decimals` / `lot_decimals`; a divergent checksum drops
+    // the ladder and reports a broken chain.
+    // Module/interface: `KrakenFrameDecoder::decode` over synthetic Spot book
+    // snapshot and update frames.
+    #[test]
+    fn checksum_uses_wire_display_precision_even_when_wider_than_catalog_precision() {
+        let catalog = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../corpora/kraken/deterministic/spot-asset-pairs.body"
+        ))
+        .expect("the synthetic Kraken catalog is readable");
+        let instrument = crate::venue_registry::kraken::decode_catalog(
+            v1::MarketType::Spot,
+            &catalog,
+            receive(),
+        )
+        .expect("the synthetic Kraken catalog decodes")
+        .instruments
+        .into_iter()
+        .find_map(|record| {
+            record
+                .instrument
+                .filter(|instrument| instrument.venue_symbol == "ETHUSDT")
+        })
+        .expect("the synthetic catalog lists ETHUSDT");
+        let feeds = [
+            depth_feed(&instrument, v1::EventFamily::DepthDelta),
+            depth_feed(&instrument, v1::EventFamily::DepthSnapshot),
+        ];
+        let mut decoder = KrakenFrameDecoder::default();
+        decoder.retain_feeds(&feeds);
+
+        // ETHUSDT's AssetPairs catalog states pair_decimals=2, lot_decimals=8,
+        // while this book frame writes 4-decimal prices (wider than catalog)
+        // and 6-decimal quantities (narrower than catalog).
+        let snapshot_crc = crc32(
+            format!(
+                "{}{}{}{}",
+                checksum_component("2000.0150"),
+                checksum_component("2.500000"),
+                checksum_component("2000.0020"),
+                checksum_component("1.250000"),
+            )
+            .as_bytes(),
+        );
+        let snapshot_body = format!(
+            concat!(
+                r#"{{"channel":"book","type":"snapshot","data":[{{"symbol":"ETH/USDT","#,
+                r#""bids":[{{"price":2000.0020,"qty":1.250000}}],"#,
+                r#""asks":[{{"price":2000.0150,"qty":2.500000}}],"#,
+                r#""checksum":{},"timestamp":"2026-10-22T18:50:48.616108Z"}}]}}"#
+            ),
+            snapshot_crc
+        );
+        let received_at = receive();
+        let frame = RawVenueFrame::new(
+            v1::ExiVenue::Kraken,
+            v1::MarketType::Spot,
+            1,
+            &received_at,
+            snapshot_body.as_bytes(),
+        )
+        .expect("snapshot frame valid");
+        decoder
+            .decode(frame)
+            .expect("display-precision snapshot decodes");
+        assert!(
+            decoder.take_broken_chains().is_empty(),
+            "matching wire-precision checksum must accept snapshot"
+        );
+
+        // Update adds a new ask level and removes the old bid, updating with a
+        // new bid at 4-decimal precision.
+        let update_crc = crc32(
+            format!(
+                "{}{}{}{}{}{}",
+                checksum_component("2000.0100"),
+                checksum_component("0.500000"),
+                checksum_component("2000.0150"),
+                checksum_component("2.500000"),
+                checksum_component("2000.0050"),
+                checksum_component("3.000000"),
+            )
+            .as_bytes(),
+        );
+        let update_body = format!(
+            concat!(
+                r#"{{"channel":"book","type":"update","data":[{{"symbol":"ETH/USDT","#,
+                r#""bids":[{{"price":2000.0020,"qty":0.000000}},{{"price":2000.0050,"qty":3.000000}}],"#,
+                r#""asks":[{{"price":2000.0100,"qty":0.500000}}],"#,
+                r#""checksum":{},"timestamp":"2026-10-22T18:50:49.000000Z"}}]}}"#
+            ),
+            update_crc
+        );
+        let update_frame = RawVenueFrame::new(
+            v1::ExiVenue::Kraken,
+            v1::MarketType::Spot,
+            1,
+            &received_at,
+            update_body.as_bytes(),
+        )
+        .expect("update frame valid");
+        decoder
+            .decode(update_frame)
+            .expect("display-precision update decodes");
+        assert!(
+            decoder.take_broken_chains().is_empty(),
+            "matching wire-precision checksum must accept update"
+        );
+
+        // Control: a catalog-precision checksum (re-rendered at 2/8 decimals)
+        // disagrees with the wire digits and must drop the ladder.
+        let stale_catalog_crc = crc32(
+            format!(
+                "{}{}{}{}{}{}",
+                checksum_component("2000.01"),
+                checksum_component("0.50000000"),
+                checksum_component("2000.02"),
+                checksum_component("2.50000000"),
+                checksum_component("2000.01"),
+                checksum_component("3.00000000"),
+            )
+            .as_bytes(),
+        );
+        let bad_body = format!(
+            concat!(
+                r#"{{"channel":"book","type":"update","data":[{{"symbol":"ETH/USDT","#,
+                r#""bids":[],"asks":[],"#,
+                r#""checksum":{},"timestamp":"2026-10-22T18:50:50.000000Z"}}]}}"#
+            ),
+            stale_catalog_crc
+        );
+        let bad_frame = RawVenueFrame::new(
+            v1::ExiVenue::Kraken,
+            v1::MarketType::Spot,
+            1,
+            &received_at,
+            bad_body.as_bytes(),
+        )
+        .expect("bad frame valid");
+        decoder.decode(bad_frame).expect("bad frame still relays");
+        assert_eq!(
+            decoder.take_broken_chains().len(),
+            1,
+            "mismatched checksum must drop ladder and report broken chain"
+        );
+        assert_eq!(raw_checksum_digits("1.0e-5", "price").unwrap(), "10");
+        assert_eq!(raw_checksum_digits("0.0024820", "price").unwrap(), "24820");
     }
 }

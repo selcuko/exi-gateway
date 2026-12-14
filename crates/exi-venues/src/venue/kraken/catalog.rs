@@ -52,8 +52,6 @@ pub struct KrakenInstrument {
     pub contract_size: Option<v1::ExactDecimal>,
     pub price_tick: v1::ExactDecimal,
     pub quantity_step: v1::ExactDecimal,
-    pub price_precision: u32,
-    pub quantity_precision: u32,
     pub min_quantity: Option<v1::ExactDecimal>,
     pub max_quantity: Option<v1::ExactDecimal>,
     pub min_notional: Option<v1::ExactDecimal>,
@@ -393,6 +391,10 @@ fn spot_catalog_record(
         ..Default::default()
     });
     let supported_families = supported_family_ids(v1::ExiVenue::Kraken, v1::MarketType::Spot);
+    u32::try_from(pair_decimals)
+        .map_err(|_| invalid_decimal("pair_decimals", "must be nonnegative".to_owned()))?;
+    u32::try_from(lot_decimals)
+        .map_err(|_| invalid_decimal("lot_decimals", "must be nonnegative".to_owned()))?;
     let metadata = KrakenInstrument {
         canonical_symbol: canonical_symbol.clone(),
         native_symbol: native_symbol.to_owned(),
@@ -404,10 +406,6 @@ fn spot_catalog_record(
         contract_size: None,
         price_tick: tick_size.clone(),
         quantity_step: step_size.clone(),
-        price_precision: u32::try_from(pair_decimals)
-            .map_err(|_| invalid_decimal("pair_decimals", "must be nonnegative".to_owned()))?,
-        quantity_precision: u32::try_from(lot_decimals)
-            .map_err(|_| invalid_decimal("lot_decimals", "must be nonnegative".to_owned()))?,
         min_quantity: Some(minimum_quantity.clone()),
         max_quantity: None,
         min_notional: Some(minimum_notional.clone()),
@@ -527,10 +525,6 @@ fn futures_catalog_record(
         contract_size: Some(contract_size.clone()),
         price_tick: tick_size.clone(),
         quantity_step: step_size.clone(),
-        price_precision: u32::try_from(tick_size.scale.max(0))
-            .map_err(|_| invalid_decimal("tickSize", "scale is invalid".to_owned()))?,
-        quantity_precision: u32::try_from(precision.max(0))
-            .map_err(|_| invalid_decimal("contractValueTradePrecision", "is invalid".to_owned()))?,
         min_quantity: None,
         max_quantity: None,
         // Kraken Futures instruments publish no cost minimum; AssetPairs costmin is spot-only.

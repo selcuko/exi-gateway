@@ -28,11 +28,13 @@ a post-only market is not suspended.
 
 ## Spot book checksum
 
-Kraken's [AssetPairs response](https://docs.kraken.com/api-reference/market-data/get-tradable-asset-pairs)
-states `pair_decimals` separately from `tick_size`. EXI uses `pair_decimals` to
-format book prices for the [WebSocket v2 checksum](https://docs.kraken.com/exchange/guides/websockets/book-checksum-v2),
-and `lot_decimals` for quantities. The tick-size scale is an order filter, not
-the checksum's price precision.
+Kraken's [WebSocket v2 book checksum](https://docs.kraken.com/exchange/guides/websockets/book-checksum-v2)
+hashes the top ten ask and bid levels using the exact formatted digits the
+server wrote on the `book` channel (decimal point removed, leading zeros
+dropped, trailing zeros preserved). EXI retains each level's raw wire digits
+at decode rather than re-rendering from `AssetPairs` `pair_decimals` and
+`lot_decimals`, so pairs whose `book` channel display precision exceeds their
+catalog precision validate against the exact text Kraken sent.
 
 Spot book messages carry a checksum and no sequence number
 ([book channel](https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/book)),
