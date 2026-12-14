@@ -25,7 +25,9 @@ use crate::execution::{
 use crate::fact_store::{CorrectionInstrument, FactStore, FactStoreError};
 use crate::private_stream::{PrivateStreamCoordinator, SourceFact};
 use crate::rest_authority::AuthenticatedTransportCallOrigin;
-use crate::venue_execution::{AccountProjectionRead, NativeVenueExecution, CORRECTION_FALLBACK_MS};
+use crate::venue_execution::{
+    AccountProjectionRead, NativeVenueExecution, CORRECTION_FALLBACK_MS, PROMPT_CORRECTION_MS,
+};
 use crate::{PrivateStreamError, RestAuthority, RestOrigin, VenueConfig};
 use exi_contract::v1;
 use exi_contract::ValidateContract;
@@ -1577,6 +1579,8 @@ enum SourceCommand {
     /// A round's venue read finished; the source's worker applies it.
     RoundRead {
         round_id: u64,
+        /// The round read only the wallets' open orders.
+        order_only: bool,
         read: Box<Result<AccountProjectionRead, v1::Problem>>,
     },
 }
@@ -3301,5 +3305,724 @@ mod tests {
         assert!(!restored_legacy[0].native_entries_only);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // One private source over a synthetic venue seam and a synthetic session,
+    // so a case drives its rounds on a paused clock without a venue or a store.
+
+    use exi_venues::venue::dispatch::AuthenticatedFillHistory;
+    use exi_venues::venue::execution_seam::{
+        ExecutionConstraintValues, KeyStatement, ProjectionWallets, RecordedOrderIdentities,
+        ResyncInstruments, VenueExecution, VenueFuture,
+    };
+    use exi_venues::venue::language::{
+        CallScope, DispatchFailure, ExecutionCall, ExecutionReply, MutationDispatch,
+    };
+    use exi_venues::venue::private_runner::{PrivateRestScope, PrivateSource, PrivateSourceEvent};
+    use exi_venues::venue::private_seam::{PrivateConnector, PrivateDecodeError, PrivateDecoder};
+    use exi_venues::{DecodedPrivateEvent, DecodedPrivateFrame, PrivateFrameOutcome};
+    use std::sync::atomic::AtomicBool;
+
+    static SYNTHETIC_SOURCES: [PrivateSource; 1] = [PrivateSource {
+        label: "synthetic",
+        wallet: v1::WalletKind::Spot,
+        markets: &[v1::MarketType::Spot],
+        rest_scopes: &[PrivateRestScope::Spot],
+    }];
+
+    fn synthetic_source() -> PrivateSource {
+        PrivateSource {
+            label: "synthetic",
+            wallet: v1::WalletKind::Spot,
+            markets: &[v1::MarketType::Spot],
+            rest_scopes: &[PrivateRestScope::Spot],
+        }
+    }
+
+    fn synthetic_account() -> v1::AccountIdentity {
+        v1::AccountIdentity {
+            venue: v1::ExiVenue::Binance as i32,
+            account_uid: "synthetic".into(),
+        }
+    }
+
+    fn synthetic_scope() -> v1::ExecutionAccountScope {
+        v1::ExecutionAccountScope {
+            account: Some(synthetic_account()),
+            wallet: v1::WalletKind::Spot as i32,
+        }
+    }
+
+    fn synthetic_instrument() -> v1::InstrumentIdentity {
+        v1::InstrumentIdentity {
+            venue: v1::ExiVenue::Binance as i32,
+            market_type: v1::MarketType::Spot as i32,
+            venue_symbol: "BTCUSDT".into(),
+            instrument_id: "instrument://binance/spot/BTCUSDT".into(),
+        }
+    }
+
+    fn synthetic_time() -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value: exi_venues::venue::private_runner::epoch_ms(),
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Producer as i32,
+        }
+    }
+
+    fn synthetic_source_time() -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value: exi_venues::venue::private_runner::epoch_ms(),
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::SourceTransaction as i32,
+        }
+    }
+
+    fn synthetic_refusal() -> v1::RowRefusal {
+        v1::RowRefusal {
+            row: r#"{"symbol":"BTCUSDT","orderId":31,"type":"TRAILING_STOP_LOSS"}"#.into(),
+            problem: Some(dependency_problem(
+                "the venue row cannot be expressed in the contract",
+            )),
+            instrument: None,
+        }
+    }
+
+    /// The terminal update a synthetic frame carries for an order the venue's
+    /// open-order read refused.
+    fn synthetic_terminal_order() -> v1::OrderRecord {
+        v1::OrderRecord {
+            order: Some(v1::OrderReference {
+                account_scope: Some(synthetic_scope()),
+                instrument: Some(synthetic_instrument()),
+                client_order_id: None,
+                exchange_order_id: Some("31".into()),
+            }),
+            state: v1::OrderState::Terminal as i32,
+            source_time: Some(synthetic_source_time()),
+            ..Default::default()
+        }
+    }
+
+    struct SyntheticVenue {
+        refuse_row: Arc<AtomicBool>,
+        reads: Arc<SyncMutex<Vec<String>>>,
+    }
+
+    impl SyntheticVenue {
+        fn batch(&self, orders: Vec<v1::OrderRecord>) -> v1::OrderRecordBatch {
+            v1::OrderRecordBatch {
+                orders,
+                refused_rows: if self.refuse_row.load(Ordering::SeqCst) {
+                    vec![synthetic_refusal()]
+                } else {
+                    Vec::new()
+                },
+                observed_at: Some(synthetic_time()),
+                ..Default::default()
+            }
+        }
+    }
+
+    impl VenueExecution for SyntheticVenue {
+        fn validate(&self, _call: &ExecutionCall) -> Result<(), v1::Problem> {
+            Ok(())
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _caller: CallScope<'a>,
+            _account: &'a v1::AccountIdentity,
+            call: &'a ExecutionCall,
+            _mutation: Option<MutationDispatch>,
+            _fill_history: &'a mut Option<AuthenticatedFillHistory>,
+            _recorded_orders: &'a dyn RecordedOrderIdentities,
+        ) -> VenueFuture<'a, Result<ExecutionReply, DispatchFailure>> {
+            Box::pin(async move {
+                self.reads
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(call.operation().as_str_name().to_ascii_lowercase());
+                match call {
+                    ExecutionCall::GetAccountSnapshot(request) => {
+                        let snapshot = v1::AccountSnapshot {
+                            account_scope: request.account_scope.clone(),
+                            observed_at: Some(synthetic_time()),
+                            source_update_time: Some(synthetic_source_time()),
+                            permissions: Some(v1::AccountPermissions::default()),
+                            ..Default::default()
+                        };
+                        Ok(ExecutionReply::GetAccountSnapshot(
+                            v1::GetAccountSnapshotResult {
+                                outcome: Some(v1::get_account_snapshot_result::Outcome::Snapshot(
+                                    Box::new(snapshot),
+                                )),
+                            },
+                        ))
+                    }
+                    ExecutionCall::GetOpenOrders(_) => {
+                        Ok(ExecutionReply::GetOpenOrders(v1::GetOpenOrdersResult {
+                            outcome: Some(v1::get_open_orders_result::Outcome::Batch(
+                                self.batch(Vec::new()),
+                            )),
+                        }))
+                    }
+                    ExecutionCall::GetPositions(_) => {
+                        Ok(ExecutionReply::GetPositions(v1::GetPositionsResult {
+                            outcome: Some(v1::get_positions_result::Outcome::Batch(
+                                v1::PositionBatch {
+                                    observed_at: Some(synthetic_time()),
+                                    ..Default::default()
+                                },
+                            )),
+                        }))
+                    }
+                    other => panic!("an order-only round must not read {other:?}"),
+                }
+            })
+        }
+
+        fn projection_wallets(&self, selected: &[v1::WalletKind]) -> ProjectionWallets {
+            ProjectionWallets::selected(selected, |_| false)
+        }
+
+        fn resync_instruments(
+            &self,
+            _wallet: v1::WalletKind,
+        ) -> Result<ResyncInstruments, v1::Problem> {
+            Ok(ResyncInstruments::Unfiltered)
+        }
+
+        fn execution_constraints<'a>(
+            &'a self,
+            _caller: CallScope<'a>,
+            _instrument: &'a v1::InstrumentIdentity,
+        ) -> VenueFuture<'a, Result<ExecutionConstraintValues, v1::OperationFailure>> {
+            Box::pin(async move { Err(v1::OperationFailure::default()) })
+        }
+
+        fn key_statement<'a>(
+            &'a self,
+            _caller: CallScope<'a>,
+            _account: &'a v1::AccountIdentity,
+        ) -> VenueFuture<'a, Result<KeyStatement, v1::OperationFailure>> {
+            Box::pin(async move { Err(v1::OperationFailure::default()) })
+        }
+    }
+
+    struct SyntheticDecoder;
+
+    impl PrivateDecoder for SyntheticDecoder {
+        fn input_cell(
+            &self,
+            _source: PrivateSource,
+            _payload: &[u8],
+        ) -> (Vec<v1::MarketType>, &'static str) {
+            (vec![v1::MarketType::Spot], "synthetic")
+        }
+
+        fn decode(
+            &mut self,
+            _scope: &v1::ExecutionAccountScope,
+            _source: PrivateSource,
+            payload: &[u8],
+            _authoritative_fill: Option<&v1::FillRecord>,
+        ) -> Result<PrivateFrameOutcome, PrivateDecodeError> {
+            if payload != b"terminal-order" {
+                return Err(PrivateDecodeError::WrongSource);
+            }
+            Ok(PrivateFrameOutcome::Data(DecodedPrivateFrame::events(
+                vec![DecodedPrivateEvent {
+                    market_type: v1::MarketType::Spot,
+                    source_timestamp: synthetic_time(),
+                    source_sequence: None,
+                    venue_event_id: "synthetic-event".into(),
+                    payload: v1::PrivateEventPayload {
+                        payload: Some(Payload::Order(Box::new(synthetic_terminal_order()))),
+                    },
+                }],
+                false,
+            )))
+        }
+
+        fn reset_connection(&mut self, _source: PrivateSource) {}
+    }
+
+    struct SyntheticConnector {
+        events: Arc<SyncMutex<Option<mpsc::Sender<PrivateSourceEvent>>>>,
+    }
+
+    impl PrivateConnector for SyntheticConnector {
+        fn sources(&self) -> &'static [PrivateSource] {
+            &SYNTHETIC_SOURCES
+        }
+
+        fn decoder(&self, _account: &v1::AccountIdentity) -> Box<dyn PrivateDecoder> {
+            Box::new(SyntheticDecoder)
+        }
+
+        fn spawn(
+            &self,
+            _sources: &[PrivateSource],
+            _account: v1::AccountIdentity,
+            _client_id: String,
+            events: mpsc::Sender<PrivateSourceEvent>,
+            _shutdown: watch::Receiver<bool>,
+        ) -> JoinSet<()> {
+            *self.events.lock().unwrap_or_else(PoisonError::into_inner) = Some(events);
+            JoinSet::new()
+        }
+    }
+
+    struct SyntheticSource {
+        shared: Arc<SourceShared>,
+        reads: Arc<SyncMutex<Vec<String>>>,
+        events: Arc<SyncMutex<Option<mpsc::Sender<PrivateSourceEvent>>>>,
+        rounds: watch::Receiver<u64>,
+        stop: watch::Sender<bool>,
+        task: JoinHandle<Result<(), PrivateServiceError>>,
+    }
+
+    impl SyntheticSource {
+        async fn send(&self, event: PrivateSourceEvent) {
+            until(|| {
+                self.events
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some()
+            })
+            .await;
+            let sender = self
+                .events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .expect("the source's session took its event sender");
+            sender
+                .send(event)
+                .await
+                .expect("the source's session receives its event");
+        }
+
+        fn refused_rows(&self) -> usize {
+            self.shared
+                .state
+                .lock()
+                .picture
+                .refused_orders(v1::WalletKind::Spot as i32, None)
+                .len()
+        }
+
+        fn rounds(&self) -> u64 {
+            *self.rounds.borrow()
+        }
+
+        fn reads(&self) -> usize {
+            self.reads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len()
+        }
+
+        fn reads_since(&self, from: usize) -> BTreeMap<String, u64> {
+            let reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut counted = BTreeMap::new();
+            for read in reads.iter().skip(from) {
+                *counted.entry(read.clone()).or_insert(0) += 1;
+            }
+            counted
+        }
+
+        async fn stop(self) {
+            self.stop
+                .send(true)
+                .expect("the source's stop watch is open");
+            assert!(
+                self.task
+                    .await
+                    .expect("the source's loop task joins")
+                    .is_ok(),
+                "the synthetic source stops"
+            );
+        }
+    }
+
+    /// A source over a synthetic venue and session: its rounds read only the
+    /// case's venue seam, and nothing is dispatched.
+    fn synthetic_source_run(refuse_row: Arc<AtomicBool>) -> (SyntheticSource, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "exi-private-prompt-{}-{}",
+            std::process::id(),
+            exi_venues::venue::private_runner::epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the case's state root");
+        let scopes = vec![v1::PrivateStreamScope {
+            wallet: v1::WalletKind::Spot as i32,
+            market_type: v1::MarketType::Spot as i32,
+        }];
+        let mut state = SourceState::new(
+            false,
+            Arc::new(
+                OverflowFile::load(&root)
+                    .expect("an empty directory loads empty overflow evidence"),
+            ),
+        );
+        state.stream = Some(
+            PrivateStreamCoordinator::new(
+                v1::ExiVenue::Binance,
+                synthetic_account(),
+                v1::ProducerIdentity {
+                    instance_id: "synthetic".into(),
+                },
+                scopes.clone(),
+            )
+            .expect("the source's scopes match its account"),
+        );
+        let (rounds, rounds_receiver) = watch::channel(0_u64);
+        let shared = Arc::new(SourceShared {
+            source: synthetic_source(),
+            scopes,
+            markets: vec![v1::MarketType::Spot as i32].into(),
+            wallets: vec![v1::WalletKind::Spot],
+            state: TrackedMutex::new(state),
+            rounds,
+            queued: tokio::sync::Notify::new(),
+        });
+        let store = Arc::new(FactStore::from_env(1));
+        let credentials = exi_venues::VenueCredentials {
+            api_key: exi_venues::SecretValue::new("synthetic-key".to_owned()),
+            api_secret: exi_venues::SecretValue::new("synthetic-secret".to_owned()),
+            api_passphrase: None,
+        };
+        let ws = url::Url::parse("ws://127.0.0.1:1").expect("a loopback url");
+        let rest = url::Url::parse("http://127.0.0.1:1").expect("a loopback url");
+        let venue_config = crate::VenueConfig {
+            venue: v1::ExiVenue::Binance,
+            http: exi_venues::VenueHttpSettings {
+                spot_receive_window_ms: 5_000,
+                futures_receive_window_ms: 5_000,
+                timeout_ms: 5_000,
+                pool_max_idle_per_host: 1,
+                pool_idle_timeout_ms: 1_000,
+                connect_timeout_ms: 1_000,
+                tcp_keepalive_ms: 1_000,
+            },
+            settings: exi_venues::venue_registry::venue(v1::ExiVenue::Binance)
+                .expect("the venue is declared")
+                .settings(&std::collections::BTreeMap::new(), Some(&credentials))
+                .expect("the declared venue takes its settings"),
+            credentials: Some(credentials),
+            account: Some(exi_venues::VenueAccount {
+                account_uid: "synthetic".into(),
+                venue_account_id: None,
+            }),
+            endpoints_override: Some(crate::VenueEndpoints {
+                spot_rest: rest.clone(),
+                futures_rest: rest,
+                spot_public_ws: ws.clone(),
+                futures_public_ws: ws.clone(),
+                spot_business_ws: ws.clone(),
+                futures_business_ws: ws.clone(),
+                spot_private_ws: ws.clone(),
+                futures_private_ws: ws,
+            }),
+        };
+        let catalog = Arc::new(
+            crate::CatalogRegistry::new(&crate::ExiConfig {
+                venues: vec![venue_config.clone()],
+            })
+            .expect("the venue's catalog scope is valid"),
+        );
+        let declaration = exi_venues::venue_registry::venue(v1::ExiVenue::Binance)
+            .expect("the venue is declared")
+            .declaration();
+        let reads = Arc::new(SyncMutex::new(Vec::new()));
+        let backend = Arc::new(NativeVenueExecution::with_venue(
+            Box::new(SyntheticVenue {
+                refuse_row,
+                reads: Arc::clone(&reads),
+            }),
+            declaration,
+            Arc::clone(&store),
+            catalog,
+        ));
+        let (sender, _) = broadcast::channel(PRIVATE_BROADCAST_CAPACITY);
+        let publisher = Publisher {
+            account: synthetic_account(),
+            store,
+            sender,
+            pending: Arc::new(SyncMutex::new(AccountPending::default())),
+            transport_facts: Arc::new(exi_venues::TransportFacts::default()),
+        };
+        let (commands, command_receiver) = mpsc::channel(PRIVATE_COMMAND_CAPACITY);
+        let events = Arc::new(SyncMutex::new(None));
+        let connector = Arc::new(SyntheticConnector {
+            events: Arc::clone(&events),
+        });
+        let (stop, shutdown) = watch::channel(false);
+        let authority = RestAuthority::new_with_authenticated_accounts(
+            &[venue_config],
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            &[synthetic_account()],
+            exi_venues::SafetyReservations::default(),
+            crate::WallClock::System,
+        )
+        .expect("the synthetic venue's authority is valid");
+        let task = tokio::spawn(run_source(SourceTask {
+            shared: Arc::clone(&shared),
+            commands: command_receiver,
+            round: RoundSource {
+                shared: Arc::clone(&shared),
+                backend: Arc::clone(&backend),
+                account: synthetic_account(),
+                client_id: "synthetic".into(),
+                commands,
+            },
+            publisher: publisher.clone(),
+            venue: v1::ExiVenue::Binance,
+            producer: v1::ProducerIdentity {
+                instance_id: "synthetic".into(),
+            },
+            connector,
+            transport_recovery: PrivateTransportRecovery {
+                authority,
+                origins: Vec::new(),
+            },
+            shutdown,
+            failures: 0,
+        }));
+        (
+            SyntheticSource {
+                shared,
+                reads,
+                events,
+                rounds: rounds_receiver,
+                stop,
+                task,
+            },
+            root,
+        )
+    }
+
+    fn read_delta(
+        before: &BTreeMap<String, u64>,
+        after: &BTreeMap<String, u64>,
+        read: &str,
+    ) -> u64 {
+        after
+            .get(read)
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(before.get(read).copied().unwrap_or(0))
+    }
+
+    /// An order-only round's reads: exactly one open-orders read, and none of
+    /// an account, position or fills read.
+    fn order_only_reads_sound(
+        before: &BTreeMap<String, u64>,
+        after: &BTreeMap<String, u64>,
+    ) -> bool {
+        read_delta(before, after, "execution_operation_list_open_orders") == 1
+            && [
+                "execution_operation_account_snapshot",
+                "execution_operation_positions",
+                "execution_operation_fills",
+            ]
+            .iter()
+            .all(|read| read_delta(before, after, read) == 0)
+    }
+
+    async fn until(mut condition: impl FnMut() -> bool) {
+        for _ in 0..20_000 {
+            if condition() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the source did not reach the state its case waits for");
+    }
+
+    // Rule: a stream event that ends an order starts no round, so a refused
+    // order row it leaves behind does not move the round counter and stays
+    // reported; the scheduled round comes within sixty seconds, reads only the
+    // wallets' open orders and clears the row without moving the counter
+    // (implementation/streams.md). Control: the event's own terminal status is
+    // not a round.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_terminal_status_starts_no_round_and_the_prompt_round_clears_the_row() {
+        let refused = Arc::new(AtomicBool::new(true));
+        let (source, root) = synthetic_source_run(Arc::clone(&refused));
+        until(|| {
+            let state = source.shared.state.lock();
+            state.picture.holds_refused_orders() && !state.picture.accounts.is_empty()
+        })
+        .await;
+        source
+            .send(PrivateSourceEvent::Ready {
+                source: synthetic_source(),
+                generation: 1,
+            })
+            .await;
+        // The session's ready event restarts the round; its completion is the
+        // baseline the stream event must not move.
+        until(|| source.rounds() >= 2).await;
+        let rounds_before = source.rounds();
+        // This case's store answers nothing, so every written fact joins its
+        // queue. Keeping this event's fact already queued stops the queue's
+        // notify from scheduling an ordinary round of its own, so the prompt
+        // floor is the only thing that brings the next round forward.
+        source.shared.state.lock().pending.push_back(PendingFact {
+            scope: synthetic_scope(),
+            payload: Payload::Order(Box::new(synthetic_terminal_order())),
+            identity: FactIdentity {
+                instrument_id: Some(synthetic_instrument().instrument_id),
+                kind: FactKind::Order,
+                keyed: true,
+            },
+            problem: dependency_problem("the store did not answer"),
+        });
+        source
+            .send(PrivateSourceEvent::Frame {
+                source: synthetic_source(),
+                generation: 1,
+                payload: b"terminal-order".to_vec(),
+                authoritative_fill: None,
+                received_at_ms: exi_venues::venue::private_runner::epoch_ms(),
+            })
+            .await;
+        until(|| {
+            source
+                .shared
+                .state
+                .lock()
+                .picture
+                .holds_order(&synthetic_terminal_order())
+        })
+        .await;
+        assert_eq!(
+            source.rounds(),
+            rounds_before,
+            "an accepted terminal status starts no round"
+        );
+        assert_eq!(
+            source.refused_rows(),
+            1,
+            "the stream event leaves the refused row reported"
+        );
+
+        let before = source.reads();
+        refused.store(false, Ordering::SeqCst);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        until(|| source.refused_rows() == 0).await;
+        assert_eq!(
+            source.rounds(),
+            rounds_before,
+            "the prompt round's settlement moves no round counter"
+        );
+        let after = source.reads_since(before);
+        assert!(
+            order_only_reads_sound(&BTreeMap::new(), &after),
+            "the prompt round reads only open orders: {after:?}"
+        );
+        source.stop().await;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Rule: while a refused order row persists, the source holds a sixty-second
+    // cadence of one open-orders read per interval, and reads no balances,
+    // positions or fills (implementation/streams.md). Control: when the row
+    // clears, the ordinary schedule takes over.
+    #[tokio::test(start_paused = true)]
+    async fn a_persisting_refused_row_holds_a_sixty_second_order_only_cadence() {
+        let refused = Arc::new(AtomicBool::new(true));
+        let (source, root) = synthetic_source_run(Arc::clone(&refused));
+        until(|| {
+            let state = source.shared.state.lock();
+            state.picture.holds_refused_orders() && !state.picture.accounts.is_empty()
+        })
+        .await;
+        for _ in 0..2 {
+            let (ready_at, read) = scheduled_round_at(
+                tokio::time::Instant::now() + Duration::from_secs(3_600),
+                tokio::time::Instant::now(),
+                true,
+            );
+            assert_eq!(read, RoundRead::OpenOrders);
+            assert_eq!(
+                ready_at,
+                tokio::time::Instant::now() + Duration::from_secs(60),
+                "a refused row caps the wait at sixty seconds"
+            );
+            let before = source.reads();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            until(|| {
+                source
+                    .reads_since(before)
+                    .contains_key("execution_operation_list_open_orders")
+            })
+            .await;
+            let interval = source.reads_since(before);
+            assert!(
+                order_only_reads_sound(&BTreeMap::new(), &interval),
+                "each interval reads one open-orders page and no account row: {interval:?}"
+            );
+            assert_eq!(source.refused_rows(), 1, "the venue still refuses the row");
+        }
+        let sooner = tokio::time::Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            scheduled_round_at(sooner, tokio::time::Instant::now(), true),
+            (sooner, RoundRead::Projection),
+            "a round the backoff scheduled sooner still runs sooner and reads the projection"
+        );
+        refused.store(false, Ordering::SeqCst);
+        let before = source.reads();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        until(|| source.refused_rows() == 0).await;
+        let interval = source.reads_since(before);
+        assert!(
+            order_only_reads_sound(&BTreeMap::new(), &interval),
+            "the round that refuses nothing reads only open orders: {interval:?}"
+        );
+        let (ready_at, read) = scheduled_round_at(
+            tokio::time::Instant::now() + Duration::from_secs(3_600),
+            tokio::time::Instant::now(),
+            false,
+        );
+        assert_eq!(read, RoundRead::Projection);
+        assert_eq!(
+            ready_at,
+            tokio::time::Instant::now() + Duration::from_secs(3_600),
+            "the floor stops applying once the row is clear"
+        );
+        source.stop().await;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Rule: the cadence case's guard names the failure it is there for. Control:
+    // exactly one open-orders read in the interval passes.
+    #[test]
+    fn a_prompt_round_that_reads_balances_or_fills_trips_its_guard() {
+        let before = BTreeMap::new();
+        let sound = BTreeMap::from([("execution_operation_list_open_orders".to_owned(), 1)]);
+        assert!(order_only_reads_sound(&before, &sound));
+        for read in [
+            "execution_operation_account_snapshot",
+            "execution_operation_positions",
+            "execution_operation_fills",
+        ] {
+            let mut reads = sound.clone();
+            reads.insert(read.to_owned(), 1);
+            assert!(
+                !order_only_reads_sound(&before, &reads),
+                "a prompt round that also reads {read} fails the guard"
+            );
+        }
+        let mut twice = sound.clone();
+        twice.insert("execution_operation_list_open_orders".to_owned(), 2);
+        assert!(
+            !order_only_reads_sound(&before, &twice),
+            "more than one open-orders read in an interval fails the guard"
+        );
     }
 }
