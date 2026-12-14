@@ -19,4 +19,5 @@ records its successor.
 | --- | --- | --- | --- | --- |
 | 0102 | Retry a failed polled feed from a one-second floor | Accepted | #102 | [emp-0102-retry-a-failed-polled-feed-from-a-one-second-floor.md](emp-0102-retry-a-failed-polled-feed-from-a-one-second-floor.md) |
 | 0103 | Keep a private queue's instruments as restart evidence | Accepted | #103 | [emp-0103-keep-a-private-queues-instruments-as-restart-evidence.md](emp-0103-keep-a-private-queues-instruments-as-restart-evidence.md) |
+| 0122 | Verify changes through the shared compile cache | Accepted | #113 | [emp-0122-verify-changes-through-the-shared-compile-cache.md](emp-0122-verify-changes-through-the-shared-compile-cache.md) |
 | 0104 | Report contract-refused fill rows and advance coverage | Accepted | #62 | [emp-0104-report-contract-refused-fill-rows-and-advance-coverage.md](emp-0104-report-contract-refused-fill-rows-and-advance-coverage.md) |
