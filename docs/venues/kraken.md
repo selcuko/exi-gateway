@@ -13,6 +13,19 @@ asset codes. EXI builds its spot WebSocket symbols from `wsname`, converting
 `XBT` to `BTC` and `XDG` to `DOGE`: `BTC/USDT` and `DOGE/USD`.
 Pairs such as `ETH/USDT` keep the same spelling.
 
+## Instrument status
+
+Kraken's [AssetPairs response](https://docs.kraken.com/api-reference/market-data/get-tradable-asset-pairs)
+states a Spot pair's `status`, and its
+[futures instrument response](https://docs.kraken.com/api-reference/instrument-details/get-instruments)
+states a contract's `postOnly` flag. `online`, `limit_only`, `reduce_only` and
+`post_only` stay trading; `cancel_only` and `maintenance` are halted, and an
+expired futures contract is delisted. A `post_only` instrument states
+`restrictions.post_only`: Kraken's
+[error guide](https://docs.kraken.com/exchange/guides/general/errors) says a
+market in post-only mode accepts maker orders, and its futures instruments say
+a post-only market is not suspended.
+
 ## Spot book checksum
 
 Kraken's [AssetPairs response](https://docs.kraken.com/api-reference/market-data/get-tradable-asset-pairs)
@@ -27,6 +40,11 @@ so a consumer cannot carry a spot book across connections by number
 (`public_depth_book_joins_across_connections` is false). A subscription answers
 with a snapshot; after a rollout handover EXI subscribes the book again on the
 successor's connection for that snapshot.
+
+Every Spot book snapshot and update is relayed unchanged. A snapshot whose
+checksum does not match its stated top of book is still relayed; EXI drops the
+reconstructed ladder and reports the symbol's depth feeds broken so each takes
+a fresh snapshot.
 
 The [WebSocket v2 status channel](https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/status)
 reports connection and exchange state. EXI consumes these control updates

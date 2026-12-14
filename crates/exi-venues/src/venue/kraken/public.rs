@@ -333,17 +333,34 @@ impl KrakenFrameDecoder {
             if action == "snapshot" {
                 self.spot_books.remove(&metadata.canonical_symbol);
                 let mut levels = OrderBook::default();
-                levels.try_apply_snapshot(&bids, &asks, Some(retained), |levels| {
-                    validate_checksum(levels, metadata, expected, &mut self.checksum)
-                })?;
-                self.spot_books.insert(
-                    metadata.canonical_symbol.clone(),
-                    BookState {
-                        retained_depth: Some(retained),
-                        levels,
-                        point: NativeBookPoint::new(frame, vec![timestamp.clone()], None),
-                    },
-                );
+                let accepted = levels
+                    .try_apply_snapshot(&bids, &asks, Some(retained), |levels| {
+                        validate_checksum(levels, metadata, expected, &mut self.checksum)
+                    })
+                    .is_ok();
+                if accepted {
+                    self.spot_books.insert(
+                        metadata.canonical_symbol.clone(),
+                        BookState {
+                            retained_depth: Some(retained),
+                            levels,
+                            point: NativeBookPoint::new(frame, vec![timestamp.clone()], None),
+                        },
+                    );
+                } else {
+                    // The venue's snapshot is relayed whatever the ladder says.
+                    // A snapshot that fails its checksum leaves no ladder and
+                    // reports its delta feeds broken, so each recovers from a
+                    // fresh venue snapshot.
+                    for depth in depths.iter().copied() {
+                        self.broken_chains.push(frame_feed_key(
+                            frame,
+                            metadata.canonical_symbol.clone(),
+                            v1::EventFamily::DepthDelta,
+                            depth_parameters(depth),
+                        )?);
+                    }
+                }
             } else {
                 // The venue's update is relayed whatever the ladder says. A
                 // ladder that cannot take it (a checksum mismatch, a crossed
@@ -397,16 +414,33 @@ impl KrakenFrameDecoder {
             let state = self.spot_books.get(&metadata.canonical_symbol);
             for depth in depths {
                 let (family, payload) = if action == "snapshot" {
-                    let view = state
-                        .expect("accepted native snapshot exists")
-                        .levels
-                        .top_levels(depth as usize);
+                    let (bid_levels, ask_levels) = match state {
+                        Some(state) => {
+                            let view = state.levels.top_levels(depth as usize);
+                            (
+                                view.bids().iter().map(contract_level).collect(),
+                                view.asks().iter().map(contract_level).collect(),
+                            )
+                        }
+                        // A refused ladder has no view to project, so the
+                        // venue's own snapshot supplies the requested levels.
+                        None => (
+                            bids.iter()
+                                .take(depth as usize)
+                                .map(contract_level)
+                                .collect(),
+                            asks.iter()
+                                .take(depth as usize)
+                                .map(contract_level)
+                                .collect(),
+                        ),
+                    };
                     (
                         v1::EventFamily::DepthSnapshot,
                         v1::normalized_event_payload::Payload::DepthSnapshot(
                             v1::DepthSnapshotPayload {
-                                bid_levels: view.bids().iter().map(contract_level).collect(),
-                                ask_levels: view.asks().iter().map(contract_level).collect(),
+                                bid_levels,
+                                ask_levels,
                             },
                         ),
                     )
@@ -1370,4 +1404,146 @@ fn rfc3339_timestamp(
         unit: v1::TimeUnit::Nanoseconds as i32,
         kind: kind as i32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::venue::format_venue_decimal;
+
+    fn receive() -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value: 1_792_695_051_112,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Receive as i32,
+        }
+    }
+
+    fn depth_feed(instrument: &v1::InstrumentIdentity, family: v1::EventFamily) -> v1::FeedKey {
+        v1::FeedKey {
+            instrument: Some(instrument.clone()),
+            family: family as i32,
+            parameters: Some(depth_parameters(10)),
+        }
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = u32::MAX;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    /// One checksum component at its catalog precision, with the point and
+    /// leading zeros removed, as Kraken's book checksum guide states.
+    fn checksum_component(at_precision: &str) -> String {
+        at_precision
+            .replace('.', "")
+            .trim_start_matches('0')
+            .to_owned()
+    }
+
+    /// A Kraken Spot snapshot whose checksum does not match is still relayed
+    /// unchanged, and its delta feeds report a break so a fresh snapshot can
+    /// rebuild the ladder.
+    #[test]
+    fn a_snapshot_that_fails_its_checksum_is_still_relayed() {
+        let catalog = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../corpora/kraken/deterministic/spot-asset-pairs.body"
+        ))
+        .expect("the synthetic Kraken catalog is readable");
+        let instrument = crate::venue_registry::kraken::decode_catalog(
+            v1::MarketType::Spot,
+            &catalog,
+            receive(),
+        )
+        .expect("the synthetic Kraken catalog decodes")
+        .instruments
+        .into_iter()
+        .find_map(|record| {
+            record
+                .instrument
+                .filter(|instrument| instrument.venue_symbol == "ETHUSDT")
+        })
+        .expect("the synthetic catalog lists ETHUSDT");
+        let feeds = [
+            depth_feed(&instrument, v1::EventFamily::DepthDelta),
+            depth_feed(&instrument, v1::EventFamily::DepthSnapshot),
+        ];
+        let mut decoder = KrakenFrameDecoder::default();
+        decoder.retain_feeds(&feeds);
+
+        // ETHUSDT states pair_decimals=2 and lot_decimals=8.
+        let expected = crc32(
+            format!(
+                "{}{}{}{}",
+                checksum_component("2000.01"),
+                checksum_component("2.00000000"),
+                checksum_component("2000.00"),
+                checksum_component("1.00000000"),
+            )
+            .as_bytes(),
+        );
+        let body = format!(
+            concat!(
+                r#"{{"channel":"book","type":"snapshot","data":[{{"symbol":"ETH/USDT","#,
+                r#""bids":[{{"price":2000.00,"qty":1.00000000}}],"#,
+                r#""asks":[{{"price":2000.01,"qty":2.00000000}}],"#,
+                r#""checksum":{},"timestamp":"2026-10-22T18:50:48.616108Z"}}]}}"#
+            ),
+            expected.wrapping_add(1)
+        );
+        let received_at = receive();
+        let frame = RawVenueFrame::new(
+            v1::ExiVenue::Kraken,
+            v1::MarketType::Spot,
+            1,
+            &received_at,
+            body.as_bytes(),
+        )
+        .expect("the synthetic Kraken frame is valid");
+        let events = decoder
+            .decode(frame)
+            .expect("a snapshot with a wrong checksum is still relayed");
+        assert_eq!(events.len(), 1, "the venue snapshot must be relayed once");
+        let payload = events[0]
+            .contract()
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.payload.as_ref());
+        let Some(v1::normalized_event_payload::Payload::DepthSnapshot(snapshot)) = payload else {
+            panic!("the relayed frame must be a depth snapshot");
+        };
+        let level = |levels: &[v1::DepthLevel], price: &str, quantity: &str| {
+            assert_eq!(levels.len(), 1);
+            assert_eq!(
+                format_venue_decimal(levels[0].price.as_ref().expect("stated price")).unwrap(),
+                price
+            );
+            assert_eq!(
+                format_venue_decimal(levels[0].quantity.as_ref().expect("stated quantity"))
+                    .unwrap(),
+                quantity
+            );
+        };
+        level(&snapshot.bid_levels, "2000", "1");
+        level(&snapshot.ask_levels, "2000.01", "2");
+        let broken = decoder.take_broken_chains();
+        assert_eq!(broken.len(), 1, "the refused ladder reports one delta feed");
+        assert_eq!(broken[0].family, v1::EventFamily::DepthDelta as i32);
+        assert_eq!(
+            broken[0]
+                .instrument
+                .as_ref()
+                .expect("the broken feed names its instrument")
+                .venue_symbol,
+            "ETHUSDT"
+        );
+    }
 }

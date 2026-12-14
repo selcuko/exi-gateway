@@ -16,7 +16,7 @@ use url::Url;
 const DEFAULT_RECV_WINDOW_MS: u64 = 5_000;
 const MAX_CLOCK_OFFSET_MS: i64 = 10_000;
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
-const IP_BAN_DURATION: Duration = Duration::from_secs(10 * 60);
+pub(super) const IP_BAN_DURATION: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone)]
 pub struct BybitSigner {
@@ -815,7 +815,9 @@ impl BybitScheduledRestClient {
                         tracing::warn!(%error, "failed to record Bybit's own deferral");
                     }
                 }
-                if let Err(error) = self.authority.throttle_authenticated_scope(
+                // A Bybit rate limit is that account's UID limit on one
+                // endpoint, so it does not pace the origin's other endpoints.
+                if let Err(error) = self.authority.throttle_authenticated_endpoint(
                     account,
                     call.market_type(),
                     retry_after.unwrap_or(Duration::from_secs(1)),
