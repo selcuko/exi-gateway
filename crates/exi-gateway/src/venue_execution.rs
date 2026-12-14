@@ -112,6 +112,9 @@ pub(crate) struct FillsCorrection {
     pub problem: Option<v1::Problem>,
     /// Instruments whose read stopped, each with its own problem.
     pub failed: Vec<(CorrectionInstrument, v1::Problem)>,
+    /// Instruments whose window would start before the venue's fills
+    /// history, each with the typed refusal that names the boundary.
+    pub retention: Vec<(CorrectionInstrument, v1::Problem)>,
 }
 
 impl FillsCorrection {
@@ -121,6 +124,7 @@ impl FillsCorrection {
             windows: Vec::new(),
             problem: Some(problem),
             failed: Vec::new(),
+            retention: Vec::new(),
         }
     }
 }
@@ -831,6 +835,7 @@ impl NativeVenueExecution {
                         declared: found.selected.clone(),
                         windows: Vec::new(),
                         problem: None,
+                        retention: Vec::new(),
                         failed: found
                             .selected
                             .iter()
@@ -923,6 +928,7 @@ impl NativeVenueExecution {
                 windows: Vec::new(),
                 problem: None,
                 failed: Vec::new(),
+                retention: Vec::new(),
             },
             unresolved_assets: BTreeMap::new(),
             evidence_problem: None,
@@ -1087,7 +1093,13 @@ impl NativeVenueExecution {
         account: &v1::AccountIdentity,
         request: &v1::GetFillsWindowRequest,
         mut observe: F,
-    ) -> (bool, Option<v1::Problem>, Vec<v1::RowRefusal>, bool)
+    ) -> (
+        bool,
+        Option<v1::Problem>,
+        Option<v1::Problem>,
+        Vec<v1::RowRefusal>,
+        bool,
+    )
     where
         F: FnMut(v1::FillsWindowBatch) -> Fut,
         Fut: std::future::Future<Output = Result<(), v1::Problem>>,
@@ -1096,6 +1108,7 @@ impl NativeVenueExecution {
             return (
                 false,
                 Some(dependency_problem("fill window has no read context")),
+                None,
                 Vec::new(),
                 false,
             );
@@ -1120,7 +1133,18 @@ impl NativeVenueExecution {
         let problem = fills
             .problem
             .or_else(|| fills.failed.into_iter().next().map(|(_, problem)| problem));
-        (observed, problem, refused_rows, native_entries_only)
+        let read_problem = fills
+            .retention
+            .into_iter()
+            .next()
+            .map(|(_, problem)| problem);
+        (
+            observed,
+            problem,
+            read_problem,
+            refused_rows,
+            native_entries_only,
+        )
     }
 
     async fn correct_fills<F, Fut>(
@@ -1185,6 +1209,7 @@ impl NativeVenueExecution {
             windows: Vec::new(),
             problem: None,
             failed: Vec::new(),
+            retention: Vec::new(),
         };
         for selection in &selected {
             let read = self
@@ -1204,6 +1229,7 @@ impl NativeVenueExecution {
                     },
                     &mut observe,
                     &mut correction.windows,
+                    &mut correction.retention,
                 )
                 .await;
             if let Err(problem) = read {
@@ -1239,6 +1265,7 @@ impl NativeVenueExecution {
         read: InstrumentFillsRead<'_>,
         observe: &mut F,
         windows: &mut Vec<v1::FillsWindowBatch>,
+        retention: &mut Vec<(CorrectionInstrument, v1::Problem)>,
     ) -> Result<(), v1::Problem>
     where
         F: FnMut(v1::FillsWindowBatch) -> Fut,
@@ -1287,6 +1314,34 @@ impl NativeVenueExecution {
         // not timestamp arithmetic, removes repeated venue facts.
         if named.is_none() {
             start_ms = start_ms.saturating_sub(1_000).max(0);
+        }
+        // The venue's documented fills history starts at a boundary. A
+        // window that would start before it reads from the boundary instead,
+        // because the venue never served the difference, and the instrument's
+        // read reports the refusal, which no retry moves. A named window
+        // keeps the consumer's requested start and carries the refusal
+        // beside its answer.
+        let retention_boundary = self
+            .declaration
+            .market(v1::MarketType::try_from(selection.instrument.market_type).unwrap_or_default())
+            .and_then(|market| market.fills_history_retention)
+            .and_then(|declared| declared.boundary_ms(end_ms));
+        if let Some(boundary) = retention_boundary.filter(|boundary| start_ms < *boundary) {
+            if named.is_none() {
+                start_ms = boundary;
+            }
+            retention.push((
+                selection.clone(),
+                exi_venues::venue::language::fills_history_refusal_problem(
+                    selection.instrument.clone(),
+                    v1::Timestamp {
+                        epoch_value: boundary,
+                        unit: v1::TimeUnit::Milliseconds as i32,
+                        kind: v1::TimestampKind::Producer as i32,
+                    },
+                    "the venue's fills history starts at the reported boundary; the read covers the retained range",
+                ),
+            ));
         }
         let mut intervals = Vec::new();
         while start_ms < end_ms {

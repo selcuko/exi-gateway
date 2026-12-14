@@ -260,12 +260,14 @@ pub(super) fn finish_order_round(shared: &SourceShared) {
 /// row it refused. Each part keeps its own reason; the source stays current.
 fn round_problem(
     fills: Option<v1::Problem>,
+    retention: &[(CorrectionInstrument, v1::Problem)],
     failed: &[(CorrectionInstrument, v1::Problem)],
     inexpressible: &[(CorrectionInstrument, usize, v1::Problem)],
     refused_rows: &[(i32, &'static str, v1::Problem)],
 ) -> Option<v1::Problem> {
     let mut problem = fills
         .as_ref()
+        .or_else(|| retention.first().map(|(_, problem)| problem))
         .or_else(|| failed.first().map(|(_, problem)| problem))
         .or_else(|| inexpressible.first().map(|(_, _, problem)| problem))
         .or_else(|| refused_rows.first().map(|(_, _, problem)| problem))?
@@ -273,6 +275,23 @@ fn round_problem(
     let mut details = Vec::new();
     if let Some(fills) = fills {
         details.push(fills.detail);
+    }
+    if !retention.is_empty() {
+        let refused = retention
+            .iter()
+            .map(|(selection, problem)| {
+                format!(
+                    "{} in wallet {}: {}",
+                    selection.instrument.instrument_id,
+                    wallet_name(selection.scope.wallet),
+                    problem.detail
+                )
+            })
+            .collect::<Vec<_>>();
+        details.push(format!(
+            "fills history starts at the venue's boundary for {}; coverage begins there",
+            refused.join("; ")
+        ));
     }
     if !failed.is_empty() {
         let stopped = failed
@@ -571,6 +590,15 @@ pub(super) async fn apply_correction(
         .map(|(selection, _)| selection.clone())
         .collect();
     let mut failed = read.fills.failed;
+    // Instruments whose window started before the venue's fills history. The
+    // retained range answered them, so their pre-boundary evidence retires
+    // with the reported refusal instead of waiting for a window that can
+    // never cover it, and no backoff retries a boundary that does not move.
+    let retention = read.fills.retention;
+    let retention_answered: Vec<CorrectionInstrument> = retention
+        .iter()
+        .map(|(selection, _)| selection.clone())
+        .collect();
     let mut unrecorded_instruments: Vec<CorrectionInstrument> = Vec::new();
     let mut covered: Vec<(CorrectionInstrument, v1::Timestamp, v1::Timestamp)> = Vec::new();
     // The complete windows with no refusal a later read may still express,
@@ -878,7 +906,8 @@ pub(super) async fn apply_correction(
                 }
                 None => answered_here && !unanswered.contains(selection),
             };
-            let kept = stopped.contains(selection) || !read_through;
+            let retired = retention_answered.contains(selection);
+            let kept = stopped.contains(selection) || (!read_through && !retired);
             if !kept {
                 cleared.push(selection.clone());
             }
@@ -942,6 +971,7 @@ pub(super) async fn apply_correction(
         problem: store_unanswered(shared),
         coverage_problem: round_problem(
             read.fills.problem.or(read.evidence_problem),
+            &retention,
             &failed,
             &inexpressible,
             &refused_rows,
@@ -1263,6 +1293,7 @@ mod tests {
                 windows: Vec::new(),
                 problem: None,
                 failed: Vec::new(),
+                retention: Vec::new(),
             },
             unresolved_assets: BTreeMap::new(),
             evidence_problem: None,
@@ -1500,6 +1531,7 @@ mod tests {
                     native_sel.clone(),
                     dependency_problem("native entry acquisition did not establish bounded source-window exhaustion"),
                 )],
+                retention: Vec::new(),
             },
             unresolved_assets: BTreeMap::new(),
             evidence_problem: None,
@@ -1532,6 +1564,7 @@ mod tests {
                 ],
                 problem: None,
                 failed: Vec::new(),
+                retention: Vec::new(),
             },
             unresolved_assets: BTreeMap::new(),
             evidence_problem: None,
@@ -1598,6 +1631,105 @@ mod tests {
         }));
     }
 
+    // Rule: a window that starts before the venue's fills history answers the
+    // retained range only; the pre-boundary fact the queue dropped retires
+    // with the typed refusal that names the boundary, even though no window
+    // this round read can cover the fact it names
+    // (implementation/streams.md). Module/interface: `apply_correction` over
+    // `OverflowFile` on disk. Control: the refusal is the round's coverage
+    // problem, typed with the instrument and the boundary; the stopped
+    // backoff is the store-backed tier's proof.
+    #[tokio::test]
+    async fn a_retention_refusal_retires_pre_boundary_overflow_evidence() {
+        let root = std::env::temp_dir().join(format!(
+            "exi-round-retention-{}-{}",
+            std::process::id(),
+            epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let retired_sel = selection("instrument://coinbase/spot/BTC-USD");
+        let account = retired_sel.scope.account.clone().unwrap();
+        let publisher = round_publisher(account);
+        let shared = round_shared(&root);
+        {
+            let mut state = shared.state.lock();
+            state.round_started_ms = 5_000;
+            state.overflow.instruments = vec![OverflowInstrument {
+                oldest: "fill fill-1".into(),
+                ..evidence(retired_sel.clone(), Some(time(1_000)), false)
+            }];
+            state.write_overflow(&[]);
+        }
+        // The venue's fills history starts at 1_500: the window reads the
+        // retained range and reports the refusal beside it.
+        let read = AccountProjectionRead {
+            snapshots: Vec::new(),
+            open_orders: Vec::new(),
+            refused_orders: Vec::new(),
+            refused_positions: BTreeMap::new(),
+            absences: Vec::new(),
+            fills: FillsCorrection {
+                declared: vec![retired_sel.clone()],
+                windows: vec![v1::FillsWindowBatch {
+                    account_scope: Some(retired_sel.scope.clone()),
+                    instrument: Some(retired_sel.instrument.clone()),
+                    start_time: Some(time(1_500)),
+                    end_time_exclusive: Some(time(2_000)),
+                    native_entries_only: false,
+                    freshness: None,
+                    ..Default::default()
+                }],
+                problem: None,
+                failed: Vec::new(),
+                retention: vec![(
+                    retired_sel.clone(),
+                    exi_venues::venue::language::fills_history_refusal_problem(
+                        retired_sel.instrument.clone(),
+                        time(1_500),
+                        "the venue's fills history starts at the reported boundary",
+                    ),
+                )],
+            },
+            unresolved_assets: BTreeMap::new(),
+            evidence_problem: None,
+        };
+        let outcome = apply_correction(&shared, &publisher, read).await;
+        {
+            let state = shared.state.lock();
+            assert!(
+                state.overflow.instruments.is_empty(),
+                "the pre-boundary evidence retires with the refusal"
+            );
+        }
+        let reported = outcome
+            .coverage_problem
+            .expect("the refusal is the round's coverage problem");
+        assert_eq!(reported.category, v1::ProblemCategory::Capability as i32);
+        assert_eq!(
+            reported.retry_disposition,
+            v1::RetryDisposition::Terminal as i32
+        );
+        assert_eq!(
+            reported.instrument.as_deref(),
+            Some(&retired_sel.instrument)
+        );
+        assert_eq!(
+            reported
+                .fills_history_refusal
+                .as_ref()
+                .map(|refusal| refusal.reason),
+            Some(v1::HistoricalRefusalReason::OutsideVenueRetention as i32)
+        );
+        assert!(
+            reported.detail.contains("coverage begins there"),
+            "the report names the retained range's start: {}",
+            reported.detail
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     // Rule: a round reports a fill row the record will never express on its
     // coverage problem, naming the instrument and the row's reason, while the
     // instrument's coverage advances. Module/interface: `round_problem`.
@@ -1606,9 +1738,10 @@ mod tests {
     #[test]
     fn a_row_the_record_will_never_express_is_reported_without_stopping_coverage() {
         let selection = kraken_selection();
-        assert!(round_problem(None, &[], &[], &[]).is_none());
+        assert!(round_problem(None, &[], &[], &[], &[]).is_none());
         let reported = round_problem(
             None,
+            &[],
             &[],
             &[(
                 selection.clone(),
@@ -1643,9 +1776,10 @@ mod tests {
         let stop = refusal(v1::RetryDisposition::Terminal)
             .problem
             .expect("the refusal names its reason");
-        assert!(round_problem(None, &[], &[], &[]).is_none());
+        assert!(round_problem(None, &[], &[], &[], &[]).is_none());
         let reported = round_problem(
             None,
+            &[],
             &[],
             &[],
             &[
@@ -1673,6 +1807,7 @@ mod tests {
         };
         let both = round_problem(
             Some(fills),
+            &[],
             &[],
             &[],
             &[(v1::WalletKind::Spot as i32, "account", stop)],
@@ -1732,6 +1867,7 @@ mod tests {
                 windows: Vec::new(),
                 problem: None,
                 failed: Vec::new(),
+                retention: Vec::new(),
             },
             unresolved_assets: BTreeMap::new(),
             evidence_problem: None,

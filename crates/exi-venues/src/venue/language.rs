@@ -1117,7 +1117,7 @@ pub fn fills_history_refusal_problem(
         detail,
         v1::RetryDisposition::Terminal,
     );
-    result.instrument = Some(instrument);
+    result.instrument = Some(Box::new(instrument));
     result.fills_history_refusal = Some(Box::new(v1::FillsHistoryRefusal {
         reason: v1::HistoricalRefusalReason::OutsideVenueRetention as i32,
         oldest_retained_time: Some(oldest_retained_time),

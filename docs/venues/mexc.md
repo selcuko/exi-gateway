@@ -313,6 +313,11 @@ read returns only that registered client-ID space; position, ledger and transfer
 histories require a whole-account read because their rows carry no ownership
 provenance.
 
+The spot account trade list keeps the last month, so a fills recovery whose
+window starts earlier reads from that boundary and reports the typed refusal
+naming the first instant the venue still serves. The futures deal-history
+reads publish no retention boundary, so none is claimed for futures.
+
 Position history preserves native closure prices, contract counts and stated
 realized PnL in USDT. The account ledger exposes the futures asset-transfer
 successful records with their IN/OUT direction, state and native IDs. It does not invent

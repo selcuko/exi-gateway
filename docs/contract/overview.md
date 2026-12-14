@@ -86,6 +86,12 @@ Validation requires a known refusal reason, a valid timestamp when present,
 and a containing problem with category `CAPABILITY` and retry disposition
 `TERMINAL`.
 
+`Problem.fills_history_refusal` identifies the same refusal for a fills read:
+the recovery window starts before the venue's documented fills history,
+`oldest_retained_time` states the boundary, and `Problem.instrument` names
+the instrument the problem is about. A completed fills window carries its own
+read problem beside its record freshness.
+
 Existing problem numbers remain stable. Historical Kline problem 7651 still
 names an old candle window, and funding history keeps its existing capability
 problem number. Consumers distinguish retention through the typed reason, not

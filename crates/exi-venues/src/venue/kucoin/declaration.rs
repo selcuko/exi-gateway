@@ -7,8 +7,8 @@ use exi_contract::v1;
 
 use crate::config_types::VenueDefinition;
 use crate::venue::declaration::{
-    CatalogPaging, ClientOrderIdRule, DepthContinuity, DepthSequence, MarketDeclaration, RestPath,
-    RestRateDeclaration, StaleDeltaRule, VenueDeclaration,
+    CatalogPaging, ClientOrderIdRule, DepthContinuity, DepthSequence, FillsHistoryRetention,
+    MarketDeclaration, RestPath, RestRateDeclaration, StaleDeltaRule, VenueDeclaration,
 };
 
 /// KuCoin's published futures statistics inventory.
@@ -136,6 +136,9 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 3,
         kline_page_cap: None,
         kline_retention_candles: None,
+        // Spot trade history keeps filled orders for seven days:
+        // kucoin.com/docs-new/rest/spot-trading/orders/get-trade-history.md.
+        fills_history_retention: Some(FillsHistoryRetention::Days(7)),
         depth: DEPTH,
     },
     MarketDeclaration {
@@ -152,6 +155,9 @@ const MARKETS: &[MarketDeclaration] = &[
         // Classic futures candles are capped at 200 by the current guide.
         kline_page_cap: Some(200),
         kline_retention_candles: None,
+        // Futures trade history retains up to three months:
+        // kucoin.com/docs-new/rest/futures-trading/orders/get-trade-history.md.
+        fills_history_retention: Some(FillsHistoryRetention::CalendarMonths(3)),
         depth: DEPTH,
     },
 ];

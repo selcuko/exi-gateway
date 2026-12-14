@@ -193,6 +193,10 @@ parent client ID is submitted; replies report that the venue assigns child
 client IDs and retain only child identities the venue states. Gateway placement
 and edit replies send returned order facts and fills through EXI's existing
 recorder, with row refusals and recording problems exposed to the caller.
+Advanced Trade's fills read publishes no retention boundary, so none is
+claimed for spot. The Global fills read asks the venue's indefinitely
+persisted historical archive first, so no boundary is claimed for futures
+either.
 Spot placement and edit replies acknowledge submission without an order state
 or fill. The table records the native mappings:
 

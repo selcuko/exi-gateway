@@ -223,6 +223,12 @@ distinct from parent IDs. Ledger and position-history event kinds have no
 admitted native stream here. Risk/greeks and unrepresentable algo products
 remain outside these typed payloads.
 
+Fills history retrieves the last three months
+([transaction details](https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-months)),
+so a fills recovery whose window starts earlier reads from that boundary and
+reports the typed refusal naming the first instant the venue still serves.
+Spot and swap reads use the same endpoint.
+
 Withdrawals, address generation, sub-account/key management, cross-account
 transfers, earn, new loan/convert products, options/delivery execution, bots
 and institutional groups remain unsupported. Dedicated OKX account

@@ -318,6 +318,11 @@ order ID (`orderLinkId`). Each native page requests at most the venue's
 reads follow the returned cursor. When both IDs are supplied, Bybit gives
 `orderId` priority.
 
+The shared execution endpoint serves two years of trade history, so a fills
+recovery whose window starts earlier reads from that boundary and reports the
+typed refusal naming the first instant the venue still serves. Both spot and
+linear reads use the endpoint.
+
 Bybit defines [`Triggered`](https://bybit-exchange.github.io/docs/v5/enum#orderstatus)
 as the conditional order's transition from `Untriggered` to `New`. EXI reports
 that order as `LIVE`, retaining `Triggered` in `venue_status`, because it can

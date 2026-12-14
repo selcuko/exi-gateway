@@ -173,8 +173,60 @@ contract_rules!(problem_rules, v1::Problem, problem(), v, {
     "retry disposition is known" => { v.retry_disposition = 999; },
     "retry duration is validated" => { v.retry_after = Some(Box::default()); },
     "field violations are validated" => { v.field_violations.push(v1::FieldViolation::default()); },
-    "incident is validated" => { v.authenticated_transport_incident = Some(Box::default()); }
+    "incident is validated" => { v.authenticated_transport_incident = Some(Box::default()); },
+    "instrument is validated" => { v.instrument = Some(Box::new(v1::InstrumentIdentity::default())); },
+    "fills refusal is validated" => { v.fills_history_refusal = Some(Box::default()); },
+    "fills refusal reason is known" => {
+        v.fills_history_refusal = Some(Box::new(v1::FillsHistoryRefusal {
+            reason: 999,
+            oldest_retained_time: None,
+        }));
+    },
+    "fills refusal is terminal capability" => {
+        v.fills_history_refusal = Some(Box::new(v1::FillsHistoryRefusal {
+            reason: v1::HistoricalRefusalReason::OutsideVenueRetention as i32,
+            oldest_retained_time: None,
+        }));
+    },
+    "fills refusal time is validated" => {
+        v.fills_history_refusal = Some(Box::new(v1::FillsHistoryRefusal {
+            reason: v1::HistoricalRefusalReason::OutsideVenueRetention as i32,
+            oldest_retained_time: Some(v1::Timestamp::default()),
+        }));
+    }
 });
+#[test]
+fn a_typed_fills_refusal_validates_with_its_instrument_and_boundary() {
+    let problem = v1::Problem {
+        error_id: 1,
+        category: v1::ProblemCategory::Capability as i32,
+        title: "fills read starts before the venue's history".into(),
+        detail: "the venue's fills history starts at the reported boundary".into(),
+        retry_disposition: v1::RetryDisposition::Terminal as i32,
+        instrument: Some(Box::new(instrument(
+            v1::ExiVenue::Binance,
+            v1::MarketType::Futures,
+        ))),
+        fills_history_refusal: Some(Box::new(v1::FillsHistoryRefusal {
+            reason: v1::HistoricalRefusalReason::OutsideVenueRetention as i32,
+            oldest_retained_time: Some(timestamp(1, v1::TimestampKind::Producer)),
+        })),
+        ..Default::default()
+    };
+    problem
+        .validate_contract()
+        .expect("a typed fills refusal validates");
+    let unknown_boundary = v1::Problem {
+        fills_history_refusal: Some(Box::new(v1::FillsHistoryRefusal {
+            reason: v1::HistoricalRefusalReason::OutsideVenueRetention as i32,
+            oldest_retained_time: None,
+        })),
+        ..problem
+    };
+    unknown_boundary
+        .validate_contract()
+        .expect("the boundary is absent when the venue does not publish it");
+}
 contract_rules!(row_refusal_rules, v1::RowRefusal, v1::RowRefusal { row: "{}".into(), instrument: None, problem: Some(problem()) }, v, {
     "row is nonempty" => { v.row.clear(); },
     "problem is required" => { v.problem = None; },

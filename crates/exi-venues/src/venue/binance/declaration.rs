@@ -7,8 +7,8 @@ use exi_contract::v1;
 
 use crate::config_types::VenueDefinition;
 use crate::venue::declaration::{
-    CatalogPaging, ClientOrderIdRule, DepthSequence, MarketDeclaration, RestPath,
-    RestRateDeclaration, StaleDeltaRule, VenueDeclaration,
+    CatalogPaging, ClientOrderIdRule, DepthSequence, FillsHistoryRetention, MarketDeclaration,
+    RestPath, RestRateDeclaration, StaleDeltaRule, VenueDeclaration,
 };
 
 /// Public API inventory used for cells Binance does not offer on Spot.
@@ -154,6 +154,7 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 1,
         kline_page_cap: None,
         kline_retention_candles: None,
+        fills_history_retention: None,
         depth: DEPTH,
     },
     MarketDeclaration {
@@ -169,6 +170,9 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 1,
         kline_page_cap: None,
         kline_retention_candles: None,
+        // "Only support querying trade in the past 3 months":
+        // developers.binance.com/docs/derivatives/usd-s-margined-futures/market-data/rest-api.
+        fills_history_retention: Some(FillsHistoryRetention::CalendarMonths(3)),
         depth: DEPTH,
     },
 ];
