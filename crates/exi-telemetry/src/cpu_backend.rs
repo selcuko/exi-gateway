@@ -129,3 +129,62 @@ fn stack_frame(symbol: Symbol) -> StackFrame {
         .to_owned();
     StackFrame::new(None, Some(name), Some(file), None, None, symbol.lineno)
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::{Duration, Instant};
+
+    #[inline(never)]
+    fn sampled_leaf_work(mut acc: u64) -> u64 {
+        for _ in 0..50_000 {
+            acc = acc.wrapping_mul(6364136223846793005).wrapping_add(1);
+            black_box(acc);
+        }
+        black_box(acc)
+    }
+
+    #[inline(never)]
+    fn sampled_caller_work(duration: Duration) -> u64 {
+        let start = Instant::now();
+        let mut acc = 1_u64;
+        while start.elapsed() < duration {
+            acc = black_box(sampled_leaf_work(acc));
+        }
+        black_box(acc)
+    }
+
+    // Rule: macOS frame-pointer CPU profiling captures the interrupted
+    // instruction pointer as the innermost frame rather than skipping the leaf
+    // function.
+    // Module/interface: `pprof` frame-pointer unwinder via `ProfilerGuardBuilder`.
+    #[test]
+    fn macos_frame_pointer_profile_captures_interrupted_leaf_frame() {
+        let guard = ProfilerGuardBuilder::default()
+            .frequency(999)
+            .build()
+            .expect("profiler guard starts");
+        let _ = sampled_caller_work(Duration::from_millis(250));
+        let report = guard.report().build().expect("profile report builds");
+
+        let mut saw_leaf_at_innermost = false;
+        let mut total_samples = 0_isize;
+        for (frames, count) in &report.data {
+            total_samples += *count;
+            let names: Vec<String> = frames.frames.iter().flatten().map(Symbol::name).collect();
+            if names
+                .first()
+                .is_some_and(|n| n.contains("sampled_leaf_work"))
+                && names.iter().any(|n| n.contains("sampled_caller_work"))
+            {
+                saw_leaf_at_innermost = true;
+            }
+        }
+        assert!(total_samples > 0, "expected at least one CPU sample");
+        assert!(
+            saw_leaf_at_innermost,
+            "expected sampled_leaf_work at frame 0 with sampled_caller_work in the call stack"
+        );
+    }
+}

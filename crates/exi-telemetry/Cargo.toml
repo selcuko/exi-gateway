@@ -23,5 +23,7 @@ tracing-subscriber = { version = "=0.3.23", default-features = false, features =
 
 # Apple's arm64 ABI keeps a frame record in every frame, so pprof-rs walks frame
 # pointers there instead of calling the system unwinder from its signal handler.
+# The vendored pprof-rs crate emits the interrupted instruction pointer before
+# walking the frame-pointer chain so leaf frames are preserved.
 [target.aarch64-apple-darwin.dependencies]
 pprof = { version = "=0.15.0", default-features = false, features = ["frame-pointer"] }

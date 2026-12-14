@@ -1,7 +1,10 @@
 [workspace]
 members = ["crates/*"]
-# The vendored tungstenite is a patched dependency, not a workspace crate.
-exclude = ["crates/exi-venues/vendor/tungstenite"]
+# The vendored crates are patched dependencies, not workspace crates.
+exclude = [
+    "crates/exi-venues/vendor/tungstenite",
+    "crates/exi-telemetry/vendor/pprof",
+]
 resolver = "2"
 
 # One version for every package: the server, the published crates and the
@@ -98,7 +101,9 @@ strip = false
 debug = 2
 
 # tungstenite 0.30.0 with its open permessage-deflate pull request, for EXI's
-# public sessions. Removed once an upstream tungstenite release carries the
-# extension.
+# public sessions, and pprof 0.15.0 with async-signal-safe interrupted-PC
+# capture in its frame-pointer unwinder for macOS CPU profiles. Removed once
+# upstream releases carry each fix.
 [patch.crates-io]
 tungstenite = { path = "crates/exi-venues/vendor/tungstenite" }
+pprof = { path = "crates/exi-telemetry/vendor/pprof" }
