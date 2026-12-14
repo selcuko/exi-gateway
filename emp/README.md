@@ -28,3 +28,4 @@ records its successor.
 | 0122 | Verify changes through the shared compile cache | Accepted | #113 | [emp-0122-verify-changes-through-the-shared-compile-cache.md](emp-0122-verify-changes-through-the-shared-compile-cache.md) |
 | 0123 | A prompt order-only correction while a refused order row is held | Accepted | #134 | [emp-0123-a-prompt-order-only-correction-while-a-refused-order-row-is-held.md](emp-0123-a-prompt-order-only-correction-while-a-refused-order-row-is-held.md) |
 | 0124 | Push a book view's snapshot without cloning the full raw book | Accepted | #141 | [emp-0124-push-a-book-views-snapshot-without-cloning-the-full-raw-book.md](emp-0124-push-a-book-views-snapshot-without-cloning-the-full-raw-book.md) |
+| 0127 | Validate a staged snapshot's header and read its coverage in place | Accepted | #151 | [emp-0127-validate-a-staged-snapshots-header-and-read-its-coverage-in-place.md](emp-0127-validate-a-staged-snapshots-header-and-read-its-coverage-in-place.md) |
