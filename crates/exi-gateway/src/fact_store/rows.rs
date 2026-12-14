@@ -740,6 +740,8 @@ pub(super) fn order_execution_constraint_name(constraint: i32) -> Result<String,
         v1::OrderExecutionConstraint::Ioc => "IOC",
         v1::OrderExecutionConstraint::Fok => "FOK",
         v1::OrderExecutionConstraint::PostOnly => "POST_ONLY",
+        v1::OrderExecutionConstraint::Rpi => "RPI",
+        v1::OrderExecutionConstraint::Gtd => "GTD",
         v1::OrderExecutionConstraint::Unspecified => unreachable!("refused above"),
     }
     .to_owned())
@@ -753,6 +755,8 @@ pub(super) fn order_execution_constraint_from_name(
         "IOC" => v1::OrderExecutionConstraint::Ioc,
         "FOK" => v1::OrderExecutionConstraint::Fok,
         "POST_ONLY" => v1::OrderExecutionConstraint::PostOnly,
+        "RPI" => v1::OrderExecutionConstraint::Rpi,
+        "GTD" => v1::OrderExecutionConstraint::Gtd,
         other => {
             return Err(invalid(format!(
                 "stored execution constraint {other} is unknown"

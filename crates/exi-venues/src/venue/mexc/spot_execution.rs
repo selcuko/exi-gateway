@@ -122,6 +122,8 @@ impl MexcSpotExecutionCodec {
                     v1::OrderExecutionConstraint::Gtc => "LIMIT",
                     v1::OrderExecutionConstraint::Ioc
                     | v1::OrderExecutionConstraint::Fok
+                    | v1::OrderExecutionConstraint::Rpi
+                    | v1::OrderExecutionConstraint::Gtd
                     | v1::OrderExecutionConstraint::Unspecified => {
                         return Err(MexcSpotExecutionCodecError::Unsupported(
                             "spot limit constraint",

@@ -334,9 +334,13 @@ order history and command readbacks read each row by one rule. A row's
 `orderType` is its order type; on a conditional or TP/SL row it is the type of
 the order Bybit places once the trigger fires
 ([open orders](https://bybit-exchange.github.io/docs/v5/order/open-order#response-parameters)).
-A `Limit` row carries its `price` and `timeInForce`. A `Market` row carries
-neither: Bybit matches a market order as an IOC limit order at a protection
-price and states both on the row
+A `Limit` row carries its `price` and `timeInForce`. A `Limit` row with
+`timeInForce` `RPI` (retail price improvement, a post-only order excluded from
+Open-API matching) decodes as `ORDER_EXECUTION_CONSTRAINT_RPI`, kept distinct
+from `ORDER_EXECUTION_CONSTRAINT_POST_ONLY`
+([time in force](https://bybit-exchange.github.io/docs/v5/enum#timeinforce)).
+A `Market` row carries neither: Bybit matches a market order as an IOC limit
+order at a protection price and states both on the row
 ([place order](https://bybit-exchange.github.io/docs/v5/order/create-order#request-parameters)).
 Until it triggers, a conditional or TP/SL order is held under its own IDs with
 status `Untriggered`, and EXI reports it live with that venue status. The order

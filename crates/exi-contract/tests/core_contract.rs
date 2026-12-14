@@ -5872,3 +5872,63 @@ failure_result_rules!(
     Registration,
     namespace_registration()
 );
+
+// Rule: `ORDER_EXECUTION_CONSTRAINT_RPI` carries no expiry and
+// `ORDER_EXECUTION_CONSTRAINT_GTD` requires a `SourceEvent` `expires_at`;
+// every other constraint and market/foreign order forbids `expires_at`.
+// Module/interface: `OrderRecord::validate_contract`.
+#[test]
+fn order_record_rpi_and_gtd_expiry_rules() {
+    let base = || v1::OrderRecord {
+        order: Some(v1::OrderReference {
+            account_scope: Some(scope()),
+            instrument: Some(instrument(v1::ExiVenue::Binance, v1::MarketType::Spot)),
+            client_order_id: Some("bn_a2_BTCUSDT_t0123456789abcdef".into()),
+            exchange_order_id: Some("100".into()),
+        }),
+        side: Some(v1::OrderSide::Buy as i32),
+        order_type: Some(v1::OrderType::Limit as i32),
+        original_size: Some(order_size()),
+        price: Some(decimal("100")),
+        execution_constraint: Some(v1::OrderExecutionConstraint::Gtc as i32),
+        expires_at: None,
+        state: v1::OrderState::Live as i32,
+        observed_at: Some(v1::Timestamp {
+            epoch_value: 1_700_000_000_000,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Producer as i32,
+        }),
+        ..Default::default()
+    };
+    let expiry = v1::Timestamp {
+        epoch_value: 1_700_086_400_000,
+        unit: v1::TimeUnit::Milliseconds as i32,
+        kind: v1::TimestampKind::SourceEvent as i32,
+    };
+
+    let mut rpi = base();
+    rpi.execution_constraint = Some(v1::OrderExecutionConstraint::Rpi as i32);
+    rpi.validate_contract()
+        .expect("RPI without expiry is valid");
+    rpi.expires_at = Some(expiry.clone());
+    assert!(rpi.validate_contract().is_err(), "RPI forbids expires_at");
+
+    let mut gtd = base();
+    gtd.execution_constraint = Some(v1::OrderExecutionConstraint::Gtd as i32);
+    assert!(gtd.validate_contract().is_err(), "GTD requires expires_at");
+    gtd.expires_at = Some(expiry.clone());
+    gtd.validate_contract()
+        .expect("GTD with SourceEvent expiry is valid");
+    gtd.expires_at = Some(v1::Timestamp {
+        kind: v1::TimestampKind::Producer as i32,
+        ..expiry.clone()
+    });
+    assert!(
+        gtd.validate_contract().is_err(),
+        "GTD expires_at must be SourceEvent"
+    );
+
+    let mut gtc = base();
+    gtc.expires_at = Some(expiry);
+    assert!(gtc.validate_contract().is_err(), "GTC forbids expires_at");
+}

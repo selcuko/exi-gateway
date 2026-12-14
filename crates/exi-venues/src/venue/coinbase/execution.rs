@@ -144,6 +144,9 @@ pub(super) fn place_plan(request: &v1::PlaceOrderRequest) -> Result<SpotPlan, Pr
                 }
                 v1::OrderExecutionConstraint::Ioc => json!({"sor_limit_ioc":options}),
                 v1::OrderExecutionConstraint::Fok => json!({"limit_limit_fok":options}),
+                v1::OrderExecutionConstraint::Rpi | v1::OrderExecutionConstraint::Gtd => {
+                    return Err(ProtocolError::Unestablished("unsupported limit constraint"))
+                }
                 v1::OrderExecutionConstraint::Unspecified => {
                     return Err(ProtocolError::Malformed("limit constraint"))
                 }

@@ -1090,6 +1090,11 @@ fn constraint(value: Option<i32>) -> Result<&'static str, OkxExecutionCodecError
         v1::OrderExecutionConstraint::Ioc => Ok("ioc"),
         v1::OrderExecutionConstraint::Fok => Ok("fok"),
         v1::OrderExecutionConstraint::PostOnly => Ok("post_only"),
+        v1::OrderExecutionConstraint::Rpi | v1::OrderExecutionConstraint::Gtd => {
+            Err(OkxExecutionCodecError::Unsupported(
+                "execution constraint is not supported for order placement",
+            ))
+        }
         v1::OrderExecutionConstraint::Unspecified => Err(OkxExecutionCodecError::Unsupported(
             "unspecified execution constraint",
         )),

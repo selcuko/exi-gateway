@@ -171,6 +171,8 @@ impl MexcFuturesExecutionCodec {
                     v1::OrderExecutionConstraint::Gtc => 1,
                     v1::OrderExecutionConstraint::Ioc
                     | v1::OrderExecutionConstraint::Fok
+                    | v1::OrderExecutionConstraint::Rpi
+                    | v1::OrderExecutionConstraint::Gtd
                     | v1::OrderExecutionConstraint::Unspecified => {
                         return Err(MexcFuturesExecutionCodecError::Unsupported(
                             "futures limit constraint",

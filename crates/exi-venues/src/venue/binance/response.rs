@@ -1215,6 +1215,8 @@ pub(super) struct OrderWire {
     #[serde(default)]
     pub(super) time_in_force: Option<String>,
     #[serde(default)]
+    pub(super) good_till_date: Option<i64>,
+    #[serde(default)]
     pub(super) update_time: Option<i64>,
     #[serde(default)]
     pub(super) transact_time: Option<i64>,
@@ -1270,6 +1272,8 @@ struct CancelReplaceOrderWire {
     #[serde(default)]
     time_in_force: Option<String>,
     #[serde(default)]
+    good_till_date: Option<i64>,
+    #[serde(default)]
     update_time: Option<i64>,
     #[serde(default)]
     transact_time: Option<i64>,
@@ -1306,6 +1310,7 @@ impl CancelReplaceOrderWire {
             cummulative_quote_qty: self.cummulative_quote_qty.clone(),
             cum_quote: self.cum_quote.clone(),
             time_in_force: self.time_in_force.clone(),
+            good_till_date: self.good_till_date,
             update_time: self.update_time,
             transact_time: self.transact_time,
             time: self.time,
@@ -1702,12 +1707,28 @@ pub(super) fn order_record(
         .order_type
         .as_deref()
         .ok_or(BinanceResponseDecodeError::Missing("type"))?;
-    let order_type = order_type(
-        instrument.market_type == v1::MarketType::Spot as i32,
+    let spot = instrument.market_type == v1::MarketType::Spot as i32;
+    let order_type = order_type(spot, order_type_text)?;
+    let execution_constraint = execution_constraint(
+        spot,
+        order_type,
         order_type_text,
+        wire.time_in_force.as_deref(),
     )?;
-    let execution_constraint =
-        execution_constraint(order_type, order_type_text, wire.time_in_force.as_deref())?;
+    let expires_at = if execution_constraint == Some(v1::OrderExecutionConstraint::Gtd) {
+        match wire.good_till_date {
+            Some(ms) if ms > 0 => Some(timestamp(ms, v1::TimestampKind::SourceEvent)?),
+            Some(ms) if ms < 0 => {
+                return Err(BinanceResponseDecodeError::Unsupported {
+                    field: "goodTillDate",
+                    value: ms.to_string(),
+                });
+            }
+            None | Some(_) => return Err(BinanceResponseDecodeError::Missing("goodTillDate")),
+        }
+    } else {
+        None
+    };
     let price = match order_type {
         v1::OrderType::Limit => Some(decimal(
             "price",
@@ -1784,6 +1805,7 @@ pub(super) fn order_record(
         }),
         price,
         execution_constraint: execution_constraint.map(|value| value as i32),
+        expires_at,
         executed_quantity: Some(venue_cumulative_filled_quantity.clone()),
         cumulative_quote_quantity,
         cumulative_quote_quantity_origin,
@@ -2238,6 +2260,7 @@ pub(super) fn order_type(
 }
 
 fn execution_constraint(
+    spot: bool,
     order_type: v1::OrderType,
     native_type: &str,
     time_in_force: Option<&str>,
@@ -2253,6 +2276,7 @@ fn execution_constraint(
         "IOC" => Ok(Some(v1::OrderExecutionConstraint::Ioc)),
         "FOK" => Ok(Some(v1::OrderExecutionConstraint::Fok)),
         "GTX" => Ok(Some(v1::OrderExecutionConstraint::PostOnly)),
+        "GTD" if !spot => Ok(Some(v1::OrderExecutionConstraint::Gtd)),
         value => Err(BinanceResponseDecodeError::Unsupported {
             field: "timeInForce",
             value: value.to_owned(),

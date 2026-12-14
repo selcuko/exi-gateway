@@ -1710,6 +1710,7 @@ pub(super) fn time_in_force(
         "IOC" => Ok(v1::OrderExecutionConstraint::Ioc),
         "FOK" => Ok(v1::OrderExecutionConstraint::Fok),
         "PostOnly" => Ok(v1::OrderExecutionConstraint::PostOnly),
+        "RPI" => Ok(v1::OrderExecutionConstraint::Rpi),
         _ => Err(BybitResponseDecodeError::Unsupported {
             field: "timeInForce",
             value: value.to_owned(),

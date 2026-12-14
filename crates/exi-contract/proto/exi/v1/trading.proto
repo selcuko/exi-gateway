@@ -236,6 +236,11 @@ enum OrderExecutionConstraint {
   ORDER_EXECUTION_CONSTRAINT_IOC = 2;
   ORDER_EXECUTION_CONSTRAINT_FOK = 3;
   ORDER_EXECUTION_CONSTRAINT_POST_ONLY = 4;
+  // Retail price improvement: a post-only order excluded from Open-API
+  // matching.
+  ORDER_EXECUTION_CONSTRAINT_RPI = 5;
+  // Good till date: expires at `OrderRecord.expires_at`.
+  ORDER_EXECUTION_CONSTRAINT_GTD = 6;
 }
 
 enum PositionSide {
@@ -542,6 +547,9 @@ message OrderRecord {
   // Exactly one of terminal_at and this typed absence is required for terminal
   // facts. Observation time never substitutes for a terminal source time.
   optional TerminalTimeAbsence terminal_time_absence = 30;
+  // Venue-stated expiry time for a good-till-date order. Present when and only
+  // when `execution_constraint` is `ORDER_EXECUTION_CONSTRAINT_GTD`.
+  optional Timestamp expires_at = 31;
 }
 
 // The selected API's client identity semantics, not an EXI retry promise.
