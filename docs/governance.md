@@ -456,7 +456,9 @@ snapshots are pushed when the view changes, no faster than the subscriber's
 requested rate, with changes between pushes coalesced into the next one. The
 transition into stale state is pushed immediately, even inside that interval.
 This is the only rate-cap exception: a recovered current snapshot obeys the
-requested rate.
+requested rate. The requested rate is an upper bound on pushes, not a guarantee
+of pacing accuracy: an interval below the runtime's one-millisecond timer tick
+is still served no faster than that tick.
 A subscriber never receives a delta and never has to apply one; a
 consumer that wants the venue's raw depth stream takes it from the public
 relay (§ [The rest](#the-rest)), not from the book.
