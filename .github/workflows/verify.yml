@@ -10,12 +10,80 @@ permissions:
   contents: read
 
 concurrency:
+  # One run per pull request revision, and a superseded pull request run is
+  # dropped so the pool is not held by stale work. A run for a main push is
+  # never cancelled: destroying it wastes the work no later run repeats.
   group: exi-verify-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
-    name: ${{ matrix.name }}
+  changes:
+    name: Changed inputs
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 10
+    outputs:
+      trusted: ${{ steps.classify.outputs.trusted }}
+      rust: ${{ steps.classify.outputs.rust }}
+      docs: ${{ steps.classify.outputs.docs }}
+      package: ${{ steps.classify.outputs.package }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify the change
+        id: classify
+        shell: bash
+        run: |
+          set -euo pipefail
+          trusted=false
+          if [ "${{ github.event_name }}" != pull_request ] ||
+            [ "${{ github.event.pull_request.head.repo.full_name }}" = "${{ github.repository }}" ]; then
+            # A pull request from this repository's own branches and every
+            # other event runs its gates inside the shared compile cache.
+            trusted=true
+          fi
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            # A manual run verifies everything it was dispatched at.
+            base=""
+          elif [ "${{ github.event_name }}" = pull_request ]; then
+            base="origin/${{ github.base_ref }}"
+          else
+            base="${{ github.event.before }}"
+            # A branch's first push names no before revision.
+            case "$base" in
+              0000000000000000000000000000000000000000 | "") base="" ;;
+            esac
+          fi
+          if [ -n "$base" ]; then
+            paths=$(git diff --name-only "$base...HEAD" || true)
+          else
+            paths=$(git ls-files)
+          fi
+          changed() {
+            printf '%s\n' "$paths" | grep -Eqx "$1" && echo true || echo false
+          }
+          # The Rust gate's inputs: the workspace, its scripts, the corpora its
+          # tests embed and the toolchains that build it.
+          rust=$(changed '(\.github/workflows/verify\.yml|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|Makefile|pyproject\.toml|uv\.lock|\.python-version|scripts/.*|crates/.*|corpora/.*)')
+          # The contract, documentation and license gate's inputs: the contract
+          # crate, the site, the generators that feed them and the license
+          # manifests the audit reads.
+          docs=$(changed '(\.github/workflows/verify\.yml|crates/exi-contract/.*|docs/.*|mkdocs\.yml|scripts/generate_exi_docs\.py|scripts/generate_exi_python\.py|scripts/check_exi_contract_release\.py|scripts/docs_generated_pages\.py|deny\.toml|about\.toml)')
+          # The package gate's inputs: the SDK's packaging and the scripts that
+          # check it.
+          package=$(changed '(\.github/workflows/verify\.yml|Cargo\.toml|Makefile|pyproject\.toml|uv\.lock|python/.*|scripts/check_packages\.py)')
+          {
+            echo "trusted=$trusted"
+            echo "rust=$rust"
+            echo "docs=$docs"
+            echo "package=$package"
+          } >> "$GITHUB_OUTPUT"
+
+  rust:
+    name: Rust (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -25,17 +93,126 @@ jobs:
           - name: macos-arm64
             runs-on: [self-hosted, macos, arm64, offhost]
     runs-on: ${{ matrix.runs-on }}
-    timeout-minutes: 45
+    timeout-minutes: 30
+    env:
+      EXI_COMPILE_CACHE_ROOT: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_ROOT || '' }}
+      EXI_COMPILE_CACHE_STORE: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_STORE || '' }}
+      EXI_COMPILE_CACHE_USER: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_USER || '' }}
+      EXI_COMPILE_CACHE_TOOLS: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_TOOLS || '' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Run verification suite
+      - name: Prove the Postgres binaries start
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="${EXI_POSTGRES_BIN:-${PG_DOCS_PG_BIN:-}}"
+          if [ -z "$bin" ]; then
+            echo "no PostgreSQL binaries on this host" >&2
+            exit 1
+          fi
+          work="$(mktemp -d)"
+          "$bin/initdb" -D "$work/data" >/dev/null
+          if ! "$bin/pg_ctl" -D "$work/data" -l "$work/server.log" \
+            -o "-k $work -c listen_addresses=''" -w start; then
+            # The suite's failure mode is a server that will not start; name
+            # the reason before the tests spend minutes compiling.
+            tail -n 40 "$work/server.log" >&2 || true
+            exit 1
+          fi
+          "$bin/psql" -h "$work" -d postgres -c 'SELECT 1' >/dev/null
+          "$bin/pg_ctl" -D "$work/data" -m fast -w stop >/dev/null
+          rm -rf "$work"
+      - name: Run the Rust gates under the compile cache
         shell: bash
         run: |
           set -euo pipefail
           if [ -n "${PG_DOCS_PG_BIN:-}" ]; then
             export EXI_POSTGRES_BIN="$PG_DOCS_PG_BIN"
           fi
-          make verify
+          export TOOLS="${EXI_COMPILE_CACHE_TOOLS:-$(pwd)/.tools}"
+          uv run --no-project --isolated --managed-python --python 3.12 \
+            python scripts/exi_cache.py -- make lint test test-postgres coverage-map
+
+  contract_docs:
+    name: Contract, docs and licenses
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 20
+    env:
+      EXI_COMPILE_CACHE_ROOT: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_ROOT || '' }}
+      EXI_COMPILE_CACHE_STORE: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_STORE || '' }}
+      EXI_COMPILE_CACHE_USER: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_USER || '' }}
+      EXI_COMPILE_CACHE_TOOLS: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_TOOLS || '' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run the contract, docs and license gates under the compile cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TOOLS="${EXI_COMPILE_CACHE_TOOLS:-$(pwd)/.tools}"
+          uv run --no-project --isolated --managed-python --python 3.12 \
+            python scripts/exi_cache.py -- make contract-check audit
+
+  package:
+    name: Package and quickstart
+    needs: changes
+    if: needs.changes.outputs.package == 'true'
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 20
+    env:
+      EXI_COMPILE_CACHE_ROOT: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_ROOT || '' }}
+      EXI_COMPILE_CACHE_STORE: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_STORE || '' }}
+      EXI_COMPILE_CACHE_USER: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_USER || '' }}
+      EXI_COMPILE_CACHE_TOOLS: ${{ needs.changes.outputs.trusted == 'true' && vars.EXI_COMPILE_CACHE_TOOLS || '' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run the package gate under the compile cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TOOLS="${EXI_COMPILE_CACHE_TOOLS:-$(pwd)/.tools}"
+          uv run --no-project --isolated --managed-python --python 3.12 \
+            python scripts/exi_cache.py -- make package-check
+
+  required:
+    name: Required
+    needs: [changes, rust, contract_docs, package]
+    if: always()
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Aggregate the gates and require sign-off
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() {
+            wanted="$1"
+            result="$2"
+            if [ "$result" = failure ] || [ "$result" = cancelled ]; then
+              echo "a gate the change needed did not pass ($result)" >&2
+              exit 1
+            fi
+            if [ "$wanted" = true ] && [ "$result" != success ]; then
+              echo "a gate the change needed did not run ($result)" >&2
+              exit 1
+            fi
+          }
+          check true "${{ needs.changes.result }}"
+          check "${{ needs.changes.outputs.rust }}" "${{ needs.rust.result }}"
+          check "${{ needs.changes.outputs.docs }}" "${{ needs.contract_docs.result }}"
+          check "${{ needs.changes.outputs.package }}" "${{ needs.package.result }}"
+          make dco
