@@ -73,6 +73,7 @@ fn update(seq: u64, quantity: u8, connection_epoch: u64) -> v1::NormalizedMarket
                     bid_levels: vec![v1::DepthLevel {
                         price: Some(decimal(5)),
                         quantity: Some(decimal(quantity)),
+                        source_sequence: None,
                     }],
                     ask_levels: Vec::new(),
                 },

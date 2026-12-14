@@ -111,6 +111,7 @@ impl Decoder {
                         let level = v1::DepthLevel {
                             price: Some(price.clone()),
                             quantity: Some(quantity.clone()),
+                            source_sequence: None,
                         };
                         match side.as_ref() {
                             "bid" => {
@@ -636,6 +637,7 @@ fn global_levels(
             Ok(v1::DepthLevel {
                 price: Some(protocol::raw_decimal(&price)?),
                 quantity: Some(quantity),
+                source_sequence: None,
             })
         })
         .collect()

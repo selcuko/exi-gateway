@@ -23,6 +23,12 @@ sha256 = "d80d29f20a44cdaf835b0afd5745ea20d3e72ee8555858a80b3cf6f044371ce8"
 capture_source = "Spot /market/level2 trade.l2update whose every change row states price 0 and size 0"
 documentation_url = "https://www.kucoin.com/docs-new/3470068w0.md"
 
+[files."spot_level2_row_sequences.json"]
+bytes = 344
+sha256 = "6ba0354f194a0734945bb7edb0e97e96d3bd57cc5aa80bee24071ef958c3ac45"
+capture_source = "Spot /market/level2 trade.l2update whose priced rows carry distinct row sequences"
+documentation_url = "https://www.kucoin.com/docs-new/3470068w0.md"
+
 [files."spot-order-market-funds.json"]
 bytes = 774
 sha256 = "1183ae79498db2c5c4cd82b1b8ead9f3ca8c3b3854ae8b68d2105b7057d1fd2c"

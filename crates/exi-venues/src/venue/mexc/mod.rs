@@ -838,6 +838,7 @@ mod tests {
                 bid_levels: vec![v1::DepthLevel {
                     price: Some(decimal(br#""1.5""#)),
                     quantity: Some(decimal(br#""2""#)),
+                    source_sequence: None,
                 }],
                 ask_levels: Vec::new(),
             });

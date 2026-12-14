@@ -104,8 +104,8 @@ impl SourceBook {
                 {
                     return Ok(None);
                 }
-                let bids = exact_levels(&snapshot.bid_levels)?;
-                let asks = exact_levels(&snapshot.ask_levels)?;
+                let bids = exact_levels(&snapshot.bid_levels, None)?;
+                let asks = exact_levels(&snapshot.ask_levels, None)?;
                 let depth = self.depth;
                 let mut accepted_coverage = None;
                 self.levels
@@ -223,8 +223,16 @@ impl SourceBook {
             self.invalidate();
             return Err(BookSourceError::SourceGap);
         }
-        let bids = exact_levels(&delta.bid_levels)?;
-        let asks = exact_levels(&delta.ask_levels)?;
+        // The first delta applied after a seed can straddle it. A row that
+        // carries its own sequence at or below the seed's is already in the
+        // seed, so it does not apply; every later delta is past the seed.
+        let seed = if self.last_delta_source_sequence.is_none() {
+            self.last_source_sequence
+        } else {
+            None
+        };
+        let bids = exact_levels(&delta.bid_levels, seed)?;
+        let asks = exact_levels(&delta.ask_levels, seed)?;
         let updates = bids
             .into_iter()
             .map(|(price, quantity)| (true, price, quantity))
@@ -288,9 +296,17 @@ fn retained_depth(depth: SourceDepth) -> Option<usize> {
 
 fn exact_levels(
     levels: &[v1::DepthLevel],
+    seed: Option<u64>,
 ) -> Result<Vec<(WireDecimal, WireDecimal)>, BookSourceError> {
     levels
         .iter()
+        .filter(|level| {
+            !seed.is_some_and(|boundary| {
+                level
+                    .source_sequence
+                    .is_some_and(|sequence| sequence <= boundary)
+            })
+        })
         .map(|level| {
             let price = level
                 .price
@@ -318,6 +334,7 @@ pub(crate) fn wire_levels(levels: &[(WireDecimal, WireDecimal)]) -> Vec<v1::Dept
         .map(|(price, quantity)| v1::DepthLevel {
             price: Some(price.as_wire().clone()),
             quantity: Some(quantity.as_wire().clone()),
+            source_sequence: None,
         })
         .collect()
 }

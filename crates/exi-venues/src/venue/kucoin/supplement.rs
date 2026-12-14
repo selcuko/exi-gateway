@@ -136,6 +136,7 @@ fn ladder(
             Ok(v1::DepthLevel {
                 price: Some(price),
                 quantity: Some(quantity),
+                source_sequence: None,
             })
         })
         .collect()

@@ -142,6 +142,7 @@ async fn kraken_full_book_preserves_every_snapshot_level_and_raw_update() {
                 .map(|(price, quantity)| v1::DepthLevel {
                     price: Some(price.as_wire().clone()),
                     quantity: Some(quantity.as_wire().clone()),
+                    source_sequence: None,
                 })
                 .collect(),
             ask_levels: full
@@ -150,6 +151,7 @@ async fn kraken_full_book_preserves_every_snapshot_level_and_raw_update() {
                 .map(|(price, quantity)| v1::DepthLevel {
                     price: Some(price.as_wire().clone()),
                     quantity: Some(quantity.as_wire().clone()),
+                    source_sequence: None,
                 })
                 .collect(),
             venue_timestamps: point.venue_timestamps.clone(),

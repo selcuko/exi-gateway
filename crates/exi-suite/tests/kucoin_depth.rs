@@ -149,6 +149,59 @@ fn kucoin_spot_sequence_only_frame_keeps_its_sequence() {
     assert_eq!(event.source_sequence_last, Some(23_311_897_489));
 }
 
+/// Rule: a spot depth change row carries its own sequence beside its price
+/// and size, so the emitted level states it and the join can discard a row
+/// the seed already contains.
+/// Owner: the KuCoin spot public frame decoder.
+/// Interface: `KucoinFrameDecoder::decode` after the synthetic Spot catalog
+/// installs its wire symbols.
+/// Inputs: `corpora/kucoin/deterministic/spot_level2_row_sequences.json`, a
+/// documented level 2 update whose priced rows carry distinct row sequences.
+/// Must observe: each emitted bid and ask level carries its row's sequence,
+/// with its price and quantity, and the message's `sequenceStart` and
+/// `sequenceEnd`.
+/// Proof limit: decoding of a hand-authored fixture; no KuCoin connection is
+/// opened. KuCoin's page:
+/// https://www.kucoin.com/docs-new/3470068w0.md
+#[test]
+fn kucoin_spot_change_rows_carry_their_own_sequences() {
+    install_spot_catalog();
+    let event = decode_spot_depth("spot_level2_row_sequences.json");
+    let delta = depth_delta(&event);
+    assert_eq!(
+        levels(&delta.bid_levels),
+        [
+            ("2699.99".to_owned(), "2.5".to_owned()),
+            ("2699.9".to_owned(), "1".to_owned())
+        ]
+    );
+    assert_eq!(
+        delta
+            .bid_levels
+            .iter()
+            .map(|level| level.source_sequence)
+            .collect::<Vec<_>>(),
+        [Some(23_311_897_485), Some(23_311_897_486)]
+    );
+    assert_eq!(
+        levels(&delta.ask_levels),
+        [
+            ("2700.55".to_owned(), "1.852509".to_owned()),
+            ("2701.1".to_owned(), "2.25".to_owned())
+        ]
+    );
+    assert_eq!(
+        delta
+            .ask_levels
+            .iter()
+            .map(|level| level.source_sequence)
+            .collect::<Vec<_>>(),
+        [Some(23_311_897_485), Some(23_311_897_486)]
+    );
+    assert_eq!(event.source_sequence_first, Some(23_311_897_485));
+    assert_eq!(event.source_sequence_last, Some(23_311_897_486));
+}
+
 fn spot_seed_feed() -> v1::FeedKey {
     exi_contract::parse_feed_id("feed://kucoin/spot/ETHUSDT/depth_snapshot?depth_levels=100")
         .expect("the KuCoin spot depth-seed feed parses")

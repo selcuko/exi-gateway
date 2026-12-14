@@ -119,6 +119,8 @@ message FeedConflation {
 message DepthLevel {
   ExactDecimal price = 1;
   ExactDecimal quantity = 2;
+  // Absent when the venue's row carries no sequence; never synthesized.
+  optional uint64 source_sequence = 3;
 }
 
 message TradePayload {

@@ -512,6 +512,15 @@ mod tests {
         v1::DepthLevel {
             price: Some(parse_venue_decimal(price.as_bytes()).unwrap()),
             quantity: Some(parse_venue_decimal(quantity.as_bytes()).unwrap()),
+            source_sequence: None,
+        }
+    }
+
+    fn sequenced_level(price: &str, quantity: &str, sequence: u64) -> v1::DepthLevel {
+        v1::DepthLevel {
+            price: Some(parse_venue_decimal(price.as_bytes()).unwrap()),
+            quantity: Some(parse_venue_decimal(quantity.as_bytes()).unwrap()),
+            source_sequence: Some(sequence),
         }
     }
 
@@ -703,6 +712,74 @@ mod tests {
             assert_eq!(live.state, v1::BookState::Current as i32);
             assert_eq!(live.venue_sequence, Some(40986347595));
         }
+    }
+
+    /// A spot delta whose range straddles the seed applies only the rows the
+    /// seed has not reached: each spot change row carries its own sequence,
+    /// and the join drops a row at or below the seed's sequence as the
+    /// venue's example does.
+    #[tokio::test]
+    async fn kucoin_spot_straddling_delta_skips_rows_the_seed_includes() {
+        let books = Arc::new(BookRuntime::new(Arc::new(DemandManager::new([
+            v1::ExiVenue::Kucoin,
+        ]))));
+        let sequencer = MarketEventSequencer::new(v1::ProducerIdentity {
+            instance_id: "kucoin-straddle-test".to_owned(),
+        })
+        .unwrap();
+        let observe = |draft| {
+            let event = sequencer.sequence(draft).unwrap();
+            books
+                .observe(&event, Ok(NativeBook::NotMaintained))
+                .unwrap();
+        };
+        let mut book = SeededBook::open_market(
+            &books,
+            v1::ExiVenue::Kucoin,
+            v1::MarketType::Spot,
+            "kucoin",
+            "BTC_USDT",
+        )
+        .await;
+        // The REST snapshot answered ahead of the stream, so its sequence
+        // sits inside the range of the delta the stream delivers next.
+        observe(book.snapshot(600));
+        let joined = book.next().await;
+        assert_eq!(joined.venue_sequence, Some(600));
+        assert_eq!(joined.bid_levels, vec![level("100", "2")]);
+        let straddling = VenueEventDraft::new(
+            book.delta_feed.clone(),
+            v1::SourceKind::Websocket,
+            None,
+            1,
+            v1::Timestamp {
+                epoch_value: 1_000,
+                unit: v1::TimeUnit::Milliseconds as i32,
+                kind: v1::TimestampKind::Receive as i32,
+            },
+            v1::NormalizedEventPayload {
+                payload: Some(v1::normalized_event_payload::Payload::DepthDelta(
+                    v1::DepthDeltaPayload {
+                        bid_levels: vec![
+                            sequenced_level("100", "7", 600),
+                            sequenced_level("99", "4", 601),
+                        ],
+                        ask_levels: Vec::new(),
+                    },
+                )),
+            },
+        )
+        .unwrap()
+        .with_source_sequence(SourceSequence::new(599, 601, None).unwrap())
+        .build()
+        .unwrap();
+        observe(straddling);
+        let live = book.next().await;
+        assert_eq!(live.state, v1::BookState::Current as i32);
+        assert_eq!(live.venue_sequence, Some(601));
+        // The row at the seed's sequence is already in the seed, so it does
+        // not rewind its price; the row past the seed applies.
+        assert_eq!(live.bid_levels, vec![level("100", "2"), level("99", "4")]);
     }
 
     /// The spot seed is UTA's full-depth answer, so the book holds the venue's
