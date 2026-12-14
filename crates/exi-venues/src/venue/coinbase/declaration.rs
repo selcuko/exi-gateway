@@ -108,6 +108,7 @@ pub static DECLARATION: VenueDeclaration = VenueDeclaration {
             time_weight: 1,
             kline_page_cap: Some(350),
             kline_retention_candles: None,
+            fills_history_retention: None,
             depth: DepthSequence {
                 continuity: DepthContinuity::ConnectionOrdered,
                 ..DepthSequence::PLAIN
@@ -130,6 +131,9 @@ pub static DECLARATION: VenueDeclaration = VenueDeclaration {
             // still bounds the caller's time window and requested page size.
             kline_page_cap: None,
             kline_retention_candles: None,
+            // The Global fills read asks the venue's indefinitely persisted
+            // historical archive first, so no boundary is claimed.
+            fills_history_retention: None,
             depth: DepthSequence::PLAIN,
         },
     ],

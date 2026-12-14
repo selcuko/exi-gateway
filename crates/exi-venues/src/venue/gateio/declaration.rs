@@ -140,6 +140,7 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 1,
         kline_page_cap: Some(1_000),
         kline_retention_candles: None,
+        fills_history_retention: None,
         depth: DepthSequence {
             continuity: crate::venue::declaration::DepthContinuity::InstrumentSequence,
             stale_delta: StaleDeltaRule::Always,
@@ -159,6 +160,7 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 1,
         kline_page_cap: Some(2_000),
         kline_retention_candles: None,
+        fills_history_retention: None,
         depth: DepthSequence {
             continuity: crate::venue::declaration::DepthContinuity::InstrumentSequence,
             stale_delta: StaleDeltaRule::Always,

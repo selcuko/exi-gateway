@@ -277,6 +277,11 @@ remains read-only. Margin/portfolio wallets, private COIN-M/options/delivery
 lanes, address generation, withdrawals, sub-account/key management, earn, new
 loan and convert products remain excluded.
 
+The USDⓈ-M account trade list keeps the past three months, so a fills
+recovery whose window starts earlier reads from that boundary and reports the
+typed refusal naming the first instant the venue still serves. Spot's account
+trade list publishes no retention boundary, so no boundary is claimed for it.
+
 Authentication, permissions, order acceptance, correlated batch legs,
 conditional triggering, private reconnect/repair, fills/fees/funding economics,
 wallet movement and native history retention are unverified at Binance. Static

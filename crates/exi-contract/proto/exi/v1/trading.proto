@@ -1512,6 +1512,9 @@ message FillsWindowCompletion {
   Timestamp end_time_exclusive = 4;
   AccountFreshness freshness = 5;
   bool native_entries_only = 6;
+  // The read's own problem, such as a window that starts before the venue's
+  // fills history; the completion still reports what the venue served.
+  optional Problem read_problem = 7;
 }
 message FillsWindowItem {
   oneof item {

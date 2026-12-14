@@ -236,6 +236,19 @@ impl ValidateContract for v1::HistoricalRefusal {
     }
 }
 
+impl ValidateContract for v1::FillsHistoryRefusal {
+    fn validate_contract(&self) -> Result<(), ContractValidationError> {
+        known_nonzero_enum::<v1::HistoricalRefusalReason>(
+            "fills_history_refusal.reason",
+            self.reason,
+        )?;
+        if let Some(oldest_retained_time) = &self.oldest_retained_time {
+            oldest_retained_time.validate_contract()?;
+        }
+        Ok(())
+    }
+}
+
 impl ValidateContract for v1::Problem {
     fn validate_contract(&self) -> Result<(), ContractValidationError> {
         if self.error_id == 0 {
@@ -265,6 +278,19 @@ impl ValidateContract for v1::Problem {
             {
                 return Err(ContractValidationError::InvalidValue {
                     field: "problem.historical_refusal",
+                });
+            }
+        }
+        if let Some(instrument) = &self.instrument {
+            instrument.validate_contract()?;
+        }
+        if let Some(refusal) = &self.fills_history_refusal {
+            refusal.validate_contract()?;
+            if self.category != v1::ProblemCategory::Capability as i32
+                || self.retry_disposition != v1::RetryDisposition::Terminal as i32
+            {
+                return Err(ContractValidationError::InvalidValue {
+                    field: "problem.fills_history_refusal",
                 });
             }
         }

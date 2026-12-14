@@ -199,6 +199,15 @@ message HistoricalRefusal {
   optional Timestamp oldest_retained_time = 2;
 }
 
+// A fills read that starts before the venue's history; the refusal is
+// terminal, because the boundary does not move on retry.
+message FillsHistoryRefusal {
+  HistoricalRefusalReason reason = 1;
+  // The first instant the venue still serves. Absent when the venue does not
+  // publish enough information for EXI to know the boundary.
+  optional Timestamp oldest_retained_time = 2;
+}
+
 message Problem {
   uint32 error_id = 1;
   ProblemCategory category = 2;
@@ -210,6 +219,12 @@ message Problem {
   optional AuthenticatedTransportIncidentRef authenticated_transport_incident = 8;
   // Present only for a terminal refusal of a historical read.
   optional HistoricalRefusal historical_refusal = 9;
+  // The instrument the problem names, where naming one is exact. Absent when
+  // the problem names no single instrument.
+  optional InstrumentIdentity instrument = 10;
+  // Present only for a terminal refusal of a fills read that starts before
+  // what the venue still serves.
+  optional FillsHistoryRefusal fills_history_refusal = 11;
 }
 
 // A venue row EXI could not express; the batch's other rows are answered.

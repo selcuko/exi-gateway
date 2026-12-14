@@ -4012,6 +4012,21 @@ impl PastCap {
             .map(|row| row.get(0))
     }
 
+    /// The instrument's recorded fills coverage start in epoch seconds, while
+    /// Postgres runs.
+    async fn coverage_start(&self, postgres: &postgres_support::Postgres) -> Option<f64> {
+        let client = postgres.client().await;
+        client
+            .query_opt(
+                "SELECT EXTRACT(EPOCH FROM start_time)::double precision
+                   FROM exi.account_corrections WHERE instrument_id = $1",
+                &[&"instrument://binance/futures/BTCUSDT"],
+            )
+            .await
+            .unwrap()
+            .map(|row| row.get(0))
+    }
+
     /// Start Postgres again and read the venue fresh once: one round, which
     /// flushes the queue before it reads. Answers the picture's freshness and
     /// the written trades, sorted.
@@ -4161,6 +4176,56 @@ fn a_fill_past_the_cap_ahead_of_the_host_clock_keeps_its_problem() {
             "the problem stays until a read covers the fill's venue time: {after}"
         );
         assert!(freshness.gap, "the source is not settled");
+        case.stop().await;
+    });
+}
+
+// Rule: a fills recovery whose window starts before the venue's documented
+// history reads from the boundary instead, so the pre-boundary fact the queue
+// dropped is not read, its evidence retires with the typed refusal that names
+// the boundary, coverage begins at the boundary, and the source settles
+// (implementation/streams.md). Module/interfaces: a USD-M user stream during
+// a Postgres outage -> the pending cap -> the correction's fills read, whose
+// start predates the venue's three-month fills history -> the source status
+// and the recorded coverage. Control: the venue's history holds the
+// pre-boundary row, so only the boundary keeps it out of the read.
+#[test]
+fn a_fill_past_the_cap_before_the_venues_fills_history_retires_with_the_boundary() {
+    postgres_support::run(|postgres| async move {
+        let case = PastCap::start().await;
+        // One hundred days back is before the venue's three-month history.
+        let during = case
+            .overflow_at(
+                &postgres,
+                now_ms() - 100 * 86_400_000,
+                std::convert::identity,
+            )
+            .await;
+        assert!(
+            during.starts_with(PAST_CAP_PROBLEM),
+            "the source names the fill past the cap: {during}"
+        );
+        let (freshness, written) = case.recover(&postgres).await;
+        assert!(
+            written.binary_search(&"5097".to_owned()).is_err(),
+            "the pre-boundary fill is not read from the venue's history"
+        );
+        let start = case
+            .coverage_start(&postgres)
+            .await
+            .expect("the clamped round records the instrument's coverage");
+        let day = 86_400.0;
+        let now_s = now_ms() as f64 / 1_000.0;
+        assert!(
+            start > now_s - 95.0 * day && start < now_s - 85.0 * day,
+            "coverage begins at the three-month boundary, not at the dropped fill: {start}"
+        );
+        assert_eq!(
+            freshness.record_problem.map(|problem| problem.detail),
+            None,
+            "the pre-boundary evidence retires with the refusal"
+        );
+        assert!(!freshness.gap, "the retained range settles the source");
         case.stop().await;
     });
 }

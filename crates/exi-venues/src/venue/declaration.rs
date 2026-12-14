@@ -158,8 +158,64 @@ pub struct MarketDeclaration {
     /// How many of the most recent candles of each interval the venue's
     /// history serves, when it serves fewer than all.
     pub kline_retention_candles: Option<u32>,
+    /// The oldest fills the venue's fills-history read still serves, where
+    /// its documentation states a boundary. Absent where it states none;
+    /// the recovery guard then never claims one.
+    pub fills_history_retention: Option<FillsHistoryRetention>,
     /// How the venue sequences its depth stream.
     pub depth: DepthSequence,
+}
+
+/// The fills-history retention a venue documents for the endpoint EXI reads,
+/// in the venue's own unit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FillsHistoryRetention {
+    /// A fixed window before now, in days.
+    Days(u32),
+    /// Calendar months before now, as the venue states them.
+    CalendarMonths(u16),
+}
+
+impl FillsHistoryRetention {
+    /// The first millisecond the venue still serves, against a window that
+    /// ends at `now_ms`. `None` when the arithmetic leaves the representable
+    /// calendar; no boundary is then claimed.
+    pub fn boundary_ms(&self, now_ms: i64) -> Option<i64> {
+        match self {
+            FillsHistoryRetention::Days(days) => now_ms
+                .checked_sub(i64::from(*days).checked_mul(86_400_000)?)
+                .map(|boundary| boundary.max(0)),
+            FillsHistoryRetention::CalendarMonths(months) => {
+                calendar_months_before(now_ms, *months)
+            }
+        }
+    }
+}
+
+/// The instant `months` calendar months before `now_ms`, with the day
+/// clamped to the month's end when the date does not exist. `None` when the
+/// arithmetic leaves the representable calendar or the millisecond range.
+pub fn calendar_months_before(now_ms: i64, months: u16) -> Option<i64> {
+    let instant = time::OffsetDateTime::from_unix_timestamp(now_ms / 1000).ok()?;
+    let total = instant
+        .year()
+        .checked_mul(12)?
+        .checked_add(instant.month() as i32 - 1)?
+        .checked_sub(i32::from(months))?;
+    let month = time::Month::try_from(u8::try_from(total.rem_euclid(12) + 1).ok()?).ok()?;
+    let mut day = instant.day();
+    let date = loop {
+        match time::Date::from_calendar_date(total.div_euclid(12), month, day) {
+            Ok(date) => break date,
+            Err(_) if day > 1 => day -= 1,
+            Err(_) => return None,
+        }
+    };
+    instant
+        .replace_date(date)
+        .unix_timestamp()
+        .checked_mul(1000)?
+        .checked_add(now_ms.rem_euclid(1000))
 }
 
 /// How a venue pages its catalog: one body, or a cursor the venue returns in
@@ -383,6 +439,18 @@ pub fn validate(declared: &[&'static VenueDeclaration]) -> Result<(), Declaratio
             if market.kline_retention_candles == Some(0) {
                 return Err(refuse(venue, format!("{label} Kline retention is zero")));
             }
+            if let Some(retention) = market.fills_history_retention {
+                let empty = match retention {
+                    FillsHistoryRetention::Days(days) => days == 0,
+                    FillsHistoryRetention::CalendarMonths(months) => months == 0,
+                };
+                if empty || retention.boundary_ms(0).is_none() {
+                    return Err(refuse(
+                        venue,
+                        format!("{label} fills-history retention is empty or leaves the calendar"),
+                    ));
+                }
+            }
             if let CatalogPaging::Cursor { parameter } = market.catalog_paging {
                 if parameter.is_empty() {
                     return Err(refuse(
@@ -413,4 +481,35 @@ pub fn validate(declared: &[&'static VenueDeclaration]) -> Result<(), Declaratio
     // Configuration dispatch selects the requested venue and account; several
     // declarations can serve it without a first-owner choice.
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A day boundary subtracts a fixed window, clamped at the epoch; a
+    // month boundary keeps the calendar, clamping the day when the target
+    // month lacks it and carrying the window end's sub-second part.
+    #[test]
+    fn fills_history_retention_names_the_first_served_millisecond() {
+        let days = FillsHistoryRetention::Days(7);
+        assert_eq!(
+            days.boundary_ms(1_700_000_365_000),
+            Some(1_700_000_365_000 - 7 * 86_400_000)
+        );
+        assert_eq!(days.boundary_ms(86_400_000), Some(0));
+        let months = FillsHistoryRetention::CalendarMonths(3);
+        // 2023-03-31T00:00:00.500Z minus three calendar months is
+        // 2022-12-31T00:00:00.500Z.
+        assert_eq!(
+            months.boundary_ms(1_680_220_800_500),
+            Some(1_672_444_800_500)
+        );
+        // One calendar month back from 2023-03-31 clamps to February's end.
+        let february = FillsHistoryRetention::CalendarMonths(1);
+        assert_eq!(
+            february.boundary_ms(1_680_220_800_000),
+            Some(1_677_542_400_000)
+        );
+    }
 }

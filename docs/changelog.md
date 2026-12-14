@@ -43,6 +43,13 @@ consumer built against `28.0.1` reads every answer of this release.
   the join drops a straddling row at or below the seed's sequence exactly as
   the venue's example does; published book levels and every other venue
   leave the field absent.
+- `Problem` gains `instrument`, the instrument a problem names exactly, and
+  `fills_history_refusal`, a terminal refusal carrying the first instant the
+  venue still serves. EXI declares each venue's documented fills-history
+  retention; a recovery window that starts before it reads from the boundary,
+  reports the refusal, and retires the pre-boundary evidence with it, and a
+  completed `GetFillsWindow` carries its own read problem beside its record
+  freshness.
 
 This release publishes:
 

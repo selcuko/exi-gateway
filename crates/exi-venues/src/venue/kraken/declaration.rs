@@ -163,6 +163,7 @@ const MARKETS: &[MarketDeclaration] = &[
         // the 720 most recent of each interval.
         kline_page_cap: Some(720),
         kline_retention_candles: Some(720),
+        fills_history_retention: None,
         depth: DepthSequence::PLAIN,
     },
     MarketDeclaration {
@@ -180,6 +181,7 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 1,
         kline_page_cap: None,
         kline_retention_candles: None,
+        fills_history_retention: None,
         // The book channel numbers each subscription's messages, one product
         // per subscription: the number chains one book on one connection, and
         // another connection can number the same update differently.

@@ -89,32 +89,10 @@ fn now(acq: &HistoryAcquisition<'_>) -> Result<i64, v1::Problem> {
     acq.now_ms().map_err(|e| malformed(&e.to_string()))
 }
 pub(super) fn months_before(now_ms: i64, months: i32) -> Result<i64, v1::Problem> {
-    let instant = time::OffsetDateTime::from_unix_timestamp(now_ms / 1000)
-        .map_err(|_| malformed("history clock exceeds the calendar range"))?;
-    let total = instant
-        .year()
-        .checked_mul(12)
-        .and_then(|n| n.checked_add(instant.month() as i32 - 1))
-        .and_then(|n| n.checked_sub(months))
-        .ok_or_else(|| malformed("calendar retention overflow"))?;
-    let month = time::Month::try_from(
-        u8::try_from(total.rem_euclid(12) + 1).map_err(|_| malformed("invalid retention month"))?,
-    )
-    .map_err(|_| malformed("invalid retention month"))?;
-    let mut day = instant.day();
-    let date = loop {
-        match time::Date::from_calendar_date(total.div_euclid(12), month, day) {
-            Ok(date) => break date,
-            Err(_) if day > 1 => day -= 1,
-            Err(_) => return Err(malformed("invalid retention date")),
-        }
-    };
-    instant
-        .replace_date(date)
-        .unix_timestamp()
-        .checked_mul(1000)
-        .and_then(|n| n.checked_add(now_ms.rem_euclid(1000)))
-        .ok_or_else(|| malformed("calendar retention timestamp overflow"))
+    u16::try_from(months)
+        .ok()
+        .and_then(|months| crate::venue::declaration::calendar_months_before(now_ms, months))
+        .ok_or_else(|| malformed("calendar retention is outside the representable range"))
 }
 fn ms(t: Option<&v1::Timestamp>) -> Result<i64, v1::Problem> {
     contract_timestamp_ceil_ms(t.ok_or_else(|| malformed("missing history time"))?)

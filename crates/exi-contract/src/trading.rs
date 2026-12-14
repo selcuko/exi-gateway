@@ -3492,7 +3492,11 @@ impl ValidateContract for v1::FillsWindowCompletion {
             .ok_or(ContractValidationError::MissingField {
                 field: "fills_window_completion.freshness",
             })?
-            .validate_contract()
+            .validate_contract()?;
+        if let Some(problem) = &self.read_problem {
+            problem.validate_contract()?;
+        }
+        Ok(())
     }
 }
 

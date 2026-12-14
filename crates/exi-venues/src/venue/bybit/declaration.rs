@@ -7,8 +7,8 @@ use exi_contract::v1;
 
 use crate::config_types::VenueDefinition;
 use crate::venue::declaration::{
-    CatalogPaging, ClientOrderIdRule, DepthSequence, MarketDeclaration, RestPath,
-    RestRateDeclaration, VenueDeclaration,
+    CatalogPaging, ClientOrderIdRule, DepthSequence, FillsHistoryRetention, MarketDeclaration,
+    RestPath, RestRateDeclaration, VenueDeclaration,
 };
 
 /// Public market inventory used for absent Bybit families.
@@ -160,6 +160,9 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 1,
         kline_page_cap: None,
         kline_retention_candles: None,
+        // "Get Trade History (2 years)":
+        // bybit-exchange.github.io/docs/v5/order/execution.
+        fills_history_retention: Some(FillsHistoryRetention::Days(730)),
         depth: DepthSequence::PLAIN,
     },
     MarketDeclaration {
@@ -176,6 +179,9 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 1,
         kline_page_cap: None,
         kline_retention_candles: None,
+        // The shared execution endpoint serves the same two years:
+        // bybit-exchange.github.io/docs/v5/order/execution.
+        fills_history_retention: Some(FillsHistoryRetention::Days(730)),
         depth: DepthSequence::PLAIN,
     },
 ];

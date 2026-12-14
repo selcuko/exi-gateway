@@ -7,8 +7,8 @@ use exi_contract::v1;
 
 use crate::config_types::VenueDefinition;
 use crate::venue::declaration::{
-    CatalogPaging, ClientOrderIdRule, DepthSequence, MarketDeclaration, RestPath,
-    RestRateDeclaration, StaleDeltaRule, VenueDeclaration,
+    CatalogPaging, ClientOrderIdRule, DepthSequence, FillsHistoryRetention, MarketDeclaration,
+    RestPath, RestRateDeclaration, StaleDeltaRule, VenueDeclaration,
 };
 
 /// OKX's published public-data inventory, including Spot taker volume.
@@ -173,6 +173,9 @@ const MARKETS: &[MarketDeclaration] = &[
         // The history endpoint serves at most 300 candles a page.
         kline_page_cap: Some(300),
         kline_retention_candles: None,
+        // Fills history keeps the last three months:
+        // https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-months.
+        fills_history_retention: Some(FillsHistoryRetention::CalendarMonths(3)),
         depth: DEPTH,
     },
     MarketDeclaration {
@@ -187,6 +190,9 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 1,
         kline_page_cap: Some(300),
         kline_retention_candles: None,
+        // The fills-history endpoint serves the swap market's same three
+        // months: https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-months.
+        fills_history_retention: Some(FillsHistoryRetention::CalendarMonths(3)),
         depth: DEPTH,
     },
 ];

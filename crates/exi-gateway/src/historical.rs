@@ -2221,6 +2221,8 @@ pub(crate) fn problem(error: &HistoricalKlineServiceError) -> v1::Problem {
             ))),
             _ => None,
         },
+        instrument: None,
+        fills_history_refusal: None,
     }
 }
 
@@ -2276,6 +2278,8 @@ fn risk_tier_problem(error: &RiskTierServiceError) -> v1::Problem {
         field_violations: Vec::new(),
         authenticated_transport_incident: None,
         historical_refusal: None,
+        instrument: None,
+        fills_history_refusal: None,
     }
 }
 
@@ -2354,6 +2358,8 @@ fn funding_problem(error: &FundingHistoryServiceError) -> v1::Problem {
             ))),
             _ => None,
         },
+        instrument: None,
+        fills_history_refusal: None,
     }
 }
 

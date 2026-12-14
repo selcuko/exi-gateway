@@ -245,6 +245,11 @@ An explicit key-generation selection returns a typed refusal before the active
 key-info reader is called. Omitted generation selects the active key; key
 material is never returned.
 
+Spot trade history keeps filled orders for seven days, and futures trade
+history retains up to three months, so a fills recovery whose window starts
+earlier than the venue's stated boundary reads from it and reports the typed
+refusal naming the first instant the venue still serves.
+
 ## Connection rules
 
 The spot and futures servers a public token names answer a permessage-deflate

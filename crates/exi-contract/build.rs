@@ -124,6 +124,8 @@ fn generate_contract() -> Result<(), String> {
         .boxed(".exi.v1.MarketStreamItem.item.event")
         .boxed(".exi.v1.Problem.authenticated_transport_incident")
         .boxed(".exi.v1.Problem.historical_refusal")
+        .boxed(".exi.v1.Problem.fills_history_refusal")
+        .boxed(".exi.v1.Problem.instrument")
         .boxed(".exi.v1.Problem.retry_after")
         // Both carriers box the explicit execution context: inline, it pushes
         // the transfer-record outcome variants past the Rust lint gate's

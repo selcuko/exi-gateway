@@ -461,6 +461,13 @@ venue's therefore keeps it until the read reaches the fact's venue time. The
 read finds the fact only while the venue still serves its history. Order and
 transfer updates are always queued, because no correction reads them again.
 
+Where the venue documents a fills-history boundary, the recovery reads from
+it: the window's start moves to the boundary, the round reports the typed
+refusal naming the instrument and the first instant the venue still serves,
+the pre-boundary evidence retires with that refusal instead of waiting for a
+window that can never cover it, and the fills backoff does not requeue the
+instrument, because the boundary does not move on retry.
+
 The evidence outlasts a restart. Each instrument's evidence, whether every
 fact it holds is a native execution entry, the name and venue time of its
 oldest fact and where its read starts, is kept in

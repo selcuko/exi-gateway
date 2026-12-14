@@ -686,6 +686,8 @@ pub fn transport_contained_problem(
         field_violations: Vec::new(),
         authenticated_transport_incident: incident,
         historical_refusal: None,
+        instrument: None,
+        fills_history_refusal: None,
     }
 }
 

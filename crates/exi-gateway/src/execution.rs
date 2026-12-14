@@ -2518,6 +2518,7 @@ impl ExecutionRuntime {
         }
         let private = &runtime.private;
         let mut record_problem = None;
+        let mut read_problem = None;
         let mut venue_refused_rows = Vec::new();
         let mut native_entries_only = request
             .instrument
@@ -2528,7 +2529,7 @@ impl ExecutionRuntime {
             .as_ref()
             .is_some_and(|context| context.venue_fresh == Some(true))
         {
-            let (observed, read_problem, refused_rows, native_only) = runtime
+            let (observed, stop_problem, retention_problem, refused_rows, native_only) = runtime
                 .backend
                 .correct_named_fills(client.scope(), account, &request, |window| {
                     private.observe_fill_window(window)
@@ -2536,7 +2537,8 @@ impl ExecutionRuntime {
                 .await;
             venue_refused_rows = refused_rows;
             native_entries_only |= native_only;
-            match read_problem {
+            read_problem = retention_problem;
+            match stop_problem {
                 Some(problem) if !observed => return Ok(fills_window_problem(problem)),
                 Some(problem) => {
                     tracing::warn!(
@@ -2675,6 +2677,7 @@ impl ExecutionRuntime {
                     end_time_exclusive: request.end_time_exclusive,
                     freshness: Some(Box::new(freshness)),
                     native_entries_only,
+                    read_problem,
                 },
             )),
         })

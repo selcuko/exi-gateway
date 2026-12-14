@@ -84,6 +84,8 @@ impl CatalogIssue {
                 field_violations: Vec::new(),
                 authenticated_transport_incident: None,
                 historical_refusal: None,
+                instrument: None,
+                fills_history_refusal: None,
             }),
         }
     }

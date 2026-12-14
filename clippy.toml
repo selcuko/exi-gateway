@@ -1,0 +1,4 @@
+# The contract's `Problem` names a whole class of venue refusals, and the
+# venue error surface returns it from every read. Its size follows the wire
+# contract, so the Err side of those Results grows when the contract does.
+large-error-threshold = 144

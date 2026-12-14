@@ -7,8 +7,8 @@ use exi_contract::v1;
 
 use crate::config_types::VenueDefinition;
 use crate::venue::declaration::{
-    CatalogPaging, ClientOrderIdRule, DepthSequence, MarketDeclaration, RestPath,
-    RestRateDeclaration, StaleDeltaRule, VenueDeclaration,
+    CatalogPaging, ClientOrderIdRule, DepthSequence, FillsHistoryRetention, MarketDeclaration,
+    RestPath, RestRateDeclaration, StaleDeltaRule, VenueDeclaration,
 };
 
 /// MEXC's published contract-market feed inventory.
@@ -151,6 +151,9 @@ const MARKETS: &[MarketDeclaration] = &[
         // A 2026-10-10 public request for 1,000 closed candles still returned 500.
         kline_page_cap: Some(500),
         kline_retention_candles: None,
+        // "Only trades within the last month can be queried":
+        // mexc.co/api-docs/spot-v3/spot-account-trade/account-trade-list.
+        fills_history_retention: Some(FillsHistoryRetention::Days(30)),
         // A delta that ends at or before the snapshot it follows is already
         // in that snapshot.
         depth: DepthSequence {
@@ -176,6 +179,7 @@ const MARKETS: &[MarketDeclaration] = &[
         time_weight: 1,
         kline_page_cap: Some(2000),
         kline_retention_candles: None,
+        fills_history_retention: None,
         // A futures depth delta that does not pass the last applied sequence
         // is stale. The 20-level snapshot arrives on its own channel,
         // `push.depth.full`, several times a second, and its `version` falls
