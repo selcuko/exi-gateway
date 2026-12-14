@@ -88,7 +88,13 @@ impl PublicVenue for Adapter {
         &self,
         instrument: &v1::InstrumentIdentity,
     ) -> Result<BookSourcePlan, PublicTopicError> {
-        live_book_source(instrument, BookSourceDepth::Seeded)
+        match v1::MarketType::try_from(instrument.market_type) {
+            // The spot seed is UTA's full-depth answer, so the book holds the
+            // venue's whole spot book and both sides are complete.
+            Ok(v1::MarketType::Spot) => live_book_source(instrument, |_| BookSourceDepth::Complete),
+            Ok(v1::MarketType::Futures) => live_book_source(instrument, BookSourceDepth::Seeded),
+            _ => Err(PublicTopicError::Unsupported),
+        }
     }
     fn declaration(&self) -> &'static VenueDeclaration {
         &super::declaration::DECLARATION

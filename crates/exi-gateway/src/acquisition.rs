@@ -3188,4 +3188,36 @@ mod tests {
             "resync request is acknowledged once the follow-up seed actually starts"
         );
     }
+
+    /// A depth seed's read is tried five times a second apart, then at 30s
+    /// doubling to 600s with per-feed jitter under the ceiling. A heavier seed
+    /// read leaves this schedule alone: pacing, not the read's weight, sets how
+    /// often a book may ask again.
+    #[test]
+    fn depth_seed_retries_keep_their_paced_schedule() {
+        let key = b"kucoin/spot/BTC_USDT/depth_snapshot";
+        for attempts in 0..DEPTH_SEED_FAST_ATTEMPTS {
+            assert_eq!(
+                depth_seed_retry_delay(attempts, key),
+                DEPTH_SEED_RETRY_INTERVAL,
+                "seed attempt {attempts} is one of the five fast reads"
+            );
+        }
+        let mut floor = DEPTH_SEED_RETRY_FLOOR;
+        for attempts in DEPTH_SEED_FAST_ATTEMPTS..DEPTH_SEED_FAST_ATTEMPTS + 5 {
+            let delay = depth_seed_retry_delay(attempts, key);
+            assert!(
+                delay >= floor && delay < floor * 2,
+                "seed retry {attempts} waits inside {floor:?} plus jitter, got {delay:?}"
+            );
+            floor *= 2;
+        }
+        for attempts in [DEPTH_SEED_FAST_ATTEMPTS + 5, 99] {
+            assert_eq!(
+                depth_seed_retry_delay(attempts, key).as_secs(),
+                DEPTH_SEED_RETRY_CEILING.as_secs(),
+                "the paced schedule stops at its ceiling"
+            );
+        }
+    }
 }

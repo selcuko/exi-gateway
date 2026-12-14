@@ -113,15 +113,27 @@ fn plan_depth(
         v1::MarketType::Unspecified => return Err(SupplementError::UnsupportedFeed),
     };
     url.set_path(match market_type {
-        v1::MarketType::Spot => "/api/v1/market/orderbook/level2_100",
+        v1::MarketType::Spot => "/api/ua/v2/market/orderbook",
         v1::MarketType::Futures => "/api/v1/level2/snapshot",
         v1::MarketType::Unspecified => unreachable!(),
     });
-    url.query_pairs_mut()
-        .clear()
-        .append_pair("symbol", &native.native_symbol);
-    // The spot `level2_100` read costs 2 against a 4000-per-30s public pool
-    // and the futures `level2/snapshot` costs 3 against 2000 per 30s.
+    let mut query = url.query_pairs_mut();
+    query.clear();
+    if market_type == v1::MarketType::Spot {
+        // UTA's full-depth product: one credential-free answer holding the
+        // venue's whole spot book.
+        query
+            .append_pair("tradeType", "SPOT")
+            .append_pair("limit", "FULL");
+    }
+    query.append_pair("symbol", &native.native_symbol);
+    drop(query);
+    // KuCoin charges a book by how deep it is read: the spot UTA full-depth
+    // read costs weight 250 against the IP-scoped 2,000-per-30s public pool,
+    // and the futures `level2/snapshot` costs 3 against 2,000 per 30s. One
+    // FULL seed is 250 of that 2,000, so recovery pacing — five reads a second
+    // apart, then 30s doubling to 600s — is what keeps re-seeds inside the
+    // pool; a book does not read again on demand.
     Ok(SupplementRequest {
         venue: v1::ExiVenue::Kucoin,
         market_type,
@@ -129,7 +141,7 @@ fn plan_depth(
         feed_keys: vec![snapshot_feed],
         connection_epoch,
         weight: if market_type == v1::MarketType::Spot {
-            2
+            250
         } else {
             3
         },

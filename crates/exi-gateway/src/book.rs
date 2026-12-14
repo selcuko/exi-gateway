@@ -675,21 +675,98 @@ mod tests {
             // The REST snapshot answered ahead of the stream, so its sequence
             // already includes the delta the stream delivers next.
             observe(book.snapshot(40986347594));
+            let joined = book.next().await;
             assert_eq!(
-                book.next().await.venue_sequence,
+                joined.venue_sequence,
                 Some(40986347594),
                 "{market:?} book joined its snapshot"
             );
-            observe(book.delta(40986347543));
-            assert!(
-                book.view.next().now_or_never().is_none(),
-                "{market:?} book neither applied nor broke on a delta the snapshot includes"
-            );
+            // A delta that ends below the snapshot and one that ends at it are
+            // both older than the joined state.
+            for stale in [40986347543, 40986347594] {
+                observe(book.delta(stale));
+                assert!(
+                    book.view.next().now_or_never().is_none(),
+                    "{market:?} book neither applied nor broke on a delta the snapshot includes"
+                );
+            }
             observe(book.delta(40986347595));
             let live = book.next().await;
             assert_eq!(live.state, v1::BookState::Current as i32);
             assert_eq!(live.venue_sequence, Some(40986347595));
         }
+    }
+
+    /// The spot seed is UTA's full-depth answer, so the book holds the venue's
+    /// whole spot book and both sides are complete with no price boundary. A
+    /// seed exactly as deep as the declared level count would bound both sides
+    /// there; a delta that then takes that depth leaves the book current
+    /// instead of reporting the proved region exhausted.
+    #[tokio::test]
+    async fn kucoin_spot_full_depth_seed_covers_both_sides() {
+        let books = Arc::new(BookRuntime::new(Arc::new(DemandManager::new([
+            v1::ExiVenue::Kucoin,
+        ]))));
+        let sequencer = MarketEventSequencer::new(v1::ProducerIdentity {
+            instance_id: "kucoin-cover-test".to_owned(),
+        })
+        .unwrap();
+        let observe = |draft| {
+            let event = sequencer.sequence(draft).unwrap();
+            books
+                .observe(&event, Ok(NativeBook::NotMaintained))
+                .unwrap();
+        };
+        let mut book = SeededBook::open(&books, v1::ExiVenue::Kucoin, "kucoin", "BTC_USDT").await;
+        let depth_levels = exi_contract::public_depth_level_variants(
+            v1::ExiVenue::Kucoin,
+            v1::MarketType::Spot,
+            v1::EventFamily::DepthDelta,
+        )[0];
+        let bids = (0..depth_levels)
+            .map(|offset| level(&(1_000 - offset).to_string(), "5"))
+            .collect::<Vec<_>>();
+        let asks = (0..depth_levels)
+            .map(|offset| level(&(1_001 + offset).to_string(), "5"))
+            .collect::<Vec<_>>();
+        observe(depth(
+            &book.snapshot_feed,
+            v1::SourceKind::RestPoll,
+            40986347594,
+            v1::normalized_event_payload::Payload::DepthSnapshot(v1::DepthSnapshotPayload {
+                bid_levels: bids,
+                ask_levels: asks,
+            }),
+        ));
+        let seeded = book.next().await;
+        assert_eq!(
+            seeded.coverage,
+            Some(v1::BookCoverage {
+                bids_complete: true,
+                asks_complete: true,
+                bid_floor: None,
+                ask_ceiling: None,
+            }),
+            "the full-depth spot seed covers both sides with no price boundary"
+        );
+        let consumed = (0..depth_levels)
+            .map(|offset| level(&(1_000 - offset).to_string(), "0"))
+            .collect::<Vec<_>>();
+        observe(depth(
+            &book.delta_feed,
+            v1::SourceKind::Websocket,
+            40986347595,
+            v1::normalized_event_payload::Payload::DepthDelta(v1::DepthDeltaPayload {
+                bid_levels: consumed,
+                ask_levels: Vec::new(),
+            }),
+        ));
+        let live = book.next().await;
+        assert_eq!(live.state, v1::BookState::Current as i32);
+        assert!(
+            live.bid_levels.is_empty(),
+            "the venue-proved empty bid side keeps the book current"
+        );
     }
 
     /// A view whose waker panics makes the observation that publishes to it
@@ -743,7 +820,10 @@ mod tests {
                 .unwrap()
                 .book_source(&instrument)
                 .unwrap();
-            assert!(matches!(plan.depth, SourceDepth::Seeded(_)));
+            assert!(matches!(
+                plan.depth,
+                SourceDepth::Seeded(_) | SourceDepth::Complete
+            ));
             let feed = |family: v1::EventFamily| {
                 plan.feeds
                     .iter()
