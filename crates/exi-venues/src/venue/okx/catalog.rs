@@ -299,9 +299,10 @@ pub fn decode_instrument_rules(
 fn belongs_to_supported_scope(market_type: v1::MarketType, instrument: &WireInstrument) -> bool {
     match market_type {
         v1::MarketType::Spot => {
-            // Only an unmaterialized pre-open row with neither currency is out of scope.
-            instrument.instrument_type != "SPOT"
-                || !(instrument.state == "preopen"
+            // A Spot response names Spot rows; an unmaterialized pre-open row
+            // with neither currency is outside every served scope.
+            instrument.instrument_type == "SPOT"
+                && !(instrument.state == "preopen"
                     && instrument.base_currency.is_empty()
                     && instrument.quote_currency.is_empty())
         }
@@ -643,4 +644,51 @@ fn rejection(native_symbol: &str, issue: CatalogIssue) -> v1::CatalogInstrumentR
                 .replace('-', ""),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observed_at() -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value: 1_792_695_025_940,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Receive as i32,
+        }
+    }
+
+    fn fixture(name: &str) -> serde_json::Value {
+        let path = format!(
+            "{}/../../corpora/okx/deterministic/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_slice(&std::fs::read(path).expect("the synthetic OKX fixture is readable"))
+            .expect("the synthetic OKX fixture is JSON")
+    }
+
+    /// A response to a Spot request names Spot rows, so a row of another
+    /// instrument type is outside the requested scope instead of being
+    /// admitted and then rejected as an unsupported market.
+    #[test]
+    fn a_spot_response_excludes_a_row_of_another_instrument_type() {
+        let mut body = fixture("catalog_spot.json");
+        let swap = fixture("catalog_swap.json")["data"][0].clone();
+        body["data"]
+            .as_array_mut()
+            .expect("data is an array")
+            .push(swap);
+        let body = serde_json::to_vec(&body).expect("the derived catalog is JSON");
+        let snapshot = decode_catalog(v1::MarketType::Spot, &body, observed_at())
+            .expect("the catalog decodes");
+        assert_eq!(
+            snapshot.instruments.len(),
+            1,
+            "only the Spot row is in the Spot scope"
+        );
+        assert!(
+            snapshot.rejections.is_empty(),
+            "an out-of-scope row is not a Spot rejection"
+        );
+    }
 }
