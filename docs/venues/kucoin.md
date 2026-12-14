@@ -153,6 +153,13 @@ market order with price 0 and its default `GTC`, and says time in force does
 not apply to market orders
 ([order by clientOid](https://www.kucoin.com/docs-new/rest/spot-trading/orders/get-order-by-clientoid)).
 
+KuCoin sizes a market order by `size` or by `funds`, the amount of the priced
+asset, which is the quote currency
+([add order](https://www.kucoin.com/docs-new/rest/spot-trading/orders/add-order)).
+EXI reports a market row that states a positive `funds` and no positive `size`
+as a quote quantity and a market row that states a positive `size` as a base
+quantity. A market row that states neither is refused.
+
 `GetExecutionConstraints` reports 200 active spot orders per pair; KuCoin also
 documents a shared account allowance of 2,000. The spot catalog's
 `feeCurrency` supplies the ordinary commission asset for both order sides.
