@@ -1585,9 +1585,9 @@ enum SourceCommand {
 struct RoundOutcome {
     /// The round could not correct the source's picture.
     problem: Option<v1::Problem>,
-    /// Why the fills correction stopped, wholly or for some instruments; the
-    /// source stays current.
-    fills_problem: Option<v1::Problem>,
+    /// What the round could not cover, such as an instrument whose fills read
+    /// stopped or a row it could not express; the source stays current.
+    coverage_problem: Option<v1::Problem>,
     /// Evidence is pending, so the next round comes on the fills backoff
     /// rather than the hourly fallback.
     fills_pending: bool,
@@ -1597,7 +1597,7 @@ impl RoundOutcome {
     fn failed(problem: v1::Problem) -> Self {
         Self {
             problem: Some(problem),
-            fills_problem: None,
+            coverage_problem: None,
             fills_pending: false,
         }
     }

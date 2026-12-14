@@ -195,7 +195,9 @@ a gap. Balance and position refusals travel with the wallet's snapshot, so
 `RowRefusal` names no instrument or namespace and EXI does not attribute the
 row, so every namespace's `GetOpenOrders` of its wallet carries a refused
 open-order row, and so does a read naming one instrument when the venue read
-named none.
+named none. A namespace cancel-all answers each such row with its own failure
+beside the cancels it sent: the row, its reason, and that no cancel was sent
+for it.
 
 Fill attribution uses venue-reported client IDs already recorded for the same
 account, wallet, market and instrument. A restart does not require those known
@@ -210,9 +212,11 @@ pending; the discovered orders still follow normal publication and retry.
 current, degraded, or closed, with its scopes, repair reason, problem and last
 private sequence. Startup, a reconnect, a rejected frame or a source-sequence
 gap starts one bounded repair round of that source. A source whose credentials
-the venue refused is closed with that refusal and does not retry. The state is
-an observation, so a consumer that must not trade on an unavailable private
-view decides that itself, per scope.
+the venue refused is closed with that refusal and does not retry. A completed
+correction whose read refused a row names that row, its wallet and its reason
+in the status problem and leaves the source current; the next correction that
+refuses no such row clears it. The state is an observation, so a consumer that
+must not trade on an unavailable private view decides that itself, per scope.
 
 ## Read order and execution facts
 

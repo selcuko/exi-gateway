@@ -204,7 +204,7 @@ pub(super) fn finish_round(shared: &SourceShared, publisher: &Publisher, outcome
         match outcome.problem {
             Some(problem) => stream.fail_repair(problem, observed_ms),
             None if state.connected => {
-                stream.complete_repair(outcome.fills_problem.clone(), observed_ms)
+                stream.complete_repair(outcome.coverage_problem.clone(), observed_ms)
             }
             None => stream.status(observed_ms),
         }
@@ -214,18 +214,25 @@ pub(super) fn finish_round(shared: &SourceShared, publisher: &Publisher, outcome
         .send_modify(|rounds| *rounds = rounds.wrapping_add(1));
 }
 
-/// One problem naming every instrument whose fills correction stopped and
-/// every instrument whose read refused a row the record will never express.
-/// The refusal is reported here; it does not stop the instrument's coverage.
-fn fills_round_problem(
+/// One problem naming what a completed round could not cover: a fills read
+/// that stopped, a fill row the record will never express, and a correction
+/// row it refused. Each part keeps its own reason; the source stays current.
+fn round_problem(
+    fills: Option<v1::Problem>,
     failed: &[(CorrectionInstrument, v1::Problem)],
     inexpressible: &[(CorrectionInstrument, usize, v1::Problem)],
+    refused_rows: &[(i32, &'static str, v1::Problem)],
 ) -> Option<v1::Problem> {
-    let mut problem = failed
-        .first()
-        .map(|(_, problem)| problem.clone())
-        .or_else(|| inexpressible.first().map(|(_, _, problem)| problem.clone()))?;
+    let mut problem = fills
+        .as_ref()
+        .or_else(|| failed.first().map(|(_, problem)| problem))
+        .or_else(|| inexpressible.first().map(|(_, _, problem)| problem))
+        .or_else(|| refused_rows.first().map(|(_, _, problem)| problem))?
+        .clone();
     let mut details = Vec::new();
+    if let Some(fills) = fills {
+        details.push(fills.detail);
+    }
     if !failed.is_empty() {
         let stopped = failed
             .iter()
@@ -257,6 +264,23 @@ fn fills_round_problem(
             .collect::<Vec<_>>();
         details.push(format!(
             "the venue refused fill rows for {}; coverage advanced past them",
+            refused.join("; ")
+        ));
+    }
+    if !refused_rows.is_empty() {
+        let refused = refused_rows
+            .iter()
+            .map(|(wallet, kind, problem)| {
+                format!(
+                    "{kind} row in wallet {}: {}",
+                    wallet_name(*wallet),
+                    problem.detail
+                )
+            })
+            .collect::<Vec<_>>();
+        details.push(format!(
+            "the correction refused {} row(s) it could not express; reads of their scope carry them: {}",
+            refused_rows.len(),
             refused.join("; ")
         ));
     }
@@ -888,13 +912,39 @@ pub(super) async fn apply_correction(
         }
         !state.fills_pending.is_empty()
     };
+    // The rows this round's own reads refused: its open-order rows, and the
+    // account rows its snapshots carry. Each stays in the picture and a read
+    // of its scope answers it in `refused_rows`; the source's status names
+    // them, so a completed repair does not read as having expressed them.
+    let reason = |row: &v1::RowRefusal| {
+        row.problem
+            .clone()
+            .unwrap_or_else(|| dependency_problem("the refused row states no reason"))
+    };
+    let mut refused_rows: Vec<(i32, &'static str, v1::Problem)> = read
+        .refused_orders
+        .iter()
+        .map(|row| (row.wallet, "open-order", reason(&row.refusal)))
+        .collect();
+    for snapshot in &read.snapshots {
+        let Some(wallet) = snapshot.account_scope.as_ref().map(|scope| scope.wallet) else {
+            continue;
+        };
+        refused_rows.extend(
+            snapshot
+                .refused_rows
+                .iter()
+                .map(|row| (wallet, "account", reason(row))),
+        );
+    }
     RoundOutcome {
         problem: store_unanswered(shared),
-        fills_problem: read
-            .fills
-            .problem
-            .or(read.evidence_problem)
-            .or_else(|| fills_round_problem(&failed, &inexpressible)),
+        coverage_problem: round_problem(
+            read.fills.problem.or(read.evidence_problem),
+            &failed,
+            &inexpressible,
+            &refused_rows,
+        ),
         fills_pending,
     }
 }
@@ -1241,16 +1291,17 @@ mod tests {
         }));
     }
 
-    // Rule: a round reports a row the record will never express on its fills
-    // problem, naming the instrument and the row's reason, while the
-    // instrument's coverage advances. Module/interface: `fills_round_problem`.
+    // Rule: a round reports a fill row the record will never express on its
+    // coverage problem, naming the instrument and the row's reason, while the
+    // instrument's coverage advances. Module/interface: `round_problem`.
     // Control: a round with neither a stopped instrument nor such a row
     // reports nothing.
     #[test]
     fn a_row_the_record_will_never_express_is_reported_without_stopping_coverage() {
         let selection = kraken_selection();
-        assert!(fills_round_problem(&[], &[]).is_none());
-        let reported = fills_round_problem(
+        assert!(round_problem(None, &[], &[], &[]).is_none());
+        let reported = round_problem(
+            None,
             &[],
             &[(
                 selection.clone(),
@@ -1259,6 +1310,7 @@ mod tests {
                     .problem
                     .expect("the refusal names its reason"),
             )],
+            &[],
         )
         .expect("the refusal is reported");
         assert_eq!(reported.category, v1::ProblemCategory::Contract as i32);
@@ -1272,5 +1324,213 @@ mod tests {
             "the report names the instrument, its count and reason: {}",
             reported.detail
         );
+    }
+
+    // Rule: a correction reports the open-order and account rows it refused on
+    // its coverage problem, with each row's wallet and reason, even when no
+    // fills read failed (governance Scope). Module/interface: `round_problem`.
+    // Control: a round with no refused row reports nothing, and fills and
+    // refused rows are named together when both occur.
+    #[test]
+    fn a_refused_correction_row_is_named_on_the_round_problem() {
+        let stop = refusal(v1::RetryDisposition::Terminal)
+            .problem
+            .expect("the refusal names its reason");
+        assert!(round_problem(None, &[], &[], &[]).is_none());
+        let reported = round_problem(
+            None,
+            &[],
+            &[],
+            &[
+                (v1::WalletKind::Spot as i32, "open-order", stop.clone()),
+                (v1::WalletKind::Futures as i32, "account", stop.clone()),
+            ],
+        )
+        .expect("the refusals are reported");
+        assert!(
+            reported.detail.contains("2 row(s)")
+                && reported
+                    .detail
+                    .contains("open-order row in wallet WALLET_KIND_SPOT")
+                && reported
+                    .detail
+                    .contains("account row in wallet WALLET_KIND_FUTURES")
+                && reported.detail.contains("Missing(execution.orderData)")
+                && reported.detail.contains("reads of their scope carry them"),
+            "the report names both rows, their wallets and the reason: {}",
+            reported.detail
+        );
+        let fills = v1::Problem {
+            detail: "fills correction stopped".into(),
+            ..stop.clone()
+        };
+        let both = round_problem(
+            Some(fills),
+            &[],
+            &[],
+            &[(v1::WalletKind::Spot as i32, "account", stop)],
+        )
+        .expect("both the fills and the refused rows are reported");
+        assert!(
+            both.detail.contains("fills correction stopped")
+                && both
+                    .detail
+                    .contains("account row in wallet WALLET_KIND_SPOT"),
+            "a fills problem and a refused row are named together: {}",
+            both.detail
+        );
+    }
+
+    fn producer_time(ms: i64) -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value: ms,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Producer as i32,
+        }
+    }
+
+    fn corrected_snapshot(
+        selection: &CorrectionInstrument,
+        refused_rows: Vec<v1::RowRefusal>,
+    ) -> v1::AccountSnapshot {
+        v1::AccountSnapshot {
+            account_scope: Some(selection.scope.clone()),
+            observed_at: Some(producer_time(1_000)),
+            permissions: Some(v1::AccountPermissions::default()),
+            refused_rows,
+            ..Default::default()
+        }
+    }
+
+    fn read_with_refused_rows(
+        selection: &CorrectionInstrument,
+        refused_orders: Vec<v1::RowRefusal>,
+        refused_snapshot_rows: Vec<v1::RowRefusal>,
+    ) -> AccountProjectionRead {
+        AccountProjectionRead {
+            snapshots: vec![corrected_snapshot(selection, refused_snapshot_rows)],
+            open_orders: Vec::new(),
+            refused_orders: refused_orders
+                .into_iter()
+                .map(|refusal| crate::venue_execution::RefusedOrderRow {
+                    wallet: selection.scope.wallet,
+                    instrument_id: Some(selection.instrument.instrument_id.clone()),
+                    refusal,
+                })
+                .collect(),
+            refused_positions: BTreeMap::new(),
+            absences: Vec::new(),
+            fills: FillsCorrection {
+                declared: Vec::new(),
+                windows: Vec::new(),
+                problem: None,
+                failed: Vec::new(),
+            },
+            unresolved_assets: BTreeMap::new(),
+            evidence_problem: None,
+        }
+    }
+
+    // Rule: a completed correction whose reads refused rows names them on the
+    // source's status while the source stays current, and a later correction
+    // that refuses nothing clears that problem. Module/interface:
+    // `apply_correction` then `finish_round` over a synthetic read.
+    // Control: the same round with no refused rows reports a current source
+    // without a problem.
+    #[tokio::test]
+    async fn a_completed_round_names_the_rows_it_refused_on_its_status() {
+        let root = std::env::temp_dir().join(format!(
+            "exi-round-refused-status-{}-{}",
+            std::process::id(),
+            epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let selection = selection("instrument://coinbase/spot/BTC-USD");
+        let account = selection.scope.account.clone().unwrap();
+        let publisher = round_publisher(account.clone());
+        let shared = round_shared(&root);
+        {
+            let mut state = shared.state.lock();
+            state.connected = true;
+            state.stream = Some(
+                PrivateStreamCoordinator::new(
+                    v1::ExiVenue::Coinbase,
+                    account,
+                    v1::ProducerIdentity {
+                        instance_id: "round-refusal".into(),
+                    },
+                    shared.scopes.clone(),
+                )
+                .expect("the source's scopes match its account"),
+            );
+        }
+
+        let refused = read_with_refused_rows(
+            &selection,
+            vec![refusal(v1::RetryDisposition::Terminal)],
+            vec![refusal(v1::RetryDisposition::Terminal)],
+        );
+        let outcome = apply_correction(&shared, &publisher, refused).await;
+        let reported = outcome
+            .coverage_problem
+            .clone()
+            .expect("the refused rows are on the round's coverage problem");
+        assert!(
+            reported.detail.contains("2 row(s)")
+                && reported
+                    .detail
+                    .contains("open-order row in wallet WALLET_KIND_SPOT")
+                && reported
+                    .detail
+                    .contains("account row in wallet WALLET_KIND_SPOT"),
+            "the round names both refused rows: {}",
+            reported.detail
+        );
+        finish_round(&shared, &publisher, outcome);
+        {
+            let state = shared.state.lock();
+            let status = state
+                .stream
+                .as_ref()
+                .expect("the source has a stream")
+                .status(2_000)
+                .expect("the status carries valid timestamps");
+            assert_eq!(
+                status.state,
+                v1::PrivateStreamState::Current as i32,
+                "a refused row does not fail the correction"
+            );
+            assert!(
+                status
+                    .problem
+                    .as_ref()
+                    .is_some_and(|problem| problem.detail == reported.detail),
+                "the current source's status names the rows it refused: {:?}",
+                status.problem
+            );
+        }
+
+        let clean = read_with_refused_rows(&selection, Vec::new(), Vec::new());
+        let outcome = apply_correction(&shared, &publisher, clean).await;
+        assert!(outcome.coverage_problem.is_none());
+        finish_round(&shared, &publisher, outcome);
+        {
+            let state = shared.state.lock();
+            let status = state
+                .stream
+                .as_ref()
+                .expect("the source has a stream")
+                .status(2_001)
+                .expect("the status carries valid timestamps");
+            assert_eq!(status.state, v1::PrivateStreamState::Current as i32);
+            assert!(
+                status.problem.is_none(),
+                "a later correction that refuses nothing clears the problem"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
