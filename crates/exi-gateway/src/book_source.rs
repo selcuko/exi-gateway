@@ -121,7 +121,7 @@ impl SourceBook {
                 self.connection_epoch = Some(event.connection_epoch);
                 self.last_source_sequence = event.source_sequence_last;
                 self.join_waiting(event)?;
-                self.snapshot(event, observed_at, resync_count).map(Some)
+                Ok(Some(self.snapshot(event, observed_at, resync_count)))
             }
             Some(v1::normalized_event_payload::Payload::DepthDelta(_)) => {
                 if self.needs_snapshot || self.connection_epoch != Some(event.connection_epoch) {
@@ -135,7 +135,7 @@ impl SourceBook {
                     };
                 }
                 match self.apply_delta(event) {
-                    Ok(true) => self.snapshot(event, observed_at, resync_count).map(Some),
+                    Ok(true) => Ok(Some(self.snapshot(event, observed_at, resync_count))),
                     Ok(false) => Ok(None),
                     Err(BookSourceError::SourceGap) => {
                         // The delta that broke the chain is the first one the
@@ -252,14 +252,18 @@ impl SourceBook {
         Ok(true)
     }
 
+    /// The snapshot staged for every applied observation.
+    ///
+    /// The book's levels are exact decimals its intake validated, so the
+    /// snapshot needs no validation here; staging checks the header.
     fn snapshot(
         &self,
         event: &v1::NormalizedMarketEvent,
         observed_at: v1::Timestamp,
         resync_count: u64,
-    ) -> Result<v1::BookSnapshot, BookSourceError> {
+    ) -> v1::BookSnapshot {
         let levels = self.levels.snapshot();
-        let snapshot = v1::BookSnapshot {
+        v1::BookSnapshot {
             instrument: Some(self.instrument.clone()),
             state: v1::BookState::Current as i32,
             bid_levels: wire_levels(levels.bids()),
@@ -271,9 +275,7 @@ impl SourceBook {
             problem: None,
             observed_at: Some(observed_at),
             resync_count,
-        };
-        snapshot.validate_contract()?;
-        Ok(snapshot)
+        }
     }
 }
 
@@ -330,23 +332,22 @@ pub(crate) fn coverage_for_snapshot(
             (levels.bid_depth() < limit, levels.ask_depth() < limit)
         }
     };
-    let snapshot = levels.snapshot();
+    // A side's boundary level reads in place, so an incomplete book never
+    // materializes just to name its floor or ceiling.
     let coverage = v1::BookCoverage {
         bids_complete,
         asks_complete,
         bid_floor: (!bids_complete)
             .then(|| {
-                snapshot
-                    .bids()
-                    .last()
+                levels
+                    .nth_level(true, levels.bid_depth().saturating_sub(1))
                     .map(|(price, _)| price.as_wire().clone())
             })
             .flatten(),
         ask_ceiling: (!asks_complete)
             .then(|| {
-                snapshot
-                    .asks()
-                    .last()
+                levels
+                    .nth_level(false, levels.ask_depth().saturating_sub(1))
                     .map(|(price, _)| price.as_wire().clone())
             })
             .flatten(),

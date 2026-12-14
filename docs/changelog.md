@@ -33,6 +33,11 @@ consumer built against `28.0.1` reads every answer of this release.
   Derivatives declares account-gated `GetMarginTerms`, serving published
   standard-margin parameters for `cross_sm` accounts and refusing `cross_pm`
   accounts with a typed problem naming the model.
+- `exi-contract`'s `BookSnapshot` gains `validate_contract_header`, the half
+  of its validation that covers every field except the level arrays. A
+  producer that builds a snapshot from an exact-decimal book checks the
+  header it assembles without walking the levels again; validating an
+  untrusted snapshot still checks everything.
 
 This release publishes:
 

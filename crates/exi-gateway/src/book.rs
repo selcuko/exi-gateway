@@ -81,7 +81,12 @@ impl BookOwner {
     }
 
     fn prepare_snapshot(&mut self, snapshot: v1::BookSnapshot) -> Result<Vec<BookWaker>, Status> {
-        snapshot.validate_contract().map_err(invalid_contract)?;
+        // The staged snapshot's levels come off an exact-decimal book, so
+        // they are valid by construction and staging checks only the header
+        // fields a producer assembles.
+        snapshot
+            .validate_contract_header()
+            .map_err(invalid_contract)?;
         self.latest = Arc::new(v1::BookStreamItem {
             item: Some(v1::book_stream_item::Item::Snapshot(snapshot)),
         });

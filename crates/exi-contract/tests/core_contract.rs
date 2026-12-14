@@ -1092,6 +1092,38 @@ contract_rules!(book_snapshot_rules, v1::BookSnapshot, book_snapshot(), v, {
     "coverage is valid" => { v.coverage.as_mut().unwrap().bids_complete = false; },
     "stale problem is valid" => { v.state = v1::BookState::Stale as i32; v.problem = Some(v1::Problem::default()); }
 });
+
+// Rule: a snapshot's header is validated apart from its levels, so a producer
+// that builds levels from an exact-decimal book checks what it assembled
+// without walking the levels again.
+// Module/interface: `v1::BookSnapshot::validate_contract_header`.
+#[test]
+fn book_snapshot_header_check_covers_every_field_but_levels() {
+    let valid = book_snapshot();
+    valid.validate_contract().expect("full check passes");
+    valid
+        .validate_contract_header()
+        .expect("header check passes");
+    let mut level_defect = valid.clone();
+    level_defect.bid_levels[0].price = Some(decimal("0"));
+    assert!(
+        level_defect.validate_contract().is_err(),
+        "a level defect fails the full check"
+    );
+    level_defect
+        .validate_contract_header()
+        .expect("a level defect passes the header check");
+    let mut header_defect = valid;
+    header_defect.observed_at = None;
+    assert!(
+        header_defect.validate_contract().is_err(),
+        "a header defect fails the full check"
+    );
+    assert!(
+        header_defect.validate_contract_header().is_err(),
+        "a header defect fails the header check"
+    );
+}
 contract_rules!(book_unavailable_rules, v1::BookUnavailable, v1::BookUnavailable {
     instrument: book_snapshot().instrument, problem: Some(problem()), observed_at: Some(timestamp(1, v1::TimestampKind::Producer)) }, v, {
     "instrument is required" => { v.instrument = None; },
