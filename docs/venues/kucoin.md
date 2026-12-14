@@ -32,11 +32,11 @@ and no time, so the book carries EXI's observation time and no venue time.
 Futures keeps `GET /api/v1/level2/snapshot`.
 
 KuCoin's join example also ignores the change rows at or below the snapshot's
-sequence inside a delta whose range straddles it. EXI applies such a delta
-whole, because a change row reaches the book without the row's own sequence.
-A row older than the seed can therefore rewind its price until the next row
-for that price arrives; every other part of the join follows the venue's
-procedure.
+sequence inside a delta whose range straddles it. Each spot change row
+carries its own sequence, so the book drops a straddling row at or below the
+seed's sequence and applies the rows the seed has not reached. A futures
+change row carries no sequence of its own, so a straddling futures delta
+applies whole.
 
 A spot change row whose price is 0 is a sequence-only update: the
 [level 2 guide](https://www.kucoin.com/docs-new/3470068w0.md) says to ignore

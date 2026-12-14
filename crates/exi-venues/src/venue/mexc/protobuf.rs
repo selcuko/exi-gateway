@@ -367,6 +367,7 @@ fn depth_levels<T: SpotDepthLevel>(levels: &[T]) -> Result<Vec<v1::DepthLevel>, 
             Ok(v1::DepthLevel {
                 price: Some(decimal_text(level.price(), "depth.price")?),
                 quantity: Some(decimal_text(level.quantity(), "depth.quantity")?),
+                source_sequence: None,
             })
         })
         .collect()

@@ -1036,10 +1036,12 @@ fn book_snapshot() -> v1::BookSnapshot {
         bid_levels: vec![v1::DepthLevel {
             price: Some(decimal("99")),
             quantity: Some(decimal("1")),
+            source_sequence: None,
         }],
         ask_levels: vec![v1::DepthLevel {
             price: Some(decimal("101")),
             quantity: Some(decimal("2")),
+            source_sequence: None,
         }],
         source_received_at: Some(timestamp(1, v1::TimestampKind::Receive)),
         observed_at: Some(timestamp(2, v1::TimestampKind::Producer)),
@@ -2325,6 +2327,7 @@ fn normalized_payload_oneofs_depth_sides_and_optional_market_metadata() {
         let level = v1::DepthLevel {
             price: Some(decimal("100")),
             quantity: Some(decimal("1")),
+            source_sequence: None,
         };
         level.validate_contract().unwrap();
         let mut snapshot = v1::DepthSnapshotPayload::default();

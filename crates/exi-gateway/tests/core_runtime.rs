@@ -88,10 +88,12 @@ fn depth_snapshot_draft(feed_key: v1::FeedKey, epoch: u64) -> UnsequencedMarketE
                     bid_levels: vec![v1::DepthLevel {
                         price: Some(decimal("100")),
                         quantity: Some(decimal("2")),
+                        source_sequence: None,
                     }],
                     ask_levels: vec![v1::DepthLevel {
                         price: Some(decimal("101")),
                         quantity: Some(decimal("3")),
+                        source_sequence: None,
                     }],
                 },
             )),

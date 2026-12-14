@@ -339,6 +339,7 @@ pub fn ladder(
             Ok(v1::DepthLevel {
                 price: Some(decimal_value(price, "depth_level.price")?),
                 quantity: Some(decimal_value(quantity, "depth_level.quantity")?),
+                source_sequence: None,
             })
         })
         .collect()
@@ -573,6 +574,7 @@ mod tests {
         let level = |price: &str, quantity: &str| v1::DepthLevel {
             price: Some(decimal(price)),
             quantity: Some(decimal(quantity)),
+            source_sequence: None,
         };
         assert_eq!(
             ladder(object, "bids"),

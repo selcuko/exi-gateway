@@ -38,6 +38,11 @@ consumer built against `28.0.1` reads every answer of this release.
   producer that builds a snapshot from an exact-decimal book checks the
   header it assembles without walking the levels again; validating an
   untrusted snapshot still checks everything.
+- `DepthLevel` gains `source_sequence`, present on a depth-delta row whose
+  venue change row carries its own sequence. KuCoin Spot populates it, and
+  the join drops a straddling row at or below the seed's sequence exactly as
+  the venue's example does; published book levels and every other venue
+  leave the field absent.
 
 This release publishes:
 
@@ -51,6 +56,8 @@ Consumer action: no change is required. A consumer that reads `RowRefusal`
 can attribute a refused row to the instrument the venue stated instead of
 treating the whole wallet as incomplete, and a consumer that reads
 `OrderRecord` can recognize `RPI` and `GTD` (with `expires_at`) orders.
+A consumer that reads depth deltas can also see each KuCoin spot row's own
+sequence in `DepthLevel.source_sequence`.
 
 ## 28.0.1
 

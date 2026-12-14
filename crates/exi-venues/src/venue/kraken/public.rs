@@ -596,6 +596,7 @@ fn contract_level((price, quantity): &BookLevel) -> v1::DepthLevel {
     v1::DepthLevel {
         price: Some(price.as_wire().clone()),
         quantity: Some(quantity.as_wire().clone()),
+        source_sequence: None,
     }
 }
 
@@ -1476,6 +1477,7 @@ fn removed_level(price: &WireDecimal) -> v1::DepthLevel {
     v1::DepthLevel {
         price: Some(price.as_wire().clone()),
         quantity: Some(WireDecimal::default().as_wire().clone()),
+        source_sequence: None,
     }
 }
 

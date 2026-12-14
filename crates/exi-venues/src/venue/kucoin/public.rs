@@ -274,6 +274,7 @@ fn decode_depth_delta(
                         .map_err(|error| invalid_decimal("change.price", error.to_string()))?,
                 ),
                 quantity: Some(quantity),
+                source_sequence: None,
             };
             let (bids, asks) = match side {
                 "buy" => (vec![level], Vec::new()),
@@ -567,10 +568,13 @@ fn delta_ladder(
         let quantity = metadata
             .base_quantity(&raw_decimal(row[1], field)?)
             .map_err(|error| invalid_decimal(field, error.to_string()))?;
-        raw_u64(row[2], field)?;
+        // The row's own sequence reaches the join, which drops a straddling
+        // row the seed already contains.
+        let sequence = raw_u64(row[2], field)?;
         levels.push(v1::DepthLevel {
             price: Some(price),
             quantity: Some(quantity),
+            source_sequence: Some(sequence),
         });
     }
     Ok(levels)

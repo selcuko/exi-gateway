@@ -344,6 +344,7 @@ mod tests {
                 unscaled: vec![index as u8],
                 scale: 0,
             }),
+            source_sequence: None,
         }
     }
 
