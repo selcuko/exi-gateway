@@ -168,11 +168,14 @@ async fn kraken_full_book_preserves_every_snapshot_level_and_raw_update() {
         source_snapshot.validate_contract().unwrap();
         let (publisher, mut subscription) = book_delivery::book_view(&request).unwrap();
         subscription.on_release(|| {});
-        publisher
-            .publish(Arc::new(v1::BookStreamItem {
+        if let Some(waker) = publisher
+            .stage(Arc::new(v1::BookStreamItem {
                 item: Some(v1::book_stream_item::Item::Snapshot(source_snapshot)),
             }))
-            .unwrap();
+            .unwrap()
+        {
+            waker.wake();
+        }
         let item = subscription
             .next()
             .await
