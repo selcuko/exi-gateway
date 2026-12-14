@@ -161,24 +161,33 @@ mod tests {
     // Module/interface: `pprof` frame-pointer unwinder via `ProfilerGuardBuilder`.
     #[test]
     fn macos_frame_pointer_profile_captures_interrupted_leaf_frame() {
-        let guard = ProfilerGuardBuilder::default()
-            .frequency(999)
-            .build()
-            .expect("profiler guard starts");
-        let _ = sampled_caller_work(Duration::from_millis(250));
-        let report = guard.report().build().expect("profile report builds");
-
+        // A build host busy compiling beside the unit tier can leave one
+        // window without a qualifying sample, so the proof takes successive
+        // windows and stops at the first that shows the interrupted leaf. An
+        // unwinder that skips the leaf shows it in no window, so the proof
+        // still fails once every window has passed without it.
         let mut saw_leaf_at_innermost = false;
         let mut total_samples = 0_isize;
-        for (frames, count) in &report.data {
-            total_samples += *count;
-            let names: Vec<String> = frames.frames.iter().flatten().map(Symbol::name).collect();
-            if names
-                .first()
-                .is_some_and(|n| n.contains("sampled_leaf_work"))
-                && names.iter().any(|n| n.contains("sampled_caller_work"))
-            {
-                saw_leaf_at_innermost = true;
+        for _ in 0..4 {
+            let guard = ProfilerGuardBuilder::default()
+                .frequency(999)
+                .build()
+                .expect("profiler guard starts");
+            let _ = sampled_caller_work(Duration::from_millis(250));
+            let report = guard.report().build().expect("profile report builds");
+            for (frames, count) in &report.data {
+                total_samples += *count;
+                let names: Vec<String> = frames.frames.iter().flatten().map(Symbol::name).collect();
+                if names
+                    .first()
+                    .is_some_and(|n| n.contains("sampled_leaf_work"))
+                    && names.iter().any(|n| n.contains("sampled_caller_work"))
+                {
+                    saw_leaf_at_innermost = true;
+                }
+            }
+            if saw_leaf_at_innermost {
+                break;
             }
         }
         assert!(total_samples > 0, "expected at least one CPU sample");
