@@ -38,6 +38,19 @@ pub struct Adapter;
 pub static VENUE: Adapter = Adapter;
 
 impl PublicVenue for Adapter {
+    /// Bybit answers a public REST ban with `403` and
+    /// `"retMsg":"access too frequent"`, and lifts it after at least ten
+    /// minutes. Spot and futures share the `api.bybit.com` host, so one
+    /// refusal bans both markets.
+    fn is_ip_ban(&self, status: reqwest::StatusCode) -> bool {
+        status.as_u16() == 403
+    }
+    fn ip_ban_retry_after(&self) -> Option<std::time::Duration> {
+        Some(super::authenticated::IP_BAN_DURATION)
+    }
+    fn ip_ban_markets(&self) -> &'static [v1::MarketType] {
+        &[v1::MarketType::Spot, v1::MarketType::Futures]
+    }
     fn calendar_week_anchor(
         &self,
         _market: v1::MarketType,

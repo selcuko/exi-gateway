@@ -177,7 +177,8 @@ fn checksum_component(at_precision: &str) -> String {
 /// zeros added; the quantities are 0.00000001, 0.5, 1500 and 2500.
 /// Must observe: the snapshot carrying the checksum computed from those two
 /// rules passes and publishes a depth snapshot; the same snapshot with that
-/// checksum plus one is refused as a failed integrity check.
+/// checksum plus one still publishes its depth snapshot unchanged, and its
+/// delta feed reports a break.
 /// Proof limit: one constructed CELR/USD snapshot with two levels per side, not
 /// a venue observation; two of its prices lie off CELR/USD's tick size.
 #[test]
@@ -218,19 +219,15 @@ fn kraken_spot_checksum_keeps_small_and_leading_zero_lexemes() {
         "the accepted Kraken snapshot published no depth snapshot"
     );
 
-    let refused = decode_book(
-        celr_book_decoder().as_mut(),
-        frame(checksum.wrapping_add(1)).as_bytes(),
-    )
-    .expect_err("a snapshot with a wrong checksum is refused");
+    let mut decoder = celr_book_decoder();
+    let relayed = decode_book(decoder.as_mut(), frame(checksum.wrapping_add(1)).as_bytes())
+        .expect("a snapshot with a wrong checksum is still relayed");
     assert!(
-        matches!(
-            refused,
-            VenueDecodeError::IntegrityCheckFailed {
-                check: "kraken_spot_book_crc32",
-                ..
-            }
-        ),
-        "unexpected refusal: {refused:?}"
+        publishes_snapshot(&relayed),
+        "a refused Kraken snapshot must still publish its depth snapshot"
+    );
+    assert!(
+        !decoder.take_broken_chains().is_empty(),
+        "a refused Kraken ladder must report its delta feed broken"
     );
 }

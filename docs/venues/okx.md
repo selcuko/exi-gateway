@@ -47,13 +47,14 @@ commission zero and the rebate carried beside its asset.
 ## Public instrument catalog
 
 The catalog reads [Get instruments](https://www.okx.com/docs-v5/en/#public-data-rest-api-get-instruments)
-and admits USDT-quoted spot rows and linear USDT swaps. A Spot row is omitted
-before rejection only when `state == "preopen"` and both `baseCcy` and
-`quoteCcy` are empty; every other row reaches normal admission or rejection.
-OKX documents `preopen` rows as products that have not reached trading start
-and recommends checking for `live` before placing orders. The retained
-`LIT-EUR` pre-open row has no instrument currencies yet, so it is not a catalog
-instrument.
+and admits USDT-quoted spot rows and linear USDT swaps. A row of another
+instrument type is outside the requested scope and is omitted. A Spot row is
+omitted before rejection only when `state == "preopen"` and both `baseCcy` and
+`quoteCcy` are empty; every other Spot row reaches normal admission or
+rejection. OKX documents `preopen` rows as products that have not reached
+trading start and recommends checking for `live` before placing orders. The
+retained `LIT-EUR` pre-open row has no instrument currencies yet, so it is not
+a catalog instrument.
 
 OKX's `maxMktSz` is a contract count for swaps but a USDT amount for spot;
 EXI therefore leaves the spot market-order maximum absent because the contract

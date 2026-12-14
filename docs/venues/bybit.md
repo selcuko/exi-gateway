@@ -29,6 +29,12 @@ requests for both markets. Bybit lifts the ban automatically after at least
 ten minutes. EXI keeps that deadline across restarts in `rest-ip-bans.json`
 beside its existing rate cache.
 
+A public read's 403 is that ban, and EXI records it for both markets. A rate
+refusal (`429`, or retcodes `10006` and `10018`) is the account's UID limit on
+one endpoint instead: EXI records it against that endpoint and account, and
+leaves the venue-wide and egress-IP budgets, which pace every endpoint of the
+origin, untouched.
+
 ## WebSocket routes
 
 Bybit serves public market data on several routes and EXI declares two of

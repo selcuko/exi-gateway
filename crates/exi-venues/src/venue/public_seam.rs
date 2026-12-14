@@ -455,6 +455,16 @@ pub trait PublicVenue: Send + Sync {
     fn is_ip_ban(&self, _status: reqwest::StatusCode) -> bool {
         false
     }
+    /// The wait this venue's own ban states when its answer carries no
+    /// retry-after, or `None` when the venue states the wait with the answer.
+    fn ip_ban_retry_after(&self) -> Option<std::time::Duration> {
+        None
+    }
+    /// The markets this venue's own ban covers when they share one REST host.
+    /// Empty means only the market whose read stated the ban.
+    fn ip_ban_markets(&self) -> &'static [v1::MarketType] {
+        &[]
+    }
     /// The venue's own count of request weight, from an answer's headers,
     /// when the venue reports one.
     fn rate_feedback_for_url(

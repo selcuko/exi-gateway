@@ -386,7 +386,12 @@ fn spot_catalog_record(
     let tick_size = required_decimal(instrument.tick_size.as_deref(), "tick_size")?;
     let minimum_quantity = required_decimal(instrument.ordermin.as_deref(), "ordermin")?;
     let minimum_notional = required_decimal(instrument.costmin.as_deref(), "costmin")?;
-    let status = spot_status(required_text(instrument.status.as_deref(), "status")?.as_str())?;
+    let status_text = required_text(instrument.status.as_deref(), "status")?;
+    let status = spot_status(&status_text)?;
+    let post_only = (status_text == "post_only").then_some(v1::InstrumentTradingRestrictions {
+        post_only: Some(true),
+        ..Default::default()
+    });
     let supported_families = supported_family_ids(v1::ExiVenue::Kraken, v1::MarketType::Spot);
     let metadata = KrakenInstrument {
         canonical_symbol: canonical_symbol.clone(),
@@ -420,6 +425,7 @@ fn spot_catalog_record(
         None,
         Some(minimum_notional),
         supported_families,
+        post_only,
         v1::InstrumentMetadataProvenance {
             expiry_time: None,
             public_data_alias_native_symbol: None,
@@ -480,9 +486,9 @@ fn futures_catalog_record(
             .map_err(|error| CatalogIssue::invalid_identity(error.to_string()))
         })
         .transpose()?;
+    let post_only = instrument.post_only.ok_or_else(|| missing("postOnly"))?;
     let status = futures_status(
         instrument.tradeable.ok_or_else(|| missing("tradeable"))?,
-        instrument.post_only.ok_or_else(|| missing("postOnly"))?,
         instrument.suspended == Some(true),
         instrument.is_expired.ok_or_else(|| missing("isExpired"))?,
     );
@@ -543,6 +549,10 @@ fn futures_catalog_record(
         None,
         None,
         supported_families,
+        post_only.then_some(v1::InstrumentTradingRestrictions {
+            post_only: Some(true),
+            ..Default::default()
+        }),
         v1::InstrumentMetadataProvenance {
             expiry_time,
             public_data_alias_native_symbol: None,
@@ -577,12 +587,13 @@ fn record(
     max_quantity: Option<v1::ExactDecimal>,
     min_notional: Option<v1::ExactDecimal>,
     supported_families: Vec<i32>,
+    restrictions: Option<v1::InstrumentTradingRestrictions>,
     provenance: v1::InstrumentMetadataProvenance,
     futures_contract: Option<v1::FuturesContract>,
 ) -> Result<v1::InstrumentCatalogRecord, CatalogIssue> {
     let record = v1::InstrumentCatalogRecord {
         spot_commission_assets: None,
-        restrictions: None,
+        restrictions,
         futures_contract,
 
         instrument: Some(v1::InstrumentIdentity {
@@ -735,23 +746,18 @@ fn split_pair(value: &str, delimiter: char) -> Result<(String, String), CatalogI
 
 fn spot_status(value: &str) -> Result<v1::InstrumentStatus, CatalogIssue> {
     match value {
-        "online" | "limit_only" | "reduce_only" => Ok(v1::InstrumentStatus::Trading),
-        "post_only" | "cancel_only" | "maintenance" => Ok(v1::InstrumentStatus::Halted),
+        "online" | "limit_only" | "reduce_only" | "post_only" => Ok(v1::InstrumentStatus::Trading),
+        "cancel_only" | "maintenance" => Ok(v1::InstrumentStatus::Halted),
         _ => Err(CatalogIssue::invalid_identity(format!(
             "unknown Kraken Spot status {value}"
         ))),
     }
 }
 
-const fn futures_status(
-    tradeable: bool,
-    post_only: bool,
-    suspended: bool,
-    expired: bool,
-) -> v1::InstrumentStatus {
+const fn futures_status(tradeable: bool, suspended: bool, expired: bool) -> v1::InstrumentStatus {
     if expired {
         v1::InstrumentStatus::Delisted
-    } else if !tradeable || post_only || suspended {
+    } else if !tradeable || suspended {
         v1::InstrumentStatus::Halted
     } else {
         v1::InstrumentStatus::Trading
@@ -821,4 +827,98 @@ fn rejection(
         "Kraken catalog instrument rejected",
         venue_symbol,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observed_at() -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value: 1_792_695_025_940,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Receive as i32,
+        }
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/../../corpora/kraken/deterministic/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("the synthetic Kraken fixture is readable")
+    }
+
+    fn decode_spot_status(status: &str) -> v1::InstrumentCatalogRecord {
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&fixture("spot-asset-pairs.body")).expect("fixture is JSON");
+        body["result"]["ETHUSDT"]["status"] = serde_json::Value::String(status.to_owned());
+        let body = serde_json::to_vec(&body).expect("the derived catalog is JSON");
+        decode_catalog(v1::MarketType::Spot, &body, observed_at())
+            .expect("the derived Kraken Spot catalog decodes")
+            .instruments
+            .into_iter()
+            .find(|record| {
+                record
+                    .instrument
+                    .as_ref()
+                    .is_some_and(|instrument| instrument.venue_symbol == "ETHUSDT")
+            })
+            .expect("the derived catalog lists ETHUSDT")
+    }
+
+    /// Kraken's `post_only` pair status leaves the pair trading and states the
+    /// restriction, as its maker-only order rule does; `cancel_only` stays
+    /// halted.
+    #[test]
+    fn spot_post_only_is_trading_with_the_restriction() {
+        let post_only = decode_spot_status("post_only");
+        assert_eq!(post_only.status, Some(v1::InstrumentStatus::Trading as i32));
+        assert_eq!(
+            post_only
+                .restrictions
+                .as_ref()
+                .and_then(|restrictions| restrictions.post_only),
+            Some(true)
+        );
+        assert_eq!(
+            decode_spot_status("cancel_only").status,
+            Some(v1::InstrumentStatus::Halted as i32)
+        );
+    }
+
+    /// Kraken Futures says a post-only market is not a suspended one, so the
+    /// instrument keeps trading and states the restriction.
+    #[test]
+    fn futures_post_only_is_trading_with_the_restriction() {
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&fixture("futures-instruments.body")).expect("fixture is JSON");
+        let row = body["instruments"]
+            .as_array_mut()
+            .expect("instruments are an array")
+            .iter_mut()
+            .find(|row| row["symbol"] == "PF_ETHUSD")
+            .expect("the fixture lists PF_ETHUSD");
+        row["postOnly"] = serde_json::Value::Bool(true);
+        let body = serde_json::to_vec(&body).expect("the derived catalog is JSON");
+        let record = decode_catalog(v1::MarketType::Futures, &body, observed_at())
+            .expect("the derived Kraken Futures catalog decodes")
+            .instruments
+            .into_iter()
+            .find(|record| {
+                record
+                    .instrument
+                    .as_ref()
+                    .is_some_and(|instrument| instrument.venue_symbol == "PFETHUSD")
+            })
+            .expect("the derived catalog lists PFETHUSD");
+        assert_eq!(record.status, Some(v1::InstrumentStatus::Trading as i32));
+        assert_eq!(
+            record
+                .restrictions
+                .as_ref()
+                .and_then(|restrictions| restrictions.post_only),
+            Some(true)
+        );
+    }
 }

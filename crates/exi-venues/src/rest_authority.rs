@@ -1597,9 +1597,11 @@ impl RestAuthority {
         Ok(())
     }
 
-    /// Records a public read's rate refusal: HTTP 429, or 418 (the venue's
-    /// ban), honored for the retry-after the venue stated. Returns that wait,
-    /// or `None` when the status is no rate refusal or states no wait.
+    /// Records a public read's rate refusal: HTTP 429, or the status the
+    /// venue's own ban uses, honored for the retry-after the venue stated or
+    /// its documented ban wait. A ban is recorded for every market the venue's
+    /// REST host serves. Returns that wait, or `None` when the status is no
+    /// rate refusal or states no wait.
     pub fn record_public_rate_refusal(
         &self,
         venue: v1::ExiVenue,
@@ -1608,30 +1610,36 @@ impl RestAuthority {
         headers: &reqwest::header::HeaderMap,
         read: &str,
     ) -> Result<Option<Duration>, RestAuthorityError> {
-        if !matches!(status.as_u16(), 418 | 429) {
+        let adapter = crate::venue_registry::venue(venue);
+        let ip_ban = adapter.is_some_and(|adapter| adapter.is_ip_ban(status));
+        if !matches!(status.as_u16(), 418 | 429) && !ip_ban {
             return Ok(None);
         }
-        let Some(retry_after) = retry_after_duration(headers) else {
+        let retry_after = retry_after_duration(headers).or_else(|| {
+            ip_ban
+                .then(|| adapter.and_then(|adapter| adapter.ip_ban_retry_after()))
+                .flatten()
+        });
+        let Some(retry_after) = retry_after else {
             return Ok(None);
         };
-        let record = if crate::venue_registry::venue(venue)
-            .is_some_and(|adapter| adapter.is_ip_ban(status))
-        {
-            Self::record_ip_ban
+        let evidence = format!(
+            "HTTP {} with retry-after {}s on a public {read} read",
+            status.as_u16(),
+            retry_after.as_secs()
+        );
+        if ip_ban {
+            let covered = adapter.map_or(&[][..], |adapter| adapter.ip_ban_markets());
+            for market in covered
+                .iter()
+                .copied()
+                .chain((covered.is_empty()).then_some(market_type))
+            {
+                Self::record_ip_ban(self, venue, market, retry_after, &evidence)?;
+            }
         } else {
-            Self::record_public_venue_deferral
-        };
-        record(
-            self,
-            venue,
-            market_type,
-            retry_after,
-            &format!(
-                "HTTP {} with retry-after {}s on a public {read} read",
-                status.as_u16(),
-                retry_after.as_secs()
-            ),
-        )?;
+            Self::record_public_venue_deferral(self, venue, market_type, retry_after, &evidence)?;
+        }
         Ok(Some(retry_after))
     }
 
@@ -2394,11 +2402,38 @@ impl RestAuthority {
         Ok(())
     }
 
+    /// Teaches EXI's own estimate that the venue refused the account's calls
+    /// on one market until `retry_after`. The venue, its egress IP and the
+    /// account's endpoint are all exhausted; consumer calls are still
+    /// attempted, so this only paces EXI's own work.
     pub fn throttle_authenticated_scope(
         &self,
         account: &v1::AccountIdentity,
         market_type: v1::MarketType,
         retry_after: Duration,
+    ) -> Result<(), RestAuthorityError> {
+        self.throttle_authenticated(account, market_type, retry_after, true)
+    }
+
+    /// Teaches EXI's own estimate that the venue refused this account's calls
+    /// to one endpoint until `retry_after`. The account's endpoint and UID
+    /// budgets are exhausted; the venue-wide and egress-IP budgets, which pace
+    /// every endpoint of the origin, are not.
+    pub fn throttle_authenticated_endpoint(
+        &self,
+        account: &v1::AccountIdentity,
+        market_type: v1::MarketType,
+        retry_after: Duration,
+    ) -> Result<(), RestAuthorityError> {
+        self.throttle_authenticated(account, market_type, retry_after, false)
+    }
+
+    fn throttle_authenticated(
+        &self,
+        account: &v1::AccountIdentity,
+        market_type: v1::MarketType,
+        retry_after: Duration,
+        origin_wide: bool,
     ) -> Result<(), RestAuthorityError> {
         account.validate_contract().map_err(|_| {
             RestAuthorityError::InvalidRateLimit("authenticated account identity is invalid")
@@ -2409,25 +2444,26 @@ impl RestAuthority {
         if self.exhaust_decaying_scope(venue, market_type)? {
             return Ok(());
         }
-        let keys = [
-            BudgetKey::Venue(venue),
-            BudgetKey::Ip {
+        let mut keys = Vec::with_capacity(5);
+        if origin_wide {
+            keys.push(BudgetKey::Venue(venue));
+            keys.push(BudgetKey::Ip {
                 venue,
                 egress_ip: self.inner.egress_ip,
-            },
-            BudgetKey::Endpoint {
-                venue,
-                endpoint_bucket: rest_endpoint_bucket(market_type).to_owned(),
-            },
-            BudgetKey::Uid {
-                venue,
-                venue_uid: account.account_uid.clone(),
-            },
-            BudgetKey::Account {
-                venue,
-                account_uid: account.account_uid.clone(),
-            },
-        ];
+            });
+        }
+        keys.push(BudgetKey::Endpoint {
+            venue,
+            endpoint_bucket: rest_endpoint_bucket(market_type).to_owned(),
+        });
+        keys.push(BudgetKey::Uid {
+            venue,
+            venue_uid: account.account_uid.clone(),
+        });
+        keys.push(BudgetKey::Account {
+            venue,
+            account_uid: account.account_uid.clone(),
+        });
         let now = Instant::now();
         let throttled_until = now
             .checked_add(retry_after.max(Duration::from_millis(1)))
