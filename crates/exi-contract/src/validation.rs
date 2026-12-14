@@ -279,6 +279,9 @@ impl ValidateContract for v1::RowRefusal {
                 field: "row_refusal.row",
             });
         }
+        if let Some(instrument) = &self.instrument {
+            instrument.validate_contract()?;
+        }
         self.problem
             .as_ref()
             .ok_or(ContractValidationError::MissingField {

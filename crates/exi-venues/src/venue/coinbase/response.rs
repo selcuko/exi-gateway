@@ -55,9 +55,11 @@ pub fn order(
     now_ms: i64,
     portfolio: Option<&str>,
     namespaces: &Namespaces,
+    instrument: &mut Option<v1::InstrumentIdentity>,
 ) -> Result<v1::OrderRecord, ProtocolError> {
     let native: String = protocol::read(row, "product_id")?;
     let metadata = catalog::by_native(v1::MarketType::Spot, &native)?;
+    *instrument = Some(metadata.identity());
     check_portfolio(row, portfolio)?;
     let client_id: String = protocol::read(row, "client_order_id")?;
     let state: String = protocol::read(row, "status")?;
@@ -198,9 +200,11 @@ pub fn native_entry(
     now_ms: i64,
     portfolio: Option<&str>,
     namespaces: &Namespaces,
+    refused_instrument: &mut Option<v1::InstrumentIdentity>,
 ) -> Result<v1::NativeExecutionEntry, ProtocolError> {
     let native: String = protocol::read(row, "product_id")?;
     let metadata = catalog::by_native(v1::MarketType::Spot, &native)?;
+    *refused_instrument = Some(metadata.identity());
     check_portfolio(row, portfolio)?;
     let client_id: Option<String> = protocol::optional(row, "client_order_id")?;
     let client_id = client_id.filter(|id| !id.is_empty());
@@ -268,6 +272,7 @@ pub fn fill(
     row: &RawObject,
     portfolio: &str,
     namespaces: &Namespaces,
+    refused_instrument: &mut Option<v1::InstrumentIdentity>,
 ) -> Result<Option<v1::FillRecord>, ProtocolError> {
     check_portfolio(row, Some(portfolio))?;
     if protocol::read::<String>(row, "trade_type")? != "FILL" {
@@ -277,6 +282,7 @@ pub fn fill(
         v1::MarketType::Spot,
         &protocol::read::<String>(row, "product_id")?,
     )?;
+    *refused_instrument = Some(instrument.identity());
     let price = protocol::decimal(row, "price")?;
     let size = protocol::decimal(row, "size")?;
     let in_quote: bool = protocol::read(row, "size_in_quote")?;
@@ -349,4 +355,87 @@ pub fn check_portfolio(row: &RawObject, expected: Option<&str>) -> Result<(), Pr
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observed() -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value: 1_700_000_000_000,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Receive as i32,
+        }
+    }
+
+    fn scope() -> v1::ExecutionAccountScope {
+        v1::ExecutionAccountScope {
+            account: Some(v1::AccountIdentity {
+                venue: v1::ExiVenue::Coinbase as i32,
+                account_uid: "case-uid".into(),
+            }),
+            wallet: v1::WalletKind::Spot as i32,
+        }
+    }
+
+    // Rule: a spot row's `product_id` resolves through the catalog first, so a
+    // refusal after that point names the instrument and a product the catalog
+    // lacks names none. Module/interface: `order` over the Coinbase Spot
+    // catalog. Control: the same row type naming a product the catalog lacks.
+    #[test]
+    fn a_refused_row_names_the_instrument_its_product_states() {
+        let snapshot = catalog::decode_catalog(
+            v1::MarketType::Spot,
+            &[br#"{"products":[{"product_type":"SPOT","product_id":"BTC-USD","base_currency_id":"BTC","quote_currency_id":"USD","status":"online","price_increment":"0.01","base_increment":"0.00000001"}]}"#],
+            observed(),
+        )
+        .expect("the minimal Coinbase Spot catalog decodes");
+        let expected = snapshot
+            .instruments
+            .iter()
+            .find_map(|record| record.instrument.clone())
+            .expect("the catalog lists the product");
+
+        let row: RawObject = protocol::decode(br#"{"product_id":"BTC-USD"}"#).expect("row");
+        let mut instrument = None;
+        assert!(
+            order(
+                &row,
+                &scope(),
+                1_700_000_000_000,
+                None,
+                &Namespaces::default(),
+                &mut instrument
+            )
+            .is_err(),
+            "a row without its client order ID is refused"
+        );
+        assert_eq!(
+            instrument
+                .as_ref()
+                .map(|instrument| instrument.instrument_id.as_str()),
+            Some(expected.instrument_id.as_str()),
+            "the refusal names the instrument the row's product states"
+        );
+
+        let row: RawObject = protocol::decode(br#"{"product_id":"NOPE-USD"}"#).expect("row");
+        let mut instrument = None;
+        assert!(
+            order(
+                &row,
+                &scope(),
+                1_700_000_000_000,
+                None,
+                &Namespaces::default(),
+                &mut instrument
+            )
+            .is_err(),
+            "a product the catalog lacks is refused"
+        );
+        assert!(
+            instrument.is_none(),
+            "a refusal raised before the instrument is readable names none"
+        );
+    }
 }

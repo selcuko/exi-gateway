@@ -1,7 +1,8 @@
 use super::catalog::{catalog_lookup_wire, KrakenCatalogError, KrakenInstrument};
 use crate::venue::catalog::CatalogLookup;
 use crate::venue::dispatch::{
-    decode_rows, order_state_is_terminal, row_refusal, row_refusal_for, OrderIdCache,
+    decode_rows, decode_rows_naming, naming_instrument, order_state_is_terminal, row_refusal,
+    row_refusal_for, OrderIdCache,
 };
 use crate::venue::language::placement_acknowledgement;
 use crate::venue::{
@@ -421,8 +422,15 @@ impl KrakenExecutionResponseDecoder {
             v1::MarketType::Spot => {
                 let result = object(field(&root, "result")?, "result")?;
                 for (exchange_id, value) in map(result, "open")? {
+                    let mut instrument = None;
                     let decoded = object(value, "result.open[]").and_then(|row| {
-                        let record = spot_order_record(&scope, exchange_id, row, observed_at_ms)?;
+                        let record = spot_order_record(
+                            &scope,
+                            exchange_id,
+                            row,
+                            &mut instrument,
+                            observed_at_ms,
+                        )?;
                         record.validate_contract()?;
                         Ok(record)
                     });
@@ -433,7 +441,10 @@ impl KrakenExecutionResponseDecoder {
                                 exchange_id.clone(),
                                 value.clone(),
                             )]));
-                            refused_rows.push(row_refusal_for(row.to_string(), &error));
+                            refused_rows.push(naming_instrument(
+                                row_refusal_for(row.to_string(), &error),
+                                instrument.as_ref(),
+                            ));
                             continue;
                         }
                     };
@@ -447,16 +458,25 @@ impl KrakenExecutionResponseDecoder {
                 let fill_totals = futures_fill_totals
                     .ok_or(KrakenResponseError::Missing("futures_fill_totals"))?;
                 for value in array(&root, "openOrders")? {
+                    let mut instrument = None;
                     let decoded = object(value, "openOrders[]").and_then(|row| {
-                        let record =
-                            futures_open_order_record(&scope, row, fill_totals, observed_at_ms)?;
+                        let record = futures_open_order_record(
+                            &scope,
+                            row,
+                            fill_totals,
+                            &mut instrument,
+                            observed_at_ms,
+                        )?;
                         record.validate_contract()?;
                         Ok(record)
                     });
                     let record = match decoded {
                         Ok(record) => record,
                         Err(error) => {
-                            refused_rows.push(row_refusal_for(value.to_string(), &error));
+                            refused_rows.push(naming_instrument(
+                                row_refusal_for(value.to_string(), &error),
+                                instrument.as_ref(),
+                            ));
                             continue;
                         }
                     };
@@ -501,7 +521,13 @@ impl KrakenExecutionResponseDecoder {
         let result = object(field(&root, "result")?, "result")?;
         for (exchange_id, value) in spot_order_rows(result)? {
             let row = object(value, "result.order")?;
-            candidates.push(spot_order_record(&scope, exchange_id, row, observed_at_ms)?);
+            candidates.push(spot_order_record(
+                &scope,
+                exchange_id,
+                row,
+                &mut None,
+                observed_at_ms,
+            )?);
         }
         let mut matching = candidates
             .into_iter()
@@ -843,67 +869,78 @@ impl KrakenExecutionResponseDecoder {
         }
         let source_time = rfc3339(text(&root, "serverTime")?, v1::TimestampKind::SourceEvent)?;
         let rows = array(&root, "openPositions")?;
-        let (positions, refused_rows) =
-            decode_rows(rows, |value| -> Result<_, KrakenResponseError> {
-                let row = object(value, "openPositions[]")?;
-                let wire_symbol = text(row, "symbol")?;
-                let (metadata, instrument) = instrument(v1::MarketType::Futures, wire_symbol)?;
-                if request
-                    .instrument
-                    .as_ref()
-                    .is_some_and(|expected| expected != &instrument)
-                {
-                    return Ok(None);
-                }
-                let mut quantity = decimal_field(row, "size")?;
-                let side = match text(row, "side")? {
-                    "long" => v1::PositionSide::Long,
-                    "short" => {
-                        quantity = negate_venue_decimal(&quantity)?;
-                        v1::PositionSide::Short
+        let (positions, refused_rows) = decode_rows_naming(
+            rows,
+            |value| -> (
+                Option<v1::InstrumentIdentity>,
+                Result<_, KrakenResponseError>,
+            ) {
+                let mut refused = None;
+                let decoded = (|| {
+                    let row = object(value, "openPositions[]")?;
+                    let wire_symbol = text(row, "symbol")?;
+                    let (metadata, instrument) =
+                        self::instrument(v1::MarketType::Futures, wire_symbol)?;
+                    refused = Some(instrument.clone());
+                    if request
+                        .instrument
+                        .as_ref()
+                        .is_some_and(|expected| expected != &instrument)
+                    {
+                        return Ok(None);
                     }
-                    value => {
-                        return Err(KrakenResponseError::Unsupported {
-                            field: "openPositions[].side",
-                            value: value.to_owned(),
-                        });
-                    }
-                };
-                let mark = tickers.get(wire_symbol).cloned();
-                let absolute_quantity = if side == v1::PositionSide::Short {
-                    negate_venue_decimal(&quantity)?
-                } else {
-                    quantity.clone()
-                };
-                let notional = match &mark {
-                    Some(mark) => metadata.futures_quote_value(&absolute_quantity, mark)?,
-                    None => None,
-                };
-                // Kraken states a fixed leverage only for an isolated position
-                // and states no margin mode otherwise.
-                let leverage = optional_integral_u32(row, "maxFixedLeverage")?;
-                let position = v1::PositionRecord {
-                    notional_origin: notional.as_ref().map(|_| v1::ValueOrigin::Derived as i32),
-                    instrument: Some(instrument),
-                    position_side: v1::PositionSide::OneWay as i32,
-                    quantity: Some(quantity),
-                    entry_price: optional_decimal_field(row, "price")?,
-                    mark_price: mark,
-                    notional,
-                    unrealized_pnl: optional_decimal_field(row, "unrealizedPnl")?,
-                    leverage,
-                    liquidation_price: None,
-                    leverage_value: leverage
-                        .map(|value| parse_venue_decimal(value.to_string().as_bytes()))
-                        .transpose()?,
-                    margin_mode: leverage.map(|_| v1::MarginMode::Isolated as i32),
-                    update_time: Some(source_time.clone()),
+                    let mut quantity = decimal_field(row, "size")?;
+                    let side = match text(row, "side")? {
+                        "long" => v1::PositionSide::Long,
+                        "short" => {
+                            quantity = negate_venue_decimal(&quantity)?;
+                            v1::PositionSide::Short
+                        }
+                        value => {
+                            return Err(KrakenResponseError::Unsupported {
+                                field: "openPositions[].side",
+                                value: value.to_owned(),
+                            });
+                        }
+                    };
+                    let mark = tickers.get(wire_symbol).cloned();
+                    let absolute_quantity = if side == v1::PositionSide::Short {
+                        negate_venue_decimal(&quantity)?
+                    } else {
+                        quantity.clone()
+                    };
+                    let notional = match &mark {
+                        Some(mark) => metadata.futures_quote_value(&absolute_quantity, mark)?,
+                        None => None,
+                    };
+                    // Kraken states a fixed leverage only for an isolated position
+                    // and states no margin mode otherwise.
+                    let leverage = optional_integral_u32(row, "maxFixedLeverage")?;
+                    let position = v1::PositionRecord {
+                        notional_origin: notional.as_ref().map(|_| v1::ValueOrigin::Derived as i32),
+                        instrument: Some(instrument),
+                        position_side: v1::PositionSide::OneWay as i32,
+                        quantity: Some(quantity),
+                        entry_price: optional_decimal_field(row, "price")?,
+                        mark_price: mark,
+                        notional,
+                        unrealized_pnl: optional_decimal_field(row, "unrealizedPnl")?,
+                        leverage,
+                        liquidation_price: None,
+                        leverage_value: leverage
+                            .map(|value| parse_venue_decimal(value.to_string().as_bytes()))
+                            .transpose()?,
+                        margin_mode: leverage.map(|_| v1::MarginMode::Isolated as i32),
+                        update_time: Some(source_time.clone()),
 
-                    freshness: None,
-                };
-                position.validate_contract()?;
-                Ok(Some(position))
-            });
+                        freshness: None,
+                    };
+                    position.validate_contract()?;
+                    Ok(Some(position))
+                })();
+                (refused, decoded)
+            },
+        );
         let batch = v1::PositionBatch {
             account_scope: request.account_scope.clone(),
             observed_at: Some(observed_at),
@@ -932,7 +969,10 @@ impl KrakenExecutionResponseDecoder {
                 Ok(None) => {}
                 Err(error) => {
                     let row = Value::Object(Map::from_iter([(trade_id.clone(), value.clone())]));
-                    refused_rows.push(row_refusal_for(row.to_string(), &error));
+                    refused_rows.push(naming_instrument(
+                        row_refusal_for(row.to_string(), &error),
+                        request.instrument.as_ref(),
+                    ));
                 }
             }
         }
@@ -1400,10 +1440,13 @@ pub(super) fn spot_order_record(
     scope: &v1::ExecutionAccountScope,
     exchange_id: &str,
     row: &Map<String, Value>,
+    instrument: &mut Option<v1::InstrumentIdentity>,
     observed_at_ms: i64,
 ) -> Result<v1::OrderRecord, KrakenResponseError> {
     let description = object(field(row, "descr")?, "order.descr")?;
-    let (_, instrument) = instrument(v1::MarketType::Spot, text(description, "pair")?)?;
+    let (_, resolved) = self::instrument(v1::MarketType::Spot, text(description, "pair")?)?;
+    *instrument = Some(resolved.clone());
+    let instrument = resolved;
     let client_order_id = optional_text(row, "cl_ord_id")?;
     let order_type = order_type(text(description, "ordertype")?)?;
     // The `viqc` flag states the order's volume in the quote asset, which
@@ -1580,9 +1623,12 @@ fn futures_open_order_record(
     scope: &v1::ExecutionAccountScope,
     row: &Map<String, Value>,
     fill_totals: &FuturesFillTotals,
+    instrument: &mut Option<v1::InstrumentIdentity>,
     observed_at_ms: i64,
 ) -> Result<v1::OrderRecord, KrakenResponseError> {
-    let (_, instrument) = instrument(v1::MarketType::Futures, text(row, "symbol")?)?;
+    let (_, resolved) = self::instrument(v1::MarketType::Futures, text(row, "symbol")?)?;
+    *instrument = Some(resolved.clone());
+    let instrument = resolved;
     let client_order_id = optional_text(row, "cliOrdId")?;
     let exchange_order_id = text(row, "order_id")?.to_owned();
     let filled = decimal_field(row, "filledSize")?;

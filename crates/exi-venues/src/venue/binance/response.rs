@@ -1,4 +1,4 @@
-use crate::venue::dispatch::row_refusal;
+use crate::venue::dispatch::{naming_instrument, row_refusal};
 use crate::venue::historical::finish_time_page;
 use crate::venue::WireToken;
 use crate::venue::{
@@ -434,17 +434,21 @@ impl BinanceExecutionResponseDecoder {
         let mut orders = Vec::with_capacity(rows.len());
         let mut refused_rows = Vec::new();
         for row in rows {
+            // The symbol resolves to an instrument before the order record is
+            // built; a refusal after that point names it.
+            let mut instrument = None;
             let decoded = serde_json::from_value::<OrderWire>(row.clone())
                 .map_err(BinanceResponseDecodeError::from)
                 .and_then(|wire| {
-                    let instrument = match requested_instrument {
+                    let resolved = match requested_instrument {
                         Some(value) => value.clone(),
                         None => instrument_for_scope(scope, &wire.symbol)?,
                     };
+                    instrument = Some(resolved.clone());
                     let client_order_id = Some(wire.client_order_id.clone());
                     let record = order_record(
                         scope,
-                        &instrument,
+                        &resolved,
                         client_order_id,
                         wire,
                         observed_at_ms,
@@ -455,7 +459,10 @@ impl BinanceExecutionResponseDecoder {
                 });
             match decoded {
                 Ok(record) => orders.push(record),
-                Err(error) => refused_rows.push(row_refusal(row.to_string(), &error.to_string())),
+                Err(error) => refused_rows.push(naming_instrument(
+                    row_refusal(row.to_string(), &error.to_string()),
+                    instrument.as_ref(),
+                )),
             }
         }
         orders.sort_by(|left, right| {
@@ -644,10 +651,31 @@ impl BinanceExecutionResponseDecoder {
         let mut positions = Vec::new();
         let mut refused_rows = Vec::new();
         for row in rows {
-            match position_record(request, &row) {
+            let mut instrument = request.instrument.clone();
+            let decoded = match serde_json::from_value::<PositionWire>(row.clone()) {
+                Ok(wire) if instrument.is_none() => {
+                    // A whole-wallet position read names each row's instrument
+                    // from the symbol the row states, before its fields decode.
+                    let resolved = futures_instrument(&wire.symbol);
+                    instrument = Some(resolved.clone());
+                    position_record_wire(request, wire, &resolved)
+                }
+                Ok(wire) => position_record_wire(
+                    request,
+                    wire,
+                    instrument
+                        .as_ref()
+                        .expect("a named read has its instrument"),
+                ),
+                Err(error) => Err(error.into()),
+            };
+            match decoded {
                 Ok(Some(position)) => positions.push(position),
                 Ok(None) => {}
-                Err(error) => refused_rows.push(row_refusal(row.to_string(), &error.to_string())),
+                Err(error) => refused_rows.push(naming_instrument(
+                    row_refusal(row.to_string(), &error.to_string()),
+                    instrument.as_ref(),
+                )),
             }
         }
         positions.sort_by(|left, right| {
@@ -699,7 +727,10 @@ impl BinanceExecutionResponseDecoder {
         for row in rows {
             match fill_record(request, instrument, client_order_ids, unattributed, &row) {
                 Ok(fill) => fills.push(fill),
-                Err(error) => refused_rows.push(row_refusal(row.to_string(), &error.to_string())),
+                Err(error) => refused_rows.push(naming_instrument(
+                    row_refusal(row.to_string(), &error.to_string()),
+                    Some(instrument),
+                )),
             }
         }
         fills.sort_by(|left, right| {
@@ -1596,11 +1627,11 @@ fn funding_income_record(
 }
 
 /// One position row; a flat position is no record.
-fn position_record(
+fn position_record_wire(
     request: &v1::GetPositionsRequest,
-    row: &serde_json::Value,
+    wire: PositionWire,
+    instrument: &v1::InstrumentIdentity,
 ) -> Result<Option<v1::PositionRecord>, BinanceResponseDecodeError> {
-    let wire: PositionWire = serde_json::from_value(row.clone())?;
     if let Some(requested) = &request.instrument {
         ensure_symbol(requested, &wire.symbol)?;
     }
@@ -1608,12 +1639,8 @@ fn position_record(
     if is_zero_decimal(&quantity) {
         return Ok(None);
     }
-    let instrument = request
-        .instrument
-        .clone()
-        .unwrap_or_else(|| futures_instrument(&wire.symbol));
     let position = v1::PositionRecord {
-        instrument: Some(instrument),
+        instrument: Some(instrument.clone()),
         position_side: position_side(&wire.position_side)? as i32,
         quantity: Some(quantity),
         entry_price: Some(decimal("entryPrice", &wire.entry_price)?),

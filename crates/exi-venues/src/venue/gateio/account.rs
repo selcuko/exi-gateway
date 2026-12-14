@@ -136,7 +136,8 @@ impl Execution {
             ..Default::default()
         };
         for row in rows {
-            match r::order(&row, scope, plan.market, &self.namespaces) {
+            let mut refused = None;
+            match r::order(&row, scope, plan.market, &self.namespaces, &mut refused) {
                 Ok(order) => {
                     if order.source_time.as_ref().is_none_or(|t| {
                         !(p::nanos(q.start)..p::nanos(q.end)).contains(&p::nanos(t))
@@ -160,11 +161,14 @@ impl Execution {
                     }
                     page.records.push(order);
                 }
-                Err(e) => page.refused_rows.push(dispatch::row_refusal_for(
-                    row.get("id")
-                        .map(|v| v.get().to_owned())
-                        .unwrap_or_default(),
-                    &e,
+                Err(e) => page.refused_rows.push(dispatch::naming_instrument(
+                    dispatch::row_refusal_for(
+                        row.get("id")
+                            .map(|v| v.get().to_owned())
+                            .unwrap_or_default(),
+                        &e,
+                    ),
+                    refused.as_ref(),
                 )),
             }
         }

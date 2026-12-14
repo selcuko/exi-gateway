@@ -2224,6 +2224,7 @@ impl ExecutionRuntime {
                 })
             }
             ExecutionCall::GetBalances(request) => {
+                let refused_rows = balance_refused_rows(&snapshot.refused_rows);
                 ExecutionReply::GetBalances(v1::GetBalancesResult {
                     outcome: Some(v1::get_balances_result::Outcome::Batch(v1::BalanceBatch {
                         account_scope: snapshot.account_scope,
@@ -2236,7 +2237,7 @@ impl ExecutionRuntime {
                             })
                             .collect(),
                         freshness: snapshot.freshness.map(Box::new),
-                        refused_rows: snapshot.refused_rows,
+                        refused_rows,
                     })),
                 })
             }
@@ -3367,6 +3368,17 @@ pub(crate) fn refuse_invalid_rows(reply: &mut ExecutionReply) {
     }
 }
 
+/// A wallet's balance answer carries the refused rows that concern the wallet's
+/// own values. A refused position row states an instrument, so the position
+/// read carries it; it does not make the balance read incomplete.
+fn balance_refused_rows(refused_rows: &[v1::RowRefusal]) -> Vec<v1::RowRefusal> {
+    refused_rows
+        .iter()
+        .filter(|row| row.instrument.is_none())
+        .cloned()
+        .collect()
+}
+
 fn refuse_invalid_snapshot_rows(snapshot: &mut v1::AccountSnapshot) {
     let balances = std::mem::take(&mut snapshot.balances);
     let positions = std::mem::take(&mut snapshot.positions);
@@ -3415,13 +3427,67 @@ fn refuse_invalid_fills_window_rows(batch: &mut v1::FillsWindowBatch) {
 /// Keep the rows the batch can carry. When the whole batch is valid nothing
 /// changes; a batch that is invalid without any row is left for the response
 /// check to report.
+/// The instrument a refused row states, when its record type carries one.
+/// A row without an instrument stays charged to every read of its wallet.
+trait RowInstrument {
+    fn row_instrument(&self) -> Option<&v1::InstrumentIdentity>;
+}
+
+impl RowInstrument for v1::OrderRecord {
+    fn row_instrument(&self) -> Option<&v1::InstrumentIdentity> {
+        self.order.as_ref()?.instrument.as_ref()
+    }
+}
+
+impl RowInstrument for v1::PositionRecord {
+    fn row_instrument(&self) -> Option<&v1::InstrumentIdentity> {
+        self.instrument.as_ref()
+    }
+}
+
+impl RowInstrument for v1::FillRecord {
+    fn row_instrument(&self) -> Option<&v1::InstrumentIdentity> {
+        self.instrument.as_ref()
+    }
+}
+
+impl RowInstrument for v1::NativeExecutionEntry {
+    fn row_instrument(&self) -> Option<&v1::InstrumentIdentity> {
+        self.instrument.as_ref()
+    }
+}
+
+impl RowInstrument for v1::FundingIncomeRecord {
+    fn row_instrument(&self) -> Option<&v1::InstrumentIdentity> {
+        self.instrument.as_ref()
+    }
+}
+
+impl RowInstrument for v1::BalanceRecord {
+    fn row_instrument(&self) -> Option<&v1::InstrumentIdentity> {
+        None
+    }
+}
+
+impl RowInstrument for v1::ExternalTransferRecord {
+    fn row_instrument(&self) -> Option<&v1::InstrumentIdentity> {
+        None
+    }
+}
+
+impl RowInstrument for v1::BorrowInterestRecord {
+    fn row_instrument(&self) -> Option<&v1::InstrumentIdentity> {
+        None
+    }
+}
+
 fn keep_valid_rows<T>(
     rows: Vec<T>,
     refused: &mut Vec<v1::RowRefusal>,
     batch_valid: impl Fn(&[T]) -> Result<(), ContractValidationError>,
 ) -> Vec<T>
 where
-    T: ValidateContract + Clone + std::fmt::Debug,
+    T: ValidateContract + Clone + std::fmt::Debug + RowInstrument,
 {
     if batch_valid(&rows).is_ok() || batch_valid(&[]).is_err() {
         return rows;
@@ -3449,8 +3515,14 @@ where
     accepted
 }
 
-fn row_refusal<T: std::fmt::Debug>(row: &T, error: &ContractValidationError) -> v1::RowRefusal {
-    exi_venues::venue::dispatch::row_refusal(format!("{row:?}"), &error.to_string())
+fn row_refusal<T: std::fmt::Debug + RowInstrument>(
+    row: &T,
+    error: &ContractValidationError,
+) -> v1::RowRefusal {
+    exi_venues::venue::dispatch::naming_instrument(
+        exi_venues::venue::dispatch::row_refusal(format!("{row:?}"), &error.to_string()),
+        row.row_instrument(),
+    )
 }
 
 #[cfg(test)]
@@ -3506,6 +3578,7 @@ mod tests {
     fn picture_row_refusal() -> v1::RowRefusal {
         v1::RowRefusal {
             row: r#"{"orderId":72,"type":"STOP_LOSS"}"#.into(),
+            instrument: None,
             problem: Some(v1::Problem {
                 error_id: exi_venues::venue::dispatch::ROW_REFUSAL_ERROR_ID,
                 category: v1::ProblemCategory::Contract as i32,
@@ -3515,6 +3588,34 @@ mod tests {
                 ..Default::default()
             }),
         }
+    }
+
+    // Rule: a refused position row states an instrument, so the position read
+    // carries it while the wallet's balance read stays complete; a refused row
+    // that states no instrument still reaches the balance read. Module/
+    // interface: `balance_refused_rows`. Control: the same rows on positions
+    // and the account snapshot, which carry every refusal.
+    #[test]
+    fn a_refused_position_row_does_not_make_the_balance_read_incomplete() {
+        let position = picture_row_refusal();
+        let wallet = v1::RowRefusal {
+            row: r#"{"asset":"USDT"}"#.into(),
+            instrument: None,
+            ..position.clone()
+        };
+        let mut tagged = position.clone();
+        tagged.instrument = Some(instrument());
+        let carried = balance_refused_rows(&[tagged.clone(), wallet.clone()]);
+        assert!(
+            carried.iter().all(|row| row.instrument.is_none()),
+            "the balance answer carries the wallet's own refusals only"
+        );
+        assert_eq!(carried.len(), 1, "the position refusal stays off balances");
+        assert_eq!(
+            balance_refused_rows(&[wallet.clone()]),
+            vec![wallet],
+            "a refusal that states no instrument still makes the balance read incomplete"
+        );
     }
 
     // Rule: a batch answer carries every row EXI can express, and a row it

@@ -12,7 +12,7 @@ use super::response::{self, KrakenResponseError as DecodeError};
 use super::{KrakenExecutionCodec, KrakenRestCall};
 use crate::namespaces::Namespaces;
 use crate::venue::dispatch::{
-    decode_error, decode_rows, now_ms, observe_acknowledgement, plan_failure,
+    decode_error, decode_rows, naming_instrument, now_ms, observe_acknowledgement, plan_failure,
     producer_timestamp_ms, read_failure, row_refusal, row_refusal_for,
 };
 use crate::venue::language::{
@@ -886,6 +886,7 @@ fn history_reply(
                 let page = account_history::spot_page(&root, &q, "closed")?;
                 continuation = page.continuation;
                 for (id, value) in page.rows {
+                    let mut instrument = None;
                     let result: Result<Option<v1::OrderRecord>, DecodeError> = (|| {
                         let row = response::object(value, "closed[]")?;
                         let time = response::unix_seconds_value(
@@ -898,7 +899,8 @@ fn history_reply(
                         {
                             return Ok(None);
                         }
-                        let record = response::spot_order_record(q.scope, id, row, now)?;
+                        let record =
+                            response::spot_order_record(q.scope, id, row, &mut instrument, now)?;
                         if q.instrument.is_some_and(|i| {
                             record.order.as_ref().and_then(|o| o.instrument.as_ref()) != Some(i)
                         }) {
@@ -911,9 +913,9 @@ fn history_reply(
                     match result {
                         Ok(Some(row)) => records.push(row),
                         Ok(None) => (),
-                        Err(e) => refused_rows.push(row_refusal_for(
-                            serde_json::json!({id:value}).to_string(),
-                            &e,
+                        Err(e) => refused_rows.push(naming_instrument(
+                            row_refusal_for(serde_json::json!({id:value}).to_string(), &e),
+                            instrument.as_ref(),
                         )),
                     }
                 }

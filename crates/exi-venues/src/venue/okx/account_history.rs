@@ -80,6 +80,7 @@ fn row_refusal(value: &Value, e: DispatchFailure) -> v1::RowRefusal {
     v1::RowRefusal {
         row: value.to_string(),
         problem: Some(p),
+        instrument: None,
     }
 }
 fn owned(

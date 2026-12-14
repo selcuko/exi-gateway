@@ -322,9 +322,10 @@ returned order observations through `identity_reads` to the shared financial
 recorder. Execution-only replies retain their stated pre-execution order
 observation and child IDs. Native execution rows omit the execution time and
 commission required by `FillRecord`, so they
-appear individually in `refused_rows`; the acknowledgement and native child
-identities remain available. Recording problems accompany the result. Spot
-submission replies state no financial rows. These mappings follow Kraken's
+appear individually in `refused_rows`, each naming the instrument its row
+states; the acknowledgement and native child identities remain available.
+Recording problems accompany the result. Spot submission replies state no
+financial rows. These mappings follow Kraken's
 [send-order](https://docs.kraken.com/api-reference/order-management/send-order),
 [edit-order](https://docs.kraken.com/api-reference/order-management/edit-order)
 and [batch](https://docs.kraken.com/api-reference/order-management/batch-order-management)

@@ -259,9 +259,11 @@ impl AccountPicture {
     }
 
     /// The rows the last correction refused that a read of this wallet and
-    /// instrument could hold: each whose read named that instrument or none.
-    /// EXI does not attribute a refused row, since `RowRefusal` names no
-    /// instrument or namespace, so every namespace's read carries it.
+    /// instrument could hold: a row that states an instrument belongs to that
+    /// instrument's reads and to a whole-wallet read, and a row that states
+    /// none stays charged to every read of the wallet because EXI cannot
+    /// attribute it. A refused row names no namespace, so every namespace's
+    /// read of a charged instrument carries it.
     pub(super) fn refused_orders(
         &self,
         wallet: i32,
@@ -271,8 +273,8 @@ impl AccountPicture {
             .iter()
             .filter(|row| {
                 row.wallet == wallet
-                    && match (instrument, &row.instrument_id) {
-                        (Some(instrument), Some(read)) => instrument.instrument_id == *read,
+                    && match (instrument, row.charged_instrument_id()) {
+                        (Some(instrument), Some(charged)) => instrument.instrument_id == charged,
                         _ => true,
                     }
             })
@@ -1617,6 +1619,117 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    fn instrument(symbol: &str) -> v1::InstrumentIdentity {
+        v1::InstrumentIdentity {
+            venue: v1::ExiVenue::Binance as i32,
+            market_type: v1::MarketType::Futures as i32,
+            venue_symbol: symbol.into(),
+            instrument_id: format!("instrument://binance/futures/{symbol}"),
+        }
+    }
+
+    /// One refused open-order row of the futures wallet, stating `stated` when
+    /// its decoder read one and refused by a read that named `read`.
+    fn refused_order(
+        stated: Option<&v1::InstrumentIdentity>,
+        read: Option<&str>,
+    ) -> RefusedOrderRow {
+        RefusedOrderRow {
+            wallet: v1::WalletKind::Futures as i32,
+            instrument_id: read.map(str::to_owned),
+            refusal: v1::RowRefusal {
+                row: r#"{"orderId":9,"symbol":"BTCUSDT"}"#.into(),
+                problem: Some(dependency_problem("the row states no order size")),
+                instrument: stated.cloned(),
+            },
+        }
+    }
+
+    // Rule: a refused row names the instrument its venue row states, so only
+    // that instrument's reads of the wallet and a whole-wallet read carry it;
+    // every other instrument's read is complete. Module/interface:
+    // AccountPicture::refused_orders. Control: the same row read for another
+    // wallet, and a row that states no instrument.
+    #[test]
+    fn a_refused_row_naming_an_instrument_charges_only_that_instrument() {
+        let wallet = v1::WalletKind::Futures as i32;
+        let picture = AccountPicture {
+            refused_orders: vec![refused_order(Some(&instrument("BTCUSDT")), None)],
+            ..Default::default()
+        };
+        assert_eq!(
+            picture
+                .refused_orders(wallet, Some(&instrument("BTCUSDT")))
+                .len(),
+            1,
+            "the instrument's own read carries the row"
+        );
+        assert!(
+            picture
+                .refused_orders(wallet, Some(&instrument("ETHUSDT")))
+                .is_empty(),
+            "another instrument's read of the wallet is complete"
+        );
+        assert_eq!(
+            picture.refused_orders(wallet, None).len(),
+            1,
+            "a whole-wallet read carries the row"
+        );
+        assert!(
+            picture
+                .refused_orders(v1::WalletKind::Spot as i32, None)
+                .is_empty(),
+            "another wallet's read carries none of it"
+        );
+    }
+
+    // Rule: a refused row that states no instrument stays charged to every
+    // read of its wallet, as a row the decoder could not attribute. Control:
+    // a row whose refusing read named an instrument is charged to that
+    // instrument's reads and to a whole-wallet read.
+    #[test]
+    fn a_refused_row_naming_no_instrument_charges_every_read_of_its_wallet() {
+        let wallet = v1::WalletKind::Futures as i32;
+        let mut picture = AccountPicture {
+            refused_orders: vec![refused_order(None, None)],
+            ..Default::default()
+        };
+        for read in [
+            Some(&instrument("BTCUSDT")),
+            Some(&instrument("ETHUSDT")),
+            None,
+        ] {
+            assert_eq!(
+                picture.refused_orders(wallet, read).len(),
+                1,
+                "an unattributed row is charged to every read of its wallet"
+            );
+        }
+
+        picture.refused_orders = vec![refused_order(
+            None,
+            Some("instrument://binance/futures/BTCUSDT"),
+        )];
+        assert_eq!(
+            picture
+                .refused_orders(wallet, Some(&instrument("BTCUSDT")))
+                .len(),
+            1,
+            "the refusing read's instrument carries it"
+        );
+        assert!(
+            picture
+                .refused_orders(wallet, Some(&instrument("ETHUSDT")))
+                .is_empty(),
+            "another instrument's read is complete"
+        );
+        assert_eq!(
+            picture.refused_orders(wallet, None).len(),
+            1,
+            "a whole-wallet read carries it"
+        );
     }
 
     fn holds(picture: &AccountPicture, id: usize) -> Option<i32> {

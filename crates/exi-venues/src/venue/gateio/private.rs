@@ -365,7 +365,7 @@ fn decode(
                         row.insert("update_time_ms".to_owned(), t);
                     }
                 }
-                let record = super::response::order(&row, scope, market, namespaces)?;
+                let record = super::response::order(&row, scope, market, namespaces, &mut None)?;
                 (
                     v1::private_event_payload::Payload::Order(record.into()),
                     p::text(&row, "id")?,
@@ -373,18 +373,19 @@ fn decode(
             } else if channel.ends_with(".usertrades") {
                 let payload = if super::response::has_fee_components(&row)? {
                     v1::private_event_payload::Payload::NativeExecutionEntry(
-                        super::response::native_fill(&row, market, "id", namespaces)?.into(),
+                        super::response::native_fill(&row, market, "id", namespaces, &mut None)?
+                            .into(),
                     )
                 } else {
                     v1::private_event_payload::Payload::Fill(
-                        super::response::fill(&row, market, "id", namespaces)?.into(),
+                        super::response::fill(&row, market, "id", namespaces, &mut None)?.into(),
                     )
                 };
                 (payload, p::text(&row, "id")?)
             } else if channel.ends_with(".positions") {
                 (
                     v1::private_event_payload::Payload::PositionUpdate(v1::PrivatePositionUpdate {
-                        position: Some(super::response::position(&row)?),
+                        position: Some(super::response::position(&row, &mut None)?),
                     }),
                     p::text(&row, "update_id")?,
                 )

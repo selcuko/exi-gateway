@@ -140,6 +140,7 @@ fn refusal(row: &Value, problem: v1::Problem) -> v1::RowRefusal {
     v1::RowRefusal {
         row: row.to_string(),
         problem: Some(problem),
+        instrument: None,
     }
 }
 struct Period {

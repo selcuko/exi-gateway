@@ -1,7 +1,7 @@
 use exi_contract::{v1, ValidateContract};
 
 use crate::clock::timestamp_scalar;
-use crate::venue::dispatch::{now_ms, row_refusal_for};
+use crate::venue::dispatch::{naming_instrument, now_ms, row_refusal_for};
 use crate::venue::language::{
     invalid_problem, unsupported_failure, CallScope, DispatchFailure, ExecutionCall, ExecutionReply,
 };
@@ -226,6 +226,7 @@ async fn orders(
         ..Default::default()
     };
     for row in rows {
+        let mut refused = None;
         let record = if global {
             global_response::order(
                 &row,
@@ -241,15 +242,19 @@ async fn orders(
                 observed,
                 portfolio.as_deref(),
                 &execution.namespaces,
+                &mut refused,
             )
         };
         match record {
             Ok(record) => page.records.push(record),
-            Err(error) => page.refused_rows.push(row_refusal_for(
-                protocol::optional::<String>(&row, "order_id")
-                    .map_err(failure)?
-                    .unwrap_or_else(|| "order".into()),
-                &error,
+            Err(error) => page.refused_rows.push(naming_instrument(
+                row_refusal_for(
+                    protocol::optional::<String>(&row, "order_id")
+                        .map_err(failure)?
+                        .unwrap_or_else(|| "order".into()),
+                    &error,
+                ),
+                refused.as_ref(),
             )),
         }
     }

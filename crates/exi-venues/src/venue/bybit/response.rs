@@ -1,5 +1,5 @@
 use crate::namespaces::Namespaces;
-use crate::venue::dispatch::decode_rows;
+use crate::venue::dispatch::{decode_rows, decode_rows_naming};
 use crate::venue::language::placement_acknowledgement;
 use crate::venue::{
     authenticated_from_slice, compare_venue_decimals, is_zero_decimal,
@@ -377,20 +377,30 @@ impl BybitExecutionResponseDecoder {
         let scope = required_scope(request.account_scope.as_ref())?;
         let document = success_document(body)?;
         let result = result_object(&document)?;
-        let (mut orders, refused_rows) = decode_rows(
+        // Each row states its symbol before its fields decode, so a refusal
+        // after that point names the instrument the row states.
+        let (mut orders, refused_rows) = decode_rows_naming(
             required_array(result, "list")?,
-            |row| -> Result<_, BybitResponseDecodeError> {
-                let row = object(row, "result.list[]")?;
-                let instrument = match &request.instrument {
-                    Some(instrument) => {
-                        ensure_symbol(instrument, string(row, "symbol")?)?;
-                        instrument.clone()
-                    }
-                    None => instrument_for_scope(scope, string(row, "symbol")?)?,
-                };
-                let order = order_record(scope, &instrument, row, observed_at_ms)?;
-                order.validate_contract()?;
-                Ok(Some(order))
+            |row| -> (
+                Option<v1::InstrumentIdentity>,
+                Result<_, BybitResponseDecodeError>,
+            ) {
+                let mut instrument = None;
+                let decoded = (|| {
+                    let row = object(row, "result.list[]")?;
+                    let resolved = match &request.instrument {
+                        Some(expected) => {
+                            ensure_symbol(expected, string(row, "symbol")?)?;
+                            expected.clone()
+                        }
+                        None => instrument_for_scope(scope, string(row, "symbol")?)?,
+                    };
+                    instrument = Some(resolved.clone());
+                    let order = order_record(scope, &resolved, row, observed_at_ms)?;
+                    order.validate_contract()?;
+                    Ok(Some(order))
+                })();
+                (instrument, decoded)
             },
         );
         orders.sort_by(|left, right| order_sort_key(left).cmp(&order_sort_key(right)));
@@ -470,29 +480,37 @@ impl BybitExecutionResponseDecoder {
         let scope = required_scope(request.account_scope.as_ref())?;
         let document = success_document(body)?;
         let result = result_object(&document)?;
-        let (mut positions, refused_rows) = decode_rows(
+        let (mut positions, refused_rows) = decode_rows_naming(
             required_array(result, "list")?,
-            |row| -> Result<_, BybitResponseDecodeError> {
-                let row = object(row, "result.list[]")?;
-                let size = decimal(row, "size")?;
-                if is_zero_decimal(&size) {
-                    return Ok(None);
-                }
-                let symbol = string(row, "symbol")?;
-                let instrument = match &request.instrument {
-                    Some(instrument) => {
-                        ensure_symbol(instrument, symbol)?;
-                        instrument.clone()
+            |row| -> (
+                Option<v1::InstrumentIdentity>,
+                Result<_, BybitResponseDecodeError>,
+            ) {
+                let mut refused = None;
+                let decoded = (|| {
+                    let row = object(row, "result.list[]")?;
+                    let size = decimal(row, "size")?;
+                    if is_zero_decimal(&size) {
+                        return Ok(None);
                     }
-                    None => futures_instrument(symbol),
-                };
-                let side = side(string(row, "side")?)?;
-                let quantity = match side {
-                    v1::OrderSide::Buy => size,
-                    v1::OrderSide::Sell => negate_decimal(row, "size")?,
-                    v1::OrderSide::Unspecified => unreachable!(),
-                };
-                Ok(Some(position_record(row, instrument, quantity)?))
+                    let symbol = string(row, "symbol")?;
+                    let instrument = match &request.instrument {
+                        Some(instrument) => {
+                            ensure_symbol(instrument, symbol)?;
+                            instrument.clone()
+                        }
+                        None => futures_instrument(symbol),
+                    };
+                    refused = Some(instrument.clone());
+                    let side = side(string(row, "side")?)?;
+                    let quantity = match side {
+                        v1::OrderSide::Buy => size,
+                        v1::OrderSide::Sell => negate_decimal(row, "size")?,
+                        v1::OrderSide::Unspecified => unreachable!(),
+                    };
+                    Ok(Some(position_record(row, instrument, quantity)?))
+                })();
+                (refused, decoded)
             },
         );
         positions.sort_by(|left, right| position_sort_key(left).cmp(&position_sort_key(right)));
@@ -521,22 +539,31 @@ impl BybitExecutionResponseDecoder {
         let document = success_document(body)?;
         let result = result_object(&document)?;
         let mut native_entries = Vec::new();
-        let (mut fills, refused_rows) = decode_rows(
+        // The read names one instrument, and every row it refuses states it.
+        let (mut fills, refused_rows) = decode_rows_naming(
             required_array(result, "list")?,
-            |row| -> Result<_, BybitResponseDecodeError> {
-                let row = object(row, "result.list[]")?;
-                ensure_symbol(instrument, string(row, "symbol")?)?;
-                if !execution_is_fill(row)? {
-                    native_entries.push(native_execution_entry(
-                        row,
-                        instrument.clone(),
-                        namespaces,
-                    )?);
-                    return Ok(None);
-                }
-                let fill = fill_record(row, instrument.clone())?;
-                fill.validate_contract()?;
-                Ok(Some(fill))
+            |row| -> (
+                Option<v1::InstrumentIdentity>,
+                Result<_, BybitResponseDecodeError>,
+            ) {
+                let mut refused = None;
+                let decoded = (|| {
+                    let row = object(row, "result.list[]")?;
+                    ensure_symbol(instrument, string(row, "symbol")?)?;
+                    refused = Some(instrument.clone());
+                    if !execution_is_fill(row)? {
+                        native_entries.push(native_execution_entry(
+                            row,
+                            instrument.clone(),
+                            namespaces,
+                        )?);
+                        return Ok(None);
+                    }
+                    let fill = fill_record(row, instrument.clone())?;
+                    fill.validate_contract()?;
+                    Ok(Some(fill))
+                })();
+                (refused, decoded)
             },
         );
         fills.sort_by(|left, right| {

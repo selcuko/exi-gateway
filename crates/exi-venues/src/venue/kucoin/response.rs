@@ -1,5 +1,5 @@
 use super::catalog::{catalog_lookup_wire, KucoinCatalogError, KucoinInstrument};
-use crate::venue::dispatch::row_refusal_for;
+use crate::venue::dispatch::{naming_instrument, row_refusal_for};
 use crate::venue::language::placement_acknowledgement;
 use crate::venue::{
     add_venue_decimals, authenticated_from_slice, compare_venue_decimals, is_zero_decimal,
@@ -294,7 +294,10 @@ impl KucoinExecutionResponseDecoder {
             });
             match decoded {
                 Ok(order) => items.push(order),
-                Err(error) => refused_rows.push(row_refusal_for(row.to_string(), &error)),
+                Err(error) => refused_rows.push(naming_instrument(
+                    row_refusal_for(row.to_string(), &error),
+                    Some(instrument),
+                )),
             }
         }
         KucoinPage::page(items, refused_rows, page_number, current_page, total_pages)
@@ -405,7 +408,10 @@ impl KucoinExecutionResponseDecoder {
         for (row, raw) in rows.iter().zip(raw_rows.iter()) {
             match decode_fill(instrument, client_order_ids, unattributed, row, raw) {
                 Ok(fill) => fills.push(fill),
-                Err(error) => refused_rows.push(row_refusal_for(row.to_string(), &error)),
+                Err(error) => refused_rows.push(naming_instrument(
+                    row_refusal_for(row.to_string(), &error),
+                    Some(instrument),
+                )),
             }
         }
         let next_spot_id = data

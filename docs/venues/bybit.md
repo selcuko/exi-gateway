@@ -174,8 +174,8 @@ stated it.
 How EXI answers the Spot and Futures wallet scopes from that one picture is
 stated in governance § [Venues and shape](../governance.md#venues-and-shape).
 The positions of a Unified or Futures read come from `GET /v5/position/list`,
-together with the position rows that read refused. A coin row that states no
-`locked` is answered without one.
+together with the position rows that read refused, each naming the instrument
+its row states. A coin row that states no `locked` is answered without one.
 
 `walletBalance` is gross of `spotBorrow`: Bybit states a coin's equity as
 `walletBalance - spotBorrow + unrealisedPnl` plus its option value. Bybit
