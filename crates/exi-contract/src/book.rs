@@ -88,8 +88,14 @@ impl ValidateContract for v1::BookCoverage {
     }
 }
 
-impl ValidateContract for v1::BookSnapshot {
-    fn validate_contract(&self) -> Result<(), ContractValidationError> {
+impl v1::BookSnapshot {
+    /// Validate every field except the level arrays.
+    ///
+    /// A snapshot a producer builds from an exact-decimal book carries
+    /// levels that are valid by construction, so the producer checks the
+    /// header it assembles and skips the per-level pass; a snapshot from an
+    /// untrusted source still needs the full `validate_contract`.
+    pub fn validate_contract_header(&self) -> Result<(), ContractValidationError> {
         required(self.instrument.as_ref(), "book_snapshot.instrument")?;
         match known_nonzero_enum::<v1::BookState>("book_snapshot.state", self.state)? {
             v1::BookState::Current if self.problem.is_none() => {}
@@ -99,12 +105,6 @@ impl ValidateContract for v1::BookSnapshot {
                     field: "book_snapshot.state",
                 })
             }
-        }
-        for level in self.bid_levels.iter().chain(&self.ask_levels) {
-            let price = required(level.price.as_ref(), "book_snapshot.level.price")?;
-            let quantity = required(level.quantity.as_ref(), "book_snapshot.level.quantity")?;
-            validate_positive_decimal("book_snapshot.level.price", price)?;
-            validate_positive_decimal("book_snapshot.level.quantity", quantity)?;
         }
         for timestamp in &self.venue_timestamps {
             validate_source_timestamp("book_snapshot.venue_timestamps", timestamp)?;
@@ -122,6 +122,19 @@ impl ValidateContract for v1::BookSnapshot {
         required(self.coverage.as_ref(), "book_snapshot.coverage")?;
         if let Some(problem) = &self.problem {
             problem.validate_contract()?;
+        }
+        Ok(())
+    }
+}
+
+impl ValidateContract for v1::BookSnapshot {
+    fn validate_contract(&self) -> Result<(), ContractValidationError> {
+        self.validate_contract_header()?;
+        for level in self.bid_levels.iter().chain(&self.ask_levels) {
+            let price = required(level.price.as_ref(), "book_snapshot.level.price")?;
+            let quantity = required(level.quantity.as_ref(), "book_snapshot.level.quantity")?;
+            validate_positive_decimal("book_snapshot.level.price", price)?;
+            validate_positive_decimal("book_snapshot.level.quantity", quantity)?;
         }
         Ok(())
     }
