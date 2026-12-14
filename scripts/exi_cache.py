@@ -645,9 +645,11 @@ def compilation_environment(
             flush=True,
         )
         store = None
-    variables = {
-        name: value for name, value in environment.items() if not name.startswith("CARGO_")
-    }
+    # The calling environment's CARGO_* variables were dropped where this
+    # environment was assembled, and the ones set there name the paths every
+    # host shares; dropping them again would lose the shared Cargo home, and
+    # a crate would then key on whatever home it fell back to.
+    variables = dict(environment)
     # The interpreter supervising this command is not its build target.
     variables.pop("VIRTUAL_ENV", None)
     rustc, cargo = compiler(variables, checkout)
