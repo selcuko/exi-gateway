@@ -1261,6 +1261,7 @@ mod tests {
     fn refusal(disposition: v1::RetryDisposition) -> v1::RowRefusal {
         v1::RowRefusal {
             row: "{}".into(),
+            instrument: None,
             problem: Some(v1::Problem {
                 error_id: 7_333,
                 category: v1::ProblemCategory::Contract as i32,
@@ -1286,6 +1287,7 @@ mod tests {
         )));
         assert!(!refusal_holds_coverage(&v1::RowRefusal {
             row: "{}".into(),
+            instrument: None,
             problem: None,
         }));
     }

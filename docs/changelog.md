@@ -8,6 +8,30 @@ it is not a substitute for the compatibility and migration facts below.
 Every release carries one version for all of its packages. See
 [versioning](versioning.md).
 
+## 28.1.0
+
+Compatibility: minor release from `28.0.1`. The contract adds one optional
+field; every existing field, value and meaning is unchanged, so a consumer
+built against `28.0.1` reads every answer of this release.
+
+`RowRefusal` gains `instrument`: the instrument the venue row states, where the
+decoder could read it before refusing. A refused open-order row makes only that
+instrument's reads of its wallet incomplete, and a refused position row no
+longer makes the wallet's balance reads incomplete. A refusal raised before the
+decoder could read the instrument states none and keeps the whole-wallet scope.
+
+This release publishes:
+
+- the `exi.v1` contract at version 28.1.0: the Protobuf sources, the
+  descriptor `exi_v1_descriptor.bin` and its SHA-256 digests;
+- the `exi-contract` and `exi-syntax` crates on crates.io;
+- the `exi` Python SDK on PyPI, whose modules import as `exi` and `exi.v1`;
+- the server binaries `exi` and `exi-healthcheck`.
+
+Consumer action: no change is required. A consumer that reads `RowRefusal`
+can attribute a refused row to the instrument the venue stated instead of
+treating the whole wallet as incomplete.
+
 ## 28.0.1
 
 Compatibility: patch release from `28.0.0`. The `exi.v1` wire contract and

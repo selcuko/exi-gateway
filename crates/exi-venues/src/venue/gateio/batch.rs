@@ -161,8 +161,9 @@ pub async fn execute(
                                 ..Default::default()
                             }
                         } else {
-                            let order = r::order(row, scope, plan.market, &execution.namespaces)
-                                .map_err(|e| failed(e, mutation))?;
+                            let order =
+                                r::order(row, scope, plan.market, &execution.namespaces, &mut None)
+                                    .map_err(|e| failed(e, mutation))?;
                             if order
                                 .order
                                 .as_ref()
@@ -284,7 +285,7 @@ pub async fn execute(
                             }
                         } else if spot {
                             dispatch::canceled_order_result(
-                                r::order(row, scope, plan.market, &execution.namespaces)
+                                r::order(row, scope, plan.market, &execution.namespaces, &mut None)
                                     .map_err(|e| failed(e, mutation))?,
                             )
                         } else {
@@ -407,9 +408,15 @@ pub async fn execute(
                         } else {
                             v1::EditOrderResult {
                                 outcome: Some(v1::edit_order_result::Outcome::ObservedOrder(
-                                    r::order(row, scope, plan.market, &execution.namespaces)
-                                        .map_err(|e| failed(e, mutation))?
-                                        .into(),
+                                    r::order(
+                                        row,
+                                        scope,
+                                        plan.market,
+                                        &execution.namespaces,
+                                        &mut None,
+                                    )
+                                    .map_err(|e| failed(e, mutation))?
+                                    .into(),
                                 )),
                                 ..Default::default()
                             }

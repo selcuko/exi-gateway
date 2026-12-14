@@ -261,6 +261,7 @@ async fn trades(
             Err(problem) => refused_rows.push(v1::RowRefusal {
                 row: row.to_string(),
                 problem: Some(problem),
+                instrument: None,
             }),
         }
     }

@@ -217,6 +217,9 @@ message RowRefusal {
   // The venue's row as EXI received it.
   string row = 1;
   Problem problem = 2;
+  // The instrument the venue row states, where the decoder could read it
+  // before refusing. Absent when it could not.
+  optional InstrumentIdentity instrument = 3;
 }
 
 // One venue-stated futures risk tier. EXI keeps the venue's values and does not

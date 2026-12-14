@@ -32,8 +32,10 @@ pub fn order(
     scope: &v1::ExecutionAccountScope,
     market: v1::MarketType,
     namespaces: &Namespaces,
+    instrument: &mut Option<v1::InstrumentIdentity>,
 ) -> Result<v1::OrderRecord, Error> {
     let native = native(row, market)?;
+    *instrument = Some(p::identity(&native));
     let spot = market == v1::MarketType::Spot;
     let signed = p::decimal(row, if spot { "amount" } else { "size" })?;
     let side = if spot {
@@ -287,8 +289,12 @@ pub fn futures_balance(row: &RawObject) -> Result<v1::BalanceRecord, Error> {
     })
 }
 
-pub fn position(row: &RawObject) -> Result<v1::PositionRecord, Error> {
+pub fn position(
+    row: &RawObject,
+    instrument: &mut Option<v1::InstrumentIdentity>,
+) -> Result<v1::PositionRecord, Error> {
     let native = native(row, v1::MarketType::Futures)?;
+    *instrument = Some(p::identity(&native));
     let side = match p::text(row, "mode")?.as_str() {
         "single" => v1::PositionSide::OneWay,
         "dual_long" => v1::PositionSide::Long,
@@ -337,8 +343,10 @@ pub fn fill(
     market: v1::MarketType,
     id_field: &'static str,
     namespaces: &Namespaces,
+    instrument: &mut Option<v1::InstrumentIdentity>,
 ) -> Result<v1::FillRecord, Error> {
     let native = native(row, market)?;
+    *instrument = Some(p::identity(&native));
     let spot = market == v1::MarketType::Spot;
     let signed = p::decimal(row, if spot { "amount" } else { "size" })?;
     let side = if spot {
@@ -438,8 +446,10 @@ pub fn native_fill(
     market: v1::MarketType,
     id_field: &'static str,
     namespaces: &Namespaces,
+    instrument: &mut Option<v1::InstrumentIdentity>,
 ) -> Result<v1::NativeExecutionEntry, Error> {
     let native = native(row, market)?;
+    *instrument = Some(p::identity(&native));
     let spot = market == v1::MarketType::Spot;
     let label = p::optional::<String>(row, "text")?
         .and_then(|s| s.strip_prefix("t-").map(ToOwned::to_owned));
@@ -598,6 +608,72 @@ pub fn format(value: &v1::ExactDecimal) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Rule: a private row's instrument comes first, from the market's catalog,
+    // so a refusal after that point names it and a row whose market the catalog
+    // lacks names none. Module/interface: `order` over the Gate Spot catalog.
+    // Control: the same row type on a market the catalog does not hold.
+    #[test]
+    fn a_refused_row_names_the_instrument_its_market_states() {
+        super::super::catalog::decode_catalog(
+            v1::MarketType::Spot,
+            br#"[{"id":"BTC_USDT","base":"BTC","quote":"USDT","trade_status":"tradable","precision":2,"amount_precision":6}]"#,
+            v1::Timestamp {
+                epoch_value: 1_700_000_000_000,
+                unit: v1::TimeUnit::Milliseconds as i32,
+                kind: v1::TimestampKind::Receive as i32,
+            },
+        )
+        .expect("the minimal Gate Spot catalog decodes");
+        let scope = v1::ExecutionAccountScope {
+            account: Some(v1::AccountIdentity {
+                venue: v1::ExiVenue::Gateio as i32,
+                account_uid: "case-uid".into(),
+            }),
+            wallet: v1::WalletKind::Spot as i32,
+        };
+        let namespaces = Namespaces::default();
+        let mut instrument = None;
+        let row: RawObject =
+            p::decode(br#"{"currency_pair":"BTC_USDT","id":"1","side":"buy"}"#).expect("row");
+        assert!(
+            order(
+                &row,
+                &scope,
+                v1::MarketType::Spot,
+                &namespaces,
+                &mut instrument
+            )
+            .is_err(),
+            "a row without its size is refused"
+        );
+        assert_eq!(
+            instrument
+                .as_ref()
+                .map(|instrument| instrument.instrument_id.as_str()),
+            Some("instrument://gateio/spot/BTCUSDT"),
+            "the refusal names the instrument the row's market states"
+        );
+
+        let mut instrument = None;
+        let row: RawObject =
+            p::decode(br#"{"currency_pair":"NOPE_USDT","id":"2","side":"buy"}"#).expect("row");
+        assert!(
+            order(
+                &row,
+                &scope,
+                v1::MarketType::Spot,
+                &namespaces,
+                &mut instrument
+            )
+            .is_err(),
+            "a market the catalog lacks is refused"
+        );
+        assert!(
+            instrument.is_none(),
+            "a refusal raised before the instrument is readable names none"
+        );
+    }
 
     #[test]
     fn futures_balance_admits_classic_and_refuses_credit_or_non_classic_margin_modes() {

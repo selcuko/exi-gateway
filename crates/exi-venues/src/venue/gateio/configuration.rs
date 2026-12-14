@@ -107,8 +107,8 @@ impl Configuration {
             }
             .map_err(|e| read_failure(failed(e, None)))?;
             for row in rows {
-                let position =
-                    super::response::position(&row).map_err(|e| read_failure(failed(e, None)))?;
+                let position = super::response::position(&row, &mut None)
+                    .map_err(|e| read_failure(failed(e, None)))?;
                 if let Some(mode) = result.margin_mode {
                     if position.margin_mode != Some(mode) {
                         return Err(read_failure(failed(Error::Unavailable("hedge sides have distinct margin modes that this configuration cannot combine"),None)));

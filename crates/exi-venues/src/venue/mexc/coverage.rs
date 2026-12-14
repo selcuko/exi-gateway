@@ -1358,6 +1358,7 @@ fn refusal(row: &Value, detail: String) -> v1::RowRefusal {
     v1::RowRefusal {
         row: row.to_string(),
         problem: Some(crate::venue::language::dependency_problem(&detail)),
+        instrument: None,
     }
 }
 pub(super) fn instrument(

@@ -79,12 +79,26 @@ pub(crate) struct AccountProjectionRead {
 }
 
 /// A venue row an open-order read refused, with the wallet and the instrument
-/// that read named. A `RowRefusal` names no instrument or namespace of its own.
+/// that read named. A `RowRefusal` names its own instrument when its decoder
+/// read one before refusing, and no namespace either way.
 #[derive(Clone)]
 pub(crate) struct RefusedOrderRow {
     pub wallet: i32,
     pub instrument_id: Option<String>,
     pub refusal: v1::RowRefusal,
+}
+
+impl RefusedOrderRow {
+    /// The instrument whose reads of the row's wallet the refusal belongs to:
+    /// the one the venue row states, else the one the read that refused it
+    /// named. `None` leaves the row charged to every read of the wallet.
+    pub(crate) fn charged_instrument_id(&self) -> Option<&str> {
+        self.refusal
+            .instrument
+            .as_ref()
+            .map(|instrument| instrument.instrument_id.as_str())
+            .or(self.instrument_id.as_deref())
+    }
 }
 
 /// One fills correction. Each instrument is read on its own: one

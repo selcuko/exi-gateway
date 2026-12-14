@@ -242,6 +242,7 @@ impl VenueExecution for Execution {
                         request.account_scope.as_ref().expect("typed scope"),
                         native.market,
                         &self.namespaces,
+                        &mut None,
                     )
                     .map_err(|e| failed(e, mutation))?;
                     Ok(ExecutionReply::PlaceOrder(v1::PlaceOrderResult {
@@ -337,13 +338,23 @@ impl VenueExecution for Execution {
                             vec![row]
                         };
                         for row in nested {
-                            match r::order(&row, scope, market(scope.wallet), &self.namespaces) {
+                            let mut refused = None;
+                            match r::order(
+                                &row,
+                                scope,
+                                market(scope.wallet),
+                                &self.namespaces,
+                                &mut refused,
+                            ) {
                                 Ok(order) => batch.orders.push(order),
-                                Err(e) => batch.refused_rows.push(dispatch::row_refusal_for(
-                                    row.get("id")
-                                        .map(|v| v.get().to_owned())
-                                        .unwrap_or_default(),
-                                    &e,
+                                Err(e) => batch.refused_rows.push(dispatch::naming_instrument(
+                                    dispatch::row_refusal_for(
+                                        row.get("id")
+                                            .map(|v| v.get().to_owned())
+                                            .unwrap_or_default(),
+                                        &e,
+                                    ),
+                                    refused.as_ref(),
                                 )),
                             }
                         }
@@ -374,7 +385,15 @@ impl VenueExecution for Execution {
                     let rows: Vec<RawObject> = p::decode(&body).map_err(|e| failed(e, mutation))?;
                     let orders = rows
                         .iter()
-                        .map(|row| r::order(row, scope, market(scope.wallet), &self.namespaces))
+                        .map(|row| {
+                            r::order(
+                                row,
+                                scope,
+                                market(scope.wallet),
+                                &self.namespaces,
+                                &mut None,
+                            )
+                        })
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(|e| failed(e, mutation))?;
                     Ok(dispatch::cancel_all_reply(
@@ -488,16 +507,27 @@ impl VenueExecution for Execution {
                         })?;
                     for row in rows {
                         if r::has_fee_components(&row).map_err(|e| failed(e, None))? {
-                            match r::native_fill(&row, native.market, id_field, &self.namespaces) {
+                            let mut refused = None;
+                            match r::native_fill(
+                                &row,
+                                native.market,
+                                id_field,
+                                &self.namespaces,
+                                &mut refused,
+                            ) {
                                 Ok(entry) => batch.native_entries.push(entry),
-                                Err(e) => batch.refused_rows.push(dispatch::row_refusal_for(
-                                    p::text(&row, id_field).unwrap_or_default(),
-                                    &e,
+                                Err(e) => batch.refused_rows.push(dispatch::naming_instrument(
+                                    dispatch::row_refusal_for(
+                                        p::text(&row, id_field).unwrap_or_default(),
+                                        &e,
+                                    ),
+                                    refused.as_ref(),
                                 )),
                             }
                             continue;
                         }
-                        match r::fill(&row, native.market, id_field, &self.namespaces) {
+                        let mut refused = None;
+                        match r::fill(&row, native.market, id_field, &self.namespaces, &mut refused) {
                             Ok(mut fill) => {
                                 if fill.client_order_id.is_empty() {
                                     if let Some(label) = names.get(&fill.exchange_order_id) {
@@ -528,11 +558,14 @@ impl VenueExecution for Execution {
                                     batch.fills.push(fill);
                                 }
                             }
-                            Err(e) => batch.refused_rows.push(dispatch::row_refusal_for(
-                                row.get(id_field)
-                                    .map(|v| v.get().to_owned())
-                                    .unwrap_or_default(),
-                                &e,
+                            Err(e) => batch.refused_rows.push(dispatch::naming_instrument(
+                                dispatch::row_refusal_for(
+                                    row.get(id_field)
+                                        .map(|v| v.get().to_owned())
+                                        .unwrap_or_default(),
+                                    &e,
+                                ),
+                                refused.as_ref(),
                             )),
                         }
                     }
@@ -774,6 +807,7 @@ impl Execution {
             order.account_scope.as_ref().expect("typed scope"),
             native.market,
             &self.namespaces,
+            &mut None,
         )
         .map_err(|e| failed(e, mutation))
     }
@@ -872,17 +906,21 @@ impl Execution {
             ..Default::default()
         };
         for row in rows {
-            match r::position(&row) {
+            let mut refused = None;
+            match r::position(&row, &mut refused) {
                 Ok(position) => {
                     if instrument.is_none_or(|i| position.instrument.as_ref() == Some(i)) {
                         batch.positions.push(position)
                     }
                 }
-                Err(e) => batch.refused_rows.push(dispatch::row_refusal_for(
-                    row.get("contract")
-                        .map(|v| v.get().to_owned())
-                        .unwrap_or_default(),
-                    &e,
+                Err(e) => batch.refused_rows.push(dispatch::naming_instrument(
+                    dispatch::row_refusal_for(
+                        row.get("contract")
+                            .map(|v| v.get().to_owned())
+                            .unwrap_or_default(),
+                        &e,
+                    ),
+                    refused.as_ref(),
                 )),
             }
         }

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
 use exi_contract::v1;
+use exi_contract::ValidateContract;
 
 use crate::rest_authority::RestAuthorityError;
 use crate::venue::catalog::{
@@ -977,7 +978,8 @@ fn selector_client_order_id(selector: Option<&v1::OrderSelector>) -> Option<(&'s
 
 /// One venue row EXI could not express; the batch answers its other rows. `row`
 /// is the row as EXI received it (a venue decoder passes the raw JSON text),
-/// and `detail` says why. The refusal is logged here.
+/// and `detail` says why. The refusal is logged here. It names no instrument:
+/// `naming_instrument` attaches one a decoder read before refusing.
 pub fn row_refusal(row: String, detail: &str) -> v1::RowRefusal {
     crate::venue_inputs::rest_refused();
     tracing::warn!(row = %row, detail, "EXI refused a venue row it cannot express");
@@ -990,7 +992,23 @@ pub fn row_refusal(row: String, detail: &str) -> v1::RowRefusal {
             detail,
             v1::RetryDisposition::Terminal,
         )),
+        instrument: None,
     }
+}
+
+/// Name the instrument a venue row states on the refusal its decoder raised.
+/// Only a decoder that read the instrument before refusing passes one, and
+/// only an identity the contract admits is named: a refusal raised first, or
+/// one whose row states a symbol EXI cannot express, stays untagged rather
+/// than guessing.
+pub fn naming_instrument(
+    mut refusal: v1::RowRefusal,
+    instrument: Option<&v1::InstrumentIdentity>,
+) -> v1::RowRefusal {
+    refusal.instrument = instrument
+        .filter(|candidate| candidate.validate_contract().is_ok())
+        .cloned();
+    refusal
 }
 
 /// Decode each venue row on its own: a row EXI cannot express is refused with
@@ -999,13 +1017,29 @@ pub fn decode_rows<'a, T, E: std::error::Error + 'static>(
     rows: impl IntoIterator<Item = &'a serde_json::Value>,
     mut decode: impl FnMut(&'a serde_json::Value) -> Result<Option<T>, E>,
 ) -> (Vec<T>, Vec<v1::RowRefusal>) {
+    decode_rows_naming(rows, |row| (None, decode(row)))
+}
+
+/// `decode_rows` for a decoder that reads the row's instrument before it may
+/// refuse: the instrument it resolved is named on that row's refusal, and a
+/// refusal raised before resolution leaves it absent.
+pub fn decode_rows_naming<'a, T, E: std::error::Error + 'static>(
+    rows: impl IntoIterator<Item = &'a serde_json::Value>,
+    mut decode: impl FnMut(
+        &'a serde_json::Value,
+    ) -> (Option<v1::InstrumentIdentity>, Result<Option<T>, E>),
+) -> (Vec<T>, Vec<v1::RowRefusal>) {
     let mut records = Vec::new();
     let mut refused_rows = Vec::new();
     for row in rows {
-        match decode(row) {
+        let (instrument, decoded) = decode(row);
+        match decoded {
             Ok(Some(record)) => records.push(record),
             Ok(None) => {}
-            Err(error) => refused_rows.push(row_refusal_for(row.to_string(), &error)),
+            Err(error) => refused_rows.push(naming_instrument(
+                row_refusal_for(row.to_string(), &error),
+                instrument.as_ref(),
+            )),
         }
     }
     (records, refused_rows)
@@ -1019,6 +1053,7 @@ pub fn row_refusal_for(row: String, error: &(dyn std::error::Error + 'static)) -
         v1::RowRefusal {
             row,
             problem: Some(catalog_not_discovered_problem()),
+            instrument: None,
         }
     } else {
         row_refusal(row, &error.to_string())

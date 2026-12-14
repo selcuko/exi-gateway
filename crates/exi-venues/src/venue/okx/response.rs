@@ -1,5 +1,5 @@
 use super::catalog::{native_instrument, OkxCatalogError};
-use crate::venue::dispatch::decode_rows;
+use crate::venue::dispatch::{decode_rows, decode_rows_naming};
 use crate::venue::language::placement_acknowledgement;
 use crate::venue::{
     add_venue_decimals, compare_venue_decimals, format_venue_decimal,
@@ -427,14 +427,23 @@ impl OkxExecutionResponseDecoder {
         // Every row the venue lists is an order or a refused row. An order
         // with no client order id, or with one in no registered space, is an
         // order like any other; the core attributes its namespace.
-        let (mut orders, refused_rows) =
-            decode_rows(&rows, |value| -> Result<_, OkxResponseError> {
-                let row = object(value)?;
-                let instrument = resolve_instrument(row, request.instrument.as_ref())?;
-                let order = Self::decode_order(scope, Some(&instrument), row, observed_at_ms)?;
-                order.validate_contract()?;
-                Ok(Some(order))
-            });
+        // Each row states its instrument before its fields decode, so a
+        // refusal after that point names the instrument the row states.
+        let (mut orders, refused_rows) = decode_rows_naming(
+            &rows,
+            |value| -> (Option<v1::InstrumentIdentity>, Result<_, OkxResponseError>) {
+                let mut instrument = None;
+                let decoded = (|| {
+                    let row = object(value)?;
+                    let resolved = resolve_instrument(row, request.instrument.as_ref())?;
+                    instrument = Some(resolved.clone());
+                    let order = Self::decode_order(scope, Some(&resolved), row, observed_at_ms)?;
+                    order.validate_contract()?;
+                    Ok(Some(order))
+                })();
+                (instrument, decoded)
+            },
+        );
         orders.sort_by(|left, right| {
             left.source_time
                 .as_ref()
@@ -581,18 +590,25 @@ impl OkxExecutionResponseDecoder {
             .as_ref()
             .ok_or(OkxResponseError::Missing("account_scope"))?;
         let rows = data(body)?;
-        let (positions, refused_rows) =
-            decode_rows(&rows, |value| -> Result<_, OkxResponseError> {
-                let row = object(value)?;
-                let instrument = resolve_instrument(row, request.instrument.as_ref())?;
-                let mapping = native_instrument(&instrument)?;
-                let quantity = mapping.base_quantity(&decimal(row, "pos")?)?;
-                if decimal_is_zero(&quantity) {
-                    return Ok(None);
-                }
-                let side = position_side(text(row, "posSide")?)?;
-                Ok(Some(position_record(row, instrument, side, quantity)?))
-            });
+        let (positions, refused_rows) = decode_rows_naming(
+            &rows,
+            |value| -> (Option<v1::InstrumentIdentity>, Result<_, OkxResponseError>) {
+                let mut instrument = None;
+                let decoded = (|| {
+                    let row = object(value)?;
+                    let resolved = resolve_instrument(row, request.instrument.as_ref())?;
+                    let mapping = native_instrument(&resolved)?;
+                    instrument = Some(resolved.clone());
+                    let quantity = mapping.base_quantity(&decimal(row, "pos")?)?;
+                    if decimal_is_zero(&quantity) {
+                        return Ok(None);
+                    }
+                    let side = position_side(text(row, "posSide")?)?;
+                    Ok(Some(position_record(row, resolved, side, quantity)?))
+                })();
+                (instrument, decoded)
+            },
+        );
         let batch = v1::PositionBatch {
             account_scope: Some(scope.clone()),
             observed_at: Some(timestamp(observed_at_ms, v1::TimestampKind::Producer)),
@@ -619,58 +635,64 @@ impl OkxExecutionResponseDecoder {
             .ok_or(OkxResponseError::Missing("instrument"))?;
         let mapping = native_instrument(expected)?;
         let rows = data(body)?;
-        let (mut fills, refused_rows) =
-            decode_rows(&rows, |value| -> Result<_, OkxResponseError> {
-                let row = object(value)?;
-                if text(row, "instId")? != mapping.native_instrument_id {
-                    return Ok(None);
-                }
-                let quantity = mapping.base_quantity(&decimal(row, "fillSz")?)?;
-                let price = decimal(row, "fillPx")?;
-                let quote_quantity = multiply_venue_decimals(&quantity, &price)?;
-                let fee = signed_fill_fee_fields(row, "fee", "feeCcy")?;
-                let (realized_pnl, realized_pnl_asset) = match &mapping.settlement_asset {
-                    Some(asset) => (Some(decimal(row, "fillPnl")?), Some(asset.clone())),
-                    None => (None, None),
-                };
-                let is_maker = nonempty(row, "execType")?
-                    .map(execution_liquidity)
-                    .transpose()?;
-                // An order placed without a client order id states an empty
-                // `clOrdId`; its fills are foreign.
-                let client_order_id = nonempty(row, "clOrdId")?;
-                let fill = v1::FillRecord {
-                    instrument: Some(expected.clone()),
-                    client_order_id: client_order_id.unwrap_or_default().to_owned(),
-                    exchange_order_id: text(row, "ordId")?.to_owned(),
-                    trade_id: text(row, "tradeId")?.to_owned(),
-                    side: side(text(row, "side")?)? as i32,
-                    price: Some(price),
-                    quantity: Some(quantity),
-                    quote_quantity: Some(quote_quantity),
-                    // OKX states no quote quantity for a fill.
-                    quote_quantity_origin: v1::ValueOrigin::Derived as i32,
-                    commission: Some(fee.commission),
-                    commission_asset: fee.commission_asset,
-                    is_maker,
-                    is_maker_origin: is_maker.map(|_| v1::ValueOrigin::Venue as i32),
-                    transact_time: Some(timestamp(
-                        i64_text(row, "fillTime")?,
-                        v1::TimestampKind::SourceTransaction,
-                    )),
-                    rebate: fee.rebate,
-                    rebate_asset: fee.rebate_asset,
-                    realized_pnl,
-                    realized_pnl_asset,
+        // The read names one instrument, and each row it refuses states it.
+        let (mut fills, refused_rows) = decode_rows_naming(
+            &rows,
+            |value| -> (Option<v1::InstrumentIdentity>, Result<_, OkxResponseError>) {
+                let decoded = (|| {
+                    let row = object(value)?;
+                    if text(row, "instId")? != mapping.native_instrument_id {
+                        return Ok(None);
+                    }
+                    let quantity = mapping.base_quantity(&decimal(row, "fillSz")?)?;
+                    let price = decimal(row, "fillPx")?;
+                    let quote_quantity = multiply_venue_decimals(&quantity, &price)?;
+                    let fee = signed_fill_fee_fields(row, "fee", "feeCcy")?;
+                    let (realized_pnl, realized_pnl_asset) = match &mapping.settlement_asset {
+                        Some(asset) => (Some(decimal(row, "fillPnl")?), Some(asset.clone())),
+                        None => (None, None),
+                    };
+                    let is_maker = nonempty(row, "execType")?
+                        .map(execution_liquidity)
+                        .transpose()?;
+                    // An order placed without a client order id states an empty
+                    // `clOrdId`; its fills are foreign.
+                    let client_order_id = nonempty(row, "clOrdId")?;
+                    let fill = v1::FillRecord {
+                        instrument: Some(expected.clone()),
+                        client_order_id: client_order_id.unwrap_or_default().to_owned(),
+                        exchange_order_id: text(row, "ordId")?.to_owned(),
+                        trade_id: text(row, "tradeId")?.to_owned(),
+                        side: side(text(row, "side")?)? as i32,
+                        price: Some(price),
+                        quantity: Some(quantity),
+                        quote_quantity: Some(quote_quantity),
+                        // OKX states no quote quantity for a fill.
+                        quote_quantity_origin: v1::ValueOrigin::Derived as i32,
+                        commission: Some(fee.commission),
+                        commission_asset: fee.commission_asset,
+                        is_maker,
+                        is_maker_origin: is_maker.map(|_| v1::ValueOrigin::Venue as i32),
+                        transact_time: Some(timestamp(
+                            i64_text(row, "fillTime")?,
+                            v1::TimestampKind::SourceTransaction,
+                        )),
+                        rebate: fee.rebate,
+                        rebate_asset: fee.rebate_asset,
+                        realized_pnl,
+                        realized_pnl_asset,
 
-                    namespace: client_order_id.is_none().then(|| "foreign".to_owned()),
-                    native_execution_type: None,
-                    forced_cause: None,
-                    position_side: None,
-                };
-                fill.validate_contract()?;
-                Ok(Some(fill))
-            });
+                        namespace: client_order_id.is_none().then(|| "foreign".to_owned()),
+                        native_execution_type: None,
+                        forced_cause: None,
+                        position_side: None,
+                    };
+                    fill.validate_contract()?;
+                    Ok(Some(fill))
+                })();
+                (Some(expected.clone()), decoded)
+            },
+        );
         fills.sort_by(|left, right| {
             left.transact_time
                 .as_ref()

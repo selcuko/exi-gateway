@@ -157,7 +157,8 @@ acknowledgements set `venue_assigns_child_client_ids`; Spot list acknowledgement
 set it false because each leg's client ID is sent. Returned Spot `orderReports`
 use the existing order decoder and reach shared recording through
 `identity_reads`; unrepresentable reports remain `refused_rows` beside the
-acknowledgement. These RESULT replies do not state individual fills, so EXI
+acknowledgement, each naming the instrument its row states where the decoder
+read it. These RESULT replies do not state individual fills, so EXI
 does not derive fills from cumulative execution amounts. Native USD-M trailing
 records preserve the selector kind; price and trailing algos share the same
 cancel route. Conditional amendment remains unsupported.

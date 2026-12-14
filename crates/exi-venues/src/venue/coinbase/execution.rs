@@ -5,9 +5,10 @@ use serde_json::json;
 
 use crate::namespaces::Namespaces;
 use crate::venue::dispatch::{
-    account_snapshot_reply, balances_reply, cancel_all_reply, decode_error, fills_reply, now_ms,
-    open_orders_reply, order_reply, read_failure, row_refusal, row_refusal_for,
-    AuthenticatedFillHistory, AuthenticatedHistoryExhaustion, AuthenticatedHistoryUnprovableReason,
+    account_snapshot_reply, balances_reply, cancel_all_reply, decode_error, fills_reply,
+    naming_instrument, now_ms, open_orders_reply, order_reply, read_failure, row_refusal,
+    row_refusal_for, AuthenticatedFillHistory, AuthenticatedHistoryExhaustion,
+    AuthenticatedHistoryUnprovableReason,
 };
 use crate::venue::execution_seam::{
     ExecutionBuildError, ExecutionConstraintValues, KeyStatement, ProjectionWallets,
@@ -1027,6 +1028,7 @@ impl Execution {
                     now_ms(None)?,
                     Some(&portfolio),
                     &self.namespaces,
+                    &mut None,
                 )
                 .map_err(|error| decode_failure(error, None))?;
                 if record.order.as_ref().is_none_or(|reference| {
@@ -1133,27 +1135,41 @@ impl Execution {
                             .map_err(|error| decode_failure(error, None))?;
                         let observed = now_ms(None)?;
                         for row in rows {
+                            let mut refused = None;
                             match response::order(
                                 &row,
                                 scope,
                                 observed,
                                 Some(portfolio),
                                 &self.namespaces,
+                                &mut refused,
                             ) {
                                 Ok(order)
                                     if !live_only || order.state == v1::OrderState::Live as i32 =>
                                 {
                                     batch.orders.push(order)
                                 }
-                                Ok(_) => batch.refused_rows.push(row_refusal(
-                                    "order".to_owned(),
-                                    "live order query returned a terminal order",
-                                )),
-                                Err(error) => batch.refused_rows.push(row_refusal_for(
-                                    protocol::optional::<String>(&row, "order_id")
-                                        .unwrap_or(None)
-                                        .unwrap_or_else(|| "order".to_owned()),
-                                    &error,
+                                Ok(order) => {
+                                    let stated = order
+                                        .order
+                                        .as_ref()
+                                        .and_then(|reference| reference.instrument.clone());
+                                    batch.refused_rows.push(naming_instrument(
+                                        row_refusal(
+                                            "order".to_owned(),
+                                            "live order query returned a terminal order",
+                                        ),
+                                        stated.as_ref(),
+                                    ))
+                                }
+                                Err(error) => batch.refused_rows.push(naming_instrument(
+                                    row_refusal_for(
+                                        protocol::optional::<String>(&row, "order_id")
+                                            .unwrap_or(None)
+                                            .unwrap_or_else(|| "order".to_owned()),
+                                        &error,
+                                    ),
+                                    refused.as_ref(),
                                 )),
                             }
                         }
@@ -1480,26 +1496,31 @@ impl Execution {
                         .map_err(|error| decode_failure(error, None))?;
                     let count = rows.len();
                     for row in rows {
+                        let mut refused = None;
                         match response::native_entry(
                             &row,
                             scope,
                             observed,
                             Some(portfolio),
                             &self.namespaces,
+                            &mut refused,
                         ) {
                             Ok(entry) => batch.native_entries.push(entry),
-                            Err(error) => batch
-                                .refused_rows
-                                .push(row_refusal_for("fill entry".to_owned(), &error)),
+                            Err(error) => batch.refused_rows.push(naming_instrument(
+                                row_refusal_for("fill entry".to_owned(), &error),
+                                refused.as_ref(),
+                            )),
                         }
-                        match response::fill(&row, portfolio, &self.namespaces) {
+                        let mut refused = None;
+                        match response::fill(&row, portfolio, &self.namespaces, &mut refused) {
                             Ok(Some(fill)) => batch.fills.push(fill),
                             Ok(None) => batch.native_entries_only = true,
                             Err(error) => {
                                 batch.native_entries_only = true;
-                                batch
-                                    .refused_rows
-                                    .push(row_refusal_for("ordinary fill".to_owned(), &error));
+                                batch.refused_rows.push(naming_instrument(
+                                    row_refusal_for("ordinary fill".to_owned(), &error),
+                                    refused.as_ref(),
+                                ));
                             }
                         }
                     }

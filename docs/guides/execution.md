@@ -192,14 +192,21 @@ is answered from the picture in `refused_rows`, with its reason, until a
 correction no longer refuses it (the row is expressed or gone). A stream event
 starts no correction unless it opens a gap, so a refusal can outlive its row
 until the next correction: the hourly one, a venue-fresh read of the scope, or
-a gap. Balance and position refusals travel with the wallet's snapshot, so
-`GetAccountSnapshot`, `GetBalances` and `GetPositions` all carry them.
-`RowRefusal` names no instrument or namespace and EXI does not attribute the
-row, so every namespace's `GetOpenOrders` of its wallet carries a refused
-open-order row, and so does a read naming one instrument when the venue read
-named none. A namespace cancel-all answers each such row with its own failure
-beside the cancels it sent: the row, its reason, and that no cancel was sent
-for it.
+a gap. A refused row names the instrument its venue row states, where the
+decoder read it before refusing. A refused open-order row makes that
+instrument's reads of the wallet incomplete, and a whole-wallet read of it;
+every other instrument's read of the same wallet is complete. A row that states
+no instrument stays charged to every read of its wallet, because EXI cannot
+attribute it.
+
+A refused position row travels with the wallet's snapshot, so
+`GetAccountSnapshot` and `GetPositions` carry it. The wallet's `GetBalances`
+answer carries only the refusals that concern the wallet's own values, so a
+refused position row does not make the balance read incomplete. A refused row
+names no namespace, so every namespace's `GetOpenOrders` of a charged
+instrument carries it. A namespace cancel-all answers each such row with its
+own failure beside the cancels it sent: the row, its reason, and that no cancel
+was sent for it.
 
 Fill attribution uses venue-reported client IDs already recorded for the same
 account, wallet, market and instrument. A restart does not require those known

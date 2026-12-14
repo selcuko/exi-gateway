@@ -175,11 +175,28 @@ contract_rules!(problem_rules, v1::Problem, problem(), v, {
     "field violations are validated" => { v.field_violations.push(v1::FieldViolation::default()); },
     "incident is validated" => { v.authenticated_transport_incident = Some(Box::default()); }
 });
-contract_rules!(row_refusal_rules, v1::RowRefusal, v1::RowRefusal { row: "{}".into(), problem: Some(problem()) }, v, {
+contract_rules!(row_refusal_rules, v1::RowRefusal, v1::RowRefusal { row: "{}".into(), instrument: None, problem: Some(problem()) }, v, {
     "row is nonempty" => { v.row.clear(); },
     "problem is required" => { v.problem = None; },
-    "problem is validated" => { v.problem.as_mut().unwrap().error_id = 0; }
+    "problem is validated" => { v.problem.as_mut().unwrap().error_id = 0; },
+    "instrument is validated" => { v.instrument = Some(v1::InstrumentIdentity::default()); }
 });
+
+#[test]
+fn a_refused_row_may_name_the_instrument_its_row_states() {
+    let mut refusal = v1::RowRefusal {
+        row: "{}".into(),
+        problem: Some(problem()),
+        instrument: None,
+    };
+    refusal
+        .validate_contract()
+        .expect("a refusal raised before its instrument was read states none");
+    refusal.instrument = Some(instrument(v1::ExiVenue::Binance, v1::MarketType::Futures));
+    refusal
+        .validate_contract()
+        .expect("a refusal may name the instrument its row states");
+}
 contract_rules!(execution_scope_rules, v1::ExecutionAccountScope, scope(), v, {
     "account is required" => { v.account = None; },
     "account is validated" => { v.account.as_mut().unwrap().venue = 0; },
@@ -1538,6 +1555,7 @@ macro_rules! history_page_rules {
             excess.refused_rows = vec![
                 v1::RowRefusal {
                     row: "{}".into(),
+                    instrument: None,
                     problem: Some(problem())
                 };
                 1001

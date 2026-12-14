@@ -1,6 +1,6 @@
 use super::catalog::{futures_contract_lookup, FuturesContract, MexcCatalogError};
 use super::futures_execution::timestamp_milliseconds;
-use crate::venue::dispatch::decode_rows;
+use crate::venue::dispatch::{decode_rows, decode_rows_naming};
 use crate::venue::language::placement_acknowledgement;
 use crate::venue::WireToken;
 use crate::venue::{
@@ -186,15 +186,25 @@ impl MexcFuturesExecutionResponseDecoder {
         if let Some(instrument) = requested_instrument {
             instrument.validate_contract()?;
         }
-        let (mut orders, refused_rows) = decode_payload_rows(body, |wire: FuturesOrderWire| {
-            let instrument = match requested_instrument {
-                Some(value) => value.clone(),
-                None => futures_instrument(&canonical_symbol(&wire.symbol)?),
-            };
-            let order = order_record(scope, &instrument, wire, observed_at_ms)?;
-            order.validate_contract()?;
-            Ok(Some(order))
-        })?;
+        // Each row states its symbol before its fields decode, so a refusal
+        // after that point names the instrument the row states.
+        let rows = payload_rows::<serde_json::Value>(body)?;
+        let (mut orders, refused_rows) = decode_rows_naming(&rows, |row| {
+            let mut instrument = None;
+            let decoded: Result<Option<v1::OrderRecord>, MexcFuturesResponseDecodeError> = (|| {
+                let wire: FuturesOrderWire = serde_json::from_value(row.clone())?;
+                let resolved = match requested_instrument {
+                    Some(value) => value.clone(),
+                    None => futures_instrument(&canonical_symbol(&wire.symbol)?),
+                };
+                instrument = Some(resolved.clone());
+                let order = order_record(scope, &resolved, wire, observed_at_ms)?;
+                order.validate_contract()?;
+                Ok(Some(order))
+            })(
+            );
+            (instrument, decoded)
+        });
         orders.sort_by(|left, right| {
             let left = left.order.as_ref().expect("decoded order reference");
             let right = right.order.as_ref().expect("decoded order reference");
@@ -349,6 +359,7 @@ impl MexcFuturesExecutionResponseDecoder {
             .instrument
             .as_ref()
             .ok_or(MexcFuturesResponseDecodeError::Missing("instrument"))?;
+        // The read names one instrument, and every row it refuses states it.
         let (mut fills, refused_rows) = decode_typed_rows(rows, |wire: FuturesFillWire| {
             ensure_symbol(instrument, &wire.symbol)?;
             let exchange_order_id = wire.order_id.as_string();
@@ -415,6 +426,10 @@ impl MexcFuturesExecutionResponseDecoder {
             fill.validate_contract()?;
             Ok(Some(fill))
         });
+        let refused_rows = refused_rows
+            .into_iter()
+            .map(|row| crate::venue::dispatch::naming_instrument(row, Some(instrument)))
+            .collect::<Vec<_>>();
         fills.sort_by(|left, right| {
             left.transact_time
                 .as_ref()
@@ -956,8 +971,11 @@ fn position_records(
         .into_iter()
         .filter_map(|row| Some((row.symbol, row.mark_price?)))
         .collect::<BTreeMap<_, _>>();
-    let (mut positions, refused_rows) =
-        decode_payload_rows(positions_body, |wire: FuturesPositionWire| {
+    let rows = payload_rows::<serde_json::Value>(positions_body)?;
+    let (mut positions, refused_rows) = decode_rows_naming(&rows, |row| {
+        let mut refused = None;
+        let decoded = (|| {
+            let wire: FuturesPositionWire = serde_json::from_value(row.clone())?;
             let symbol = canonical_symbol(&wire.symbol)?;
             if let Some(instrument) = requested_instrument {
                 if instrument.venue_symbol != symbol {
@@ -978,6 +996,7 @@ fn position_records(
             let instrument = requested_instrument
                 .cloned()
                 .unwrap_or_else(|| futures_instrument(&symbol));
+            refused = Some(instrument.clone());
             let contract_size = decimal(
                 "contractSize",
                 contracts.get(&wire.symbol).ok_or_else(|| {
@@ -1057,7 +1076,9 @@ fn position_records(
             };
             position.validate_contract()?;
             Ok(Some(position))
-        })?;
+        })();
+        (refused, decoded)
+    });
     positions.sort_by(|left, right| {
         left.instrument
             .as_ref()

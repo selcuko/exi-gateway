@@ -1632,10 +1632,10 @@ fn picture_reads_carry_the_rows_their_correction_refused() {
         let Some(v1::get_balances_result::Outcome::Batch(balances)) = balances.outcome else {
             panic!("the picture must answer balances: {balances:?}");
         };
-        assert_refused(
-            &balances.refused_rows,
-            "SIDEWAYS",
-            "the wallet's balance read",
+        assert!(
+            balances.refused_rows.is_empty(),
+            "a refused position row does not make the wallet's balance read incomplete: {:?}",
+            balances.refused_rows
         );
         let snapshot = instance
             .handlers
