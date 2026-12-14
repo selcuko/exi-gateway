@@ -963,6 +963,8 @@ fn poller_problem(error: &PublicSupplementPollerError) -> v1::Problem {
         field_violations: Vec::new(),
         authenticated_transport_incident: None,
         historical_refusal: None,
+        instrument: None,
+        fills_history_refusal: None,
     }
 }
 
@@ -1141,5 +1143,7 @@ fn spot_unsupported_problem(label: &str) -> v1::Problem {
         field_violations: Vec::new(),
         authenticated_transport_incident: None,
         historical_refusal: None,
+        instrument: None,
+        fills_history_refusal: None,
     }
 }

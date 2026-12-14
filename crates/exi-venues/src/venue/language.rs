@@ -1102,6 +1102,29 @@ pub fn dependency_problem(detail: &str) -> v1::Problem {
     )
 }
 
+/// The typed refusal for a fills read whose window starts before the venue's
+/// history. The boundary does not move on retry, so the problem is terminal
+/// and names the instrument and the first instant the venue still serves.
+pub fn fills_history_refusal_problem(
+    instrument: v1::InstrumentIdentity,
+    oldest_retained_time: v1::Timestamp,
+    detail: &str,
+) -> v1::Problem {
+    let mut result = problem(
+        EXECUTION_ERROR_BASE + 4,
+        v1::ProblemCategory::Capability,
+        "fills read starts before the venue's history",
+        detail,
+        v1::RetryDisposition::Terminal,
+    );
+    result.instrument = Some(instrument);
+    result.fills_history_refusal = Some(Box::new(v1::FillsHistoryRefusal {
+        reason: v1::HistoricalRefusalReason::OutsideVenueRetention as i32,
+        oldest_retained_time: Some(oldest_retained_time),
+    }));
+    result
+}
+
 pub fn problem(
     error_id: u32,
     category: v1::ProblemCategory,
@@ -1119,6 +1142,8 @@ pub fn problem(
         field_violations: Vec::new(),
         authenticated_transport_incident: None,
         historical_refusal: None,
+        instrument: None,
+        fills_history_refusal: None,
     }
 }
 

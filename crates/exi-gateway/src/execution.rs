@@ -2675,6 +2675,7 @@ impl ExecutionRuntime {
                     end_time_exclusive: request.end_time_exclusive,
                     freshness: Some(Box::new(freshness)),
                     native_entries_only,
+                    read_problem: None,
                 },
             )),
         })
