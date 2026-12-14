@@ -1595,10 +1595,10 @@ fn picture_reads_carry_the_rows_their_correction_refused() {
         )
         .await;
         assert_eq!(order_ids(&named), ["21"], "the named instrument's order");
-        assert_refused(
-            &named.refused_rows,
-            r#""orderId":22"#,
-            "a read naming an instrument the venue read did not name",
+        assert!(
+            named.refused_rows.is_empty(),
+            "a read naming an instrument the refused row did not state carries nothing: {:?}",
+            named.refused_rows
         );
         let futures = open_orders(
             &instance,
