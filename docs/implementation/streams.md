@@ -339,7 +339,11 @@ entry past the pending cap (below); the spot pairs come from EXI's catalog
 copy. Each
 instrument is read on its own: a failed read of one instrument stops only that
 instrument, is named on the source's status, and leaves the others' coverage
-to advance. A fills failure never fails the round's snapshot. The source keeps
+to advance. A row the round's snapshot or open-order read could not express is
+named there too, while the source stays current: the row stays in the picture
+and reads of its scope answer it in `refused_rows`, and the problem clears at
+the next round that refuses no such row. A fills failure never fails the
+round's snapshot. The source keeps
 what a round could not read (`FillsPending`): failed instruments, and moved
 assets whose pairs the catalog could not name yet, for example before EXI's
 first catalog read. The next round reads them, and while any remain the next

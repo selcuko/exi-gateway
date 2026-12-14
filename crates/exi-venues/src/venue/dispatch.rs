@@ -1025,6 +1025,33 @@ pub fn row_refusal_for(row: String, error: &(dyn std::error::Error + 'static)) -
     }
 }
 
+/// One cancel-all result for an open order EXI cannot express: the row's own
+/// refusal keeps its disposition, so a row refused while the catalog is not
+/// read stays retryable, and the detail names the row. No cancel is sent for
+/// it, so the answer cannot read as having covered it.
+pub fn unexpressible_order_result(refusal: v1::RowRefusal) -> v1::CancelOrderResult {
+    let row = refusal.row;
+    let mut problem = refusal.problem.unwrap_or_else(|| {
+        row_refusal(row.clone(), "the open-order decoder stated no reason")
+            .problem
+            .expect("a row refusal carries a problem")
+    });
+    problem.detail = format!(
+        "EXI could not express this open order and sent no cancel for it: {row}; {}",
+        problem.detail
+    );
+    let failure = if problem.retry_disposition == v1::RetryDisposition::Retryable as i32 {
+        retryable_failure_with_command(problem)
+    } else {
+        terminal_failure(problem)
+    };
+    v1::CancelOrderResult {
+        outcome: Some(v1::cancel_order_result::Outcome::Failure(failure)),
+        record_problem: None,
+        identity_reads: Vec::new(),
+    }
+}
+
 /// The answer to a read that failed: the venue's refusal, or the transport fact.
 pub fn read_failure(failure: DispatchFailure) -> v1::OperationFailure {
     match failure {

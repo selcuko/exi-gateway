@@ -26,8 +26,8 @@ use crate::venue::dispatch::{
     cancel_all_reply, cancel_leg_result, decode_error, dependency_failure, fills_reply, now_ms,
     observe_order, open_orders_reply, order_reply, order_state_is_terminal, plan_error,
     plan_failure, positions_reply, post_acceptance_failure, producer_timestamp_ms, read_failure,
-    rest_authority_failure, transport_failure, AuthenticatedFillHistory,
-    AuthenticatedHistoryExhaustion, OrderIdCache,
+    rest_authority_failure, transport_failure, unexpressible_order_result,
+    AuthenticatedFillHistory, AuthenticatedHistoryExhaustion, OrderIdCache,
 };
 use crate::venue::execution_seam::{
     ExecutionBuildError, ExecutionConstraintValues, KeyStatement, ProjectionWallets,
@@ -1490,38 +1490,10 @@ impl crate::venue::administration_seam::VenueAccountConfiguration for KrakenExec
     }
 }
 
-/// One cancel-all answer for an open order EXI cannot express. The row's own
-/// refusal keeps its disposition: a row refused while the catalog is not read
-/// stays retryable, so a later cancel-all can cover it, and a row refused for
-/// an unsupported shape stays terminal. The row text and the decoder's reason
-/// are carried in the problem's detail; no cancel is sent for the row.
-fn unexpressible_order_result(refusal: v1::RowRefusal) -> v1::CancelOrderResult {
-    let row = refusal.row;
-    let mut problem = refusal.problem.unwrap_or_else(|| {
-        crate::venue::dispatch::row_refusal(row.clone(), "the open-order decoder stated no reason")
-            .problem
-            .expect("a row refusal carries a problem")
-    });
-    problem.detail = format!(
-        "Kraken could not express this open order and sent no cancel for it: {row}; {}",
-        problem.detail
-    );
-    let failure = if problem.retry_disposition == v1::RetryDisposition::Retryable as i32 {
-        crate::venue::language::retryable_failure_with_command(problem)
-    } else {
-        terminal_failure(problem)
-    };
-    v1::CancelOrderResult {
-        outcome: Some(v1::cancel_order_result::Outcome::Failure(failure)),
-        record_problem: None,
-        identity_reads: Vec::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::unexpressible_order_result;
     use crate::venue::dispatch::row_refusal_for;
+    use crate::venue::dispatch::unexpressible_order_result;
     use crate::venue::CatalogNotRead;
     use exi_contract::v1;
     use exi_contract::ValidateContract;

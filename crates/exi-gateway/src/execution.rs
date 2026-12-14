@@ -12,7 +12,8 @@ use crate::{
 use exi_contract::v1;
 use exi_contract::{ContractValidationError, ValidateContract};
 use exi_venues::venue::dispatch::{
-    dispatch_failure_reply as failure_reply_for, IDEMPOTENT_NOOP_ERROR_ID,
+    dispatch_failure_reply as failure_reply_for, unexpressible_order_result,
+    IDEMPOTENT_NOOP_ERROR_ID,
 };
 use exi_venues::venue::execution_seam::KeyStatement;
 use exi_venues::venue::language::CallScope;
@@ -1297,9 +1298,11 @@ impl ExecutionRuntime {
 
     /// Cancel every order the current picture holds for the caller's
     /// namespace. Each cancel is sent and answers for itself in `results`: a
-    /// failed cancel neither stops the rest nor fails the command. The answer
-    /// carries the picture's freshness, so a selection made during a gap shows
-    /// as such; the gap refuses nothing.
+    /// failed cancel neither stops the rest nor fails the command. A picture
+    /// row EXI cannot express answers with its refusal too, since no cancel was
+    /// sent for it, so the answer does not read as covering that row. The
+    /// answer carries the picture's freshness, so a selection made during a
+    /// gap shows as such; the gap refuses nothing.
     async fn cancel_namespace(
         &self,
         client: &ExiClient,
@@ -1326,7 +1329,8 @@ impl ExecutionRuntime {
             Err(refusal) => return Ok(failure_reply_for(&call, refusal.failure(call.operation()))),
         };
         let freshness = batch.freshness;
-        let mut results = Vec::with_capacity(batch.orders.len());
+        let refused_rows = batch.refused_rows;
+        let mut results = Vec::with_capacity(batch.orders.len().saturating_add(refused_rows.len()));
         for record in batch.orders {
             let Some(reference) = record.order else {
                 results.push(cancel_failure(retryable_failure(dependency_problem(
@@ -1436,18 +1440,15 @@ impl ExecutionRuntime {
             namespace,
             selected = results.len(),
             failed_count,
+            refused_rows = refused_rows.len(),
             "EXI namespace cancel-all completed"
         );
-        Ok(ExecutionReply::CancelAllOrders(v1::CancelAllOrdersResult {
-            outcome: Some(v1::cancel_all_orders_result::Outcome::Canceled(
-                v1::CancelAllOrdersSuccess {
-                    results,
-                    venue_canceled_count: None,
-                    observed_at: Some(observed_at),
-                    freshness,
-                },
-            )),
-        }))
+        Ok(ExecutionReply::CancelAllOrders(cancel_all_answer(
+            results,
+            refused_rows,
+            observed_at,
+            freshness,
+        )))
     }
 
     /// Identity reads always contact the venue. Record availability is separate.
@@ -2995,6 +2996,28 @@ fn cancel_failure(failure: v1::OperationFailure) -> v1::CancelOrderResult {
     }
 }
 
+/// The namespace cancel-all answer: the result of every cancel it sent, then
+/// the row's own refusal for every picture row it could not express. A row EXI
+/// cannot express was not cancelled and the answer says so beside the others.
+fn cancel_all_answer(
+    mut results: Vec<v1::CancelOrderResult>,
+    refused_rows: Vec<v1::RowRefusal>,
+    observed_at: v1::Timestamp,
+    freshness: Option<Box<v1::AccountFreshness>>,
+) -> v1::CancelAllOrdersResult {
+    results.extend(refused_rows.into_iter().map(unexpressible_order_result));
+    v1::CancelAllOrdersResult {
+        outcome: Some(v1::cancel_all_orders_result::Outcome::Canceled(
+            v1::CancelAllOrdersSuccess {
+                results,
+                venue_canceled_count: None,
+                observed_at: Some(observed_at),
+                freshness,
+            },
+        )),
+    }
+}
+
 /// The cancelled terminal record a cancel-all's settling read answered with,
 /// when the venue stated one. Any other answer leaves that cancel's refusal.
 fn canceled_settlement(read: &v1::GetOrderResult) -> Option<&v1::OrderRecord> {
@@ -3428,4 +3451,135 @@ where
 
 fn row_refusal<T: std::fmt::Debug>(row: &T, error: &ContractValidationError) -> v1::RowRefusal {
     exi_venues::venue::dispatch::row_refusal(format!("{row:?}"), &error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn producer_time() -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value: 1_767_225_600_000,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Producer as i32,
+        }
+    }
+
+    fn scope() -> v1::ExecutionAccountScope {
+        v1::ExecutionAccountScope {
+            account: Some(v1::AccountIdentity {
+                venue: v1::ExiVenue::Binance as i32,
+                account_uid: "cancel-all-refusal".into(),
+            }),
+            wallet: v1::WalletKind::Futures as i32,
+        }
+    }
+
+    fn instrument() -> v1::InstrumentIdentity {
+        v1::InstrumentIdentity {
+            venue: v1::ExiVenue::Binance as i32,
+            market_type: v1::MarketType::Futures as i32,
+            venue_symbol: "BTCUSDT".into(),
+            instrument_id: "instrument://binance/futures/BTCUSDT".into(),
+        }
+    }
+
+    fn submitted() -> v1::CancelOrderResult {
+        v1::CancelOrderResult {
+            outcome: Some(v1::cancel_order_result::Outcome::Submitted(Box::new(
+                v1::CancelSubmissionAcknowledgement {
+                    order: Some(v1::OrderSelector {
+                        account_scope: Some(scope()),
+                        instrument: Some(instrument()),
+                        order_id: Some(v1::order_selector::OrderId::ExchangeOrderId("71".into())),
+                    }),
+                    venue_status: None,
+                    observed_at: Some(producer_time()),
+                    source_time: None,
+                },
+            ))),
+            record_problem: None,
+            identity_reads: Vec::new(),
+        }
+    }
+
+    fn picture_row_refusal() -> v1::RowRefusal {
+        v1::RowRefusal {
+            row: r#"{"orderId":72,"type":"STOP_LOSS"}"#.into(),
+            problem: Some(v1::Problem {
+                error_id: exi_venues::venue::dispatch::ROW_REFUSAL_ERROR_ID,
+                category: v1::ProblemCategory::Contract as i32,
+                title: "venue row cannot be expressed in the contract".into(),
+                detail: "Missing(execution.orderData)".into(),
+                retry_disposition: v1::RetryDisposition::Terminal as i32,
+                ..Default::default()
+            }),
+        }
+    }
+
+    // Rule: a batch answer carries every row EXI can express, and a row it
+    // cannot express is refused on its own beside the others (governance
+    // Scope). Module/interface: `cancel_all_answer` over one sent cancel and
+    // one picture row the namespace cancel-all could not express. Control:
+    // the same answer without that row carries only the sent cancel.
+    #[test]
+    fn a_namespace_cancel_all_answers_a_refused_picture_row_beside_its_orders() {
+        let answer = cancel_all_answer(
+            vec![submitted()],
+            vec![picture_row_refusal()],
+            producer_time(),
+            None,
+        );
+        answer
+            .validate_contract()
+            .expect("the cancel-all answer satisfies the contract");
+        let Some(v1::cancel_all_orders_result::Outcome::Canceled(success)) = &answer.outcome else {
+            panic!("the cancellation answer is the command's success");
+        };
+        assert_eq!(success.results.len(), 2, "one sent cancel and one refusal");
+        let Some(v1::cancel_order_result::Outcome::Failure(failure)) = &success.results[1].outcome
+        else {
+            panic!("the picture row is answered as its own failure");
+        };
+        let Some(v1::operation_failure::Failure::Terminal(terminal)) = &failure.failure else {
+            panic!("a shape the contract cannot express answers terminal");
+        };
+        let problem = terminal.problem.as_ref().expect("a terminal problem");
+        assert_eq!(
+            (
+                problem.error_id,
+                problem.category,
+                problem.retry_disposition
+            ),
+            (
+                exi_venues::venue::dispatch::ROW_REFUSAL_ERROR_ID,
+                v1::ProblemCategory::Contract as i32,
+                v1::RetryDisposition::Terminal as i32
+            ),
+            "the row keeps the refusal it was recorded with"
+        );
+        assert!(
+            problem.detail.contains("72")
+                && problem.detail.contains("Missing(execution.orderData)")
+                && problem.detail.contains("sent no cancel"),
+            "the answer names the row, its reason and that no cancel was sent: {}",
+            problem.detail
+        );
+
+        let without_refusal =
+            cancel_all_answer(vec![submitted()], Vec::new(), producer_time(), None);
+        without_refusal
+            .validate_contract()
+            .expect("the answer without a refusal satisfies the contract");
+        let Some(v1::cancel_all_orders_result::Outcome::Canceled(success)) =
+            &without_refusal.outcome
+        else {
+            panic!("the cancellation answer is the command's success");
+        };
+        assert_eq!(
+            success.results.len(),
+            1,
+            "an answer with no refused row carries only the sent cancel"
+        );
+    }
 }
