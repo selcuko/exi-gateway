@@ -125,8 +125,13 @@ def _serve(directory: Path) -> tuple[subprocess.Popen[bytes], str]:
         EXI_STATE_ROOT=str(directory / "state"),
     )
     with log_path.open("wb") as log:
+        # The server comes from the target directory this build uses, which a
+        # compile cache or a caller may move off the checkout.
+        target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
+        if not target.is_absolute():
+            target = ROOT / target
         server = subprocess.Popen(
-            [str(ROOT / "target" / "debug" / "exi")],
+            [str(target / "debug" / "exi")],
             cwd=directory,
             env=environment,
             stdout=log,
