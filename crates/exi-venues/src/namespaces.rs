@@ -107,9 +107,9 @@ impl Registrations {
             .map(String::as_str)
     }
 
-    /// Whether `namespace` holds another prefix on `venue` that strictly
-    /// contains `prefix`, so removing `prefix` leaves every order under it
-    /// owned by `namespace`.
+    /// Whether `namespace` holds another prefix on `venue` that `prefix`
+    /// strictly starts with, so every client order ID under `prefix` also
+    /// starts with the one that remains and keeps its owner.
     #[must_use]
     pub fn covers_without(&self, venue: v1::ExiVenue, prefix: &str, namespace: &str) -> bool {
         self.by_venue.get(&(venue as i32)).is_some_and(|prefixes| {

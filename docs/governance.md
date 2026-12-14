@@ -1058,11 +1058,13 @@ This is the complete list of decisions EXI makes for itself:
   attributes a client order ID to another namespace, so a namespace that has
   recorded facts under a prefix keeps that prefix at that venue for good.
   Removing a prefix nobody holds succeeds and changes nothing. EXI refuses a
-  removal of another namespace's prefix and a removal while it holds an open
-  order under the prefix; while an account picture at that venue has not
-  completed its first correction, it refuses the removal as retryable and
-  names the account. Each change holds the registrations' table lock, so the
-  changes of every EXI on one store apply one at a time.
+  removal of another namespace's prefix. It refuses a removal while it holds
+  an open order under the prefix, and refuses it as retryable naming the
+  account while a picture at that venue has not completed its first
+  correction, unless the namespace also keeps a shorter prefix at that venue
+  that every client order ID under the removed one starts with. Each change
+  holds the registrations' table lock, so the changes of every EXI on one
+  store apply one at a time.
 - **Rate-limit accounting and circuit containment.** Counting request weight and order rate against the venue's limits, holding a public history read back from the part of EXI's declared per-IP share kept for trading and account requests (§ [Commands](#commands)), and pacing EXI's own probes of a failing venue.
 - **Timestamp kinds.** Stating, on every time it reports, whether the venue gave it or EXI observed it.
 

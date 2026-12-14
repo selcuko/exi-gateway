@@ -371,9 +371,9 @@ pub async fn start_exi_serving(plan: ExiBootPlan) -> Result<ExiServing, BootErro
     ));
     // Serve with the registered namespaces and stored keys from the first
     // call. When the store cannot be read yet, account calls answer with the
-    // store's problem until a supervised load succeeds; the migration bounds
-    // its lock and statement waits, so a stalled store delays the listener
-    // below by a bounded time.
+    // store's problem until a supervised load succeeds; the migration and both
+    // reads below run under client-side deadlines, so a store that stops
+    // answering delays the listener below by a bounded time.
     // Without a fact store there are no stored keys, so nothing is loaded or
     // retried: an EXI that serves only public paths runs this way, and the
     // line above already names the missing store.

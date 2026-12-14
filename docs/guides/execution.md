@@ -80,10 +80,12 @@ The call is all or nothing. A typed terminal failure names the reason:
 
 `RemoveNamespacePrefix` removes one prefix. Remove only a prefix the
 namespace no longer sends under. EXI refuses the removal while it holds an
-open order under the prefix, naming that order, and refuses another
-namespace's prefix. While an account picture at that venue has not completed
-its first correction, the removal is refused as retryable and names the
-account. Removing a prefix nobody holds succeeds and changes nothing.
+open order under the prefix, naming that order, and refuses it as retryable
+naming the account while a picture at that venue has not completed its first
+correction, unless the namespace also keeps a shorter prefix at that venue
+that every client order ID under the removed one starts with. It refuses
+another namespace's prefix. Removing a prefix nobody holds succeeds and
+changes nothing.
 
 Both calls need EXI's store. Without one, or while it is unreachable, they
 answer with the retryable store problem 7329, as account calls do until EXI
