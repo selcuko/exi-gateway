@@ -136,12 +136,13 @@ older bundle runs on the newer schema: such an EXI ignores the registration
 table and its own ledger rows.
 
 The migration transaction bounds its SQL waits and EXI wraps the migration and
-boot credential read with client-side timeouts: a lock it cannot take within
-5 seconds, a statement running longer than 30 seconds, the store's connection
-bound, or the client-side migration/boot-read timeout fails the boot attempt
-with that reason. A stalled or unreachable store therefore delays a booting EXI
-by a bounded time; the stored-key load fails, the listener binds, and the
-supervised loader tries again.
+the boot load of the registered namespaces and stored keys with client-side
+timeouts: a lock it cannot take within 5 seconds, a statement running longer
+than 30 seconds, the store's connection bound, or the client-side migration or
+store-load timeout fails the boot attempt with that reason. A stalled or
+unreachable store therefore delays a booting EXI by a bounded time; the
+stored-key load fails, the listener binds, and the supervised loader tries
+again.
 
 A failed migration makes the store unavailable, as an unreachable store does.
 EXI logs the reason, and every call that needs the store answers with a
@@ -173,17 +174,23 @@ left out; two namespaces' overlapping rows fail the load, and accounts keep
 waiting with that reason.
 
 One change runs at a time in a process. A registration the namespace already
-holds is answered from memory without touching the store. Any other change
-runs in one transaction that takes `LOCK TABLE ... IN EXCLUSIVE MODE`, reads
-every row, applies the rules of
+holds is answered from the copy this process loaded, without touching the
+store. That copy takes only this process's commits, so the answer is exact
+while this process is the only one changing the registrations; a second EXI on
+the same store answers from the copy it loaded, and a peer's change does not
+reach it. The holder a removal checks first, and whether a shorter prefix of
+the namespace still covers every ID under the removed one, come from the same
+copy. Any other change runs in one transaction that takes `LOCK TABLE ... IN
+EXCLUSIVE MODE`, reads every row, applies the rules of
 [governance](../governance.md#the-logic-exi-owns), writes, and commits; memory
 takes the committed rows. The table lock keeps two EXIs on one store from
-interleaving. The record check reads `exi.orders`, `exi.order_updates`,
-`exi.executions` and `exi.native_execution_entries` for a client order ID that
-starts with one of the new prefixes and carries another namespace's label, in
-one statement for all of them. The open-order check reads each served
-account's picture, not the record, so an order of an account EXI no longer
-serves does not block a removal.
+interleaving writes; it does not refresh either process's copy. The record
+check reads `exi.orders`, `exi.order_updates`, `exi.executions` and
+`exi.native_execution_entries` for a client order ID that starts with one of
+the new prefixes and carries another namespace's label, in one statement for
+all of them. The open-order check reads each served account's picture, not the
+record, so an order of an account EXI no longer serves does not block a
+removal.
 
 Attribution reads the registrations through one shared handle,
 `exi_venues::namespaces::Namespaces`, which the fact store holds and the

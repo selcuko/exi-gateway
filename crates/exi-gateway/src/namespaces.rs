@@ -103,6 +103,10 @@ impl NamespaceRegistry {
         }
         let _held = self.hold().await.map_err(|error| error.refusal())?;
         let current = self.namespaces.current();
+        // A repeat is answered from this process's copy without touching the
+        // store, and nothing reloads that copy, so the answer is exact while
+        // this process is the only one changing these registrations. A second
+        // EXI on the same store keeps answering from the copy it loaded.
         if pairs
             .iter()
             .all(|(venue, prefix)| current.holder(*venue, prefix) == Some(namespace))
@@ -170,6 +174,10 @@ impl NamespaceRegistry {
             return Err(Box::new(crate::execution::retryable_failure(problem)));
         }
         let current = self.namespaces.current();
+        // The holder and the covering prefix below come from the same copy as
+        // a repeat registration: exact while this process is the only one
+        // changing the registrations, because another EXI's removal does not
+        // reach this copy.
         match current.holder(venue, prefix) {
             None => return Ok(registration(namespace, &current)),
             Some(holder) if holder != namespace => {

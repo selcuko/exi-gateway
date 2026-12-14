@@ -2894,9 +2894,10 @@ fn a_row_for_an_unknown_venue_is_left_out_and_an_overlap_fails_the_load() {
 }
 
 // Rule: The logic EXI owns; a removal is refused while EXI holds an open order
-// under the prefix, refused as retryable naming the account while its picture
-// has no first correction, and refused for another namespace's prefix; a
-// prefix nobody holds is removed with nothing changed. Module/interface:
+// under the prefix that no shorter prefix of the namespace covers, refused as
+// retryable naming the account while its picture has no first correction, and
+// refused for another namespace's prefix; a prefix nobody holds is removed
+// with nothing changed. Module/interface:
 // ExecutionService RemoveNamespacePrefix -> NamespaceRegistry -> the account
 // picture of a private source's correction round and user stream. Control:
 // once the stream cancels the order, the same removal is accepted.
