@@ -1474,8 +1474,8 @@ pub(super) fn derived_cumulative_quote(
 
 /// An order's stated size `sz`. OKX documents `tgtCcy` for Spot market orders
 /// only, and sizes such an order in the unit it names, `base_ccy` or
-/// `quote_ccy`; its default applies to the order it is sent, so a Spot market
-/// row that states neither is refused rather than given a unit. Every other
+/// `quote_ccy`. A Spot market order that names no unit takes the documented
+/// default: quote currency for a buy and base currency for a sell. Every other
 /// order is sized in base units on Spot and in contracts on swaps, and its
 /// `tgtCcy` is not read.
 pub(super) fn order_size(
@@ -1491,7 +1491,13 @@ pub(super) fn order_size(
         match nonempty(row, "tgtCcy")? {
             Some("quote_ccy") => v1::order_size::Size::QuoteQuantity(size),
             Some("base_ccy") => v1::order_size::Size::BaseQuantity(mapping.base_quantity(&size)?),
-            None => return Err(OkxResponseError::Missing("tgtCcy")),
+            None => match side(text(row, "side")?)? {
+                v1::OrderSide::Buy => v1::order_size::Size::QuoteQuantity(size),
+                v1::OrderSide::Sell => {
+                    v1::order_size::Size::BaseQuantity(mapping.base_quantity(&size)?)
+                }
+                v1::OrderSide::Unspecified => unreachable!(),
+            },
             Some(value) => {
                 return Err(OkxResponseError::Unsupported {
                     field: "tgtCcy",

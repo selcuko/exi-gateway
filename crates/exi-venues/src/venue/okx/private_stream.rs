@@ -234,10 +234,9 @@ struct DecodedOrderRow {
 /// One OKX order row reports the order's state and, when the row carries an
 /// execution, that execution's own economics. They become two facts: the fill
 /// and the order. The fill reads only the row's identity, position side and
-/// execution fields, so an order EXI cannot otherwise express, such as a Spot
-/// market order that names no `tgtCcy`, is refused on its own beside its fill.
-/// An order placed without a client order id, such as one from OKX's app,
-/// states an empty `clOrdId`; its fill is foreign.
+/// execution fields, so an order EXI cannot otherwise express is refused on
+/// its own beside its fill. An order placed without a client order id, such as
+/// one from OKX's app, states an empty `clOrdId`; its fill is foreign.
 fn decode_order(
     scope: &v1::ExecutionAccountScope,
     row: &Map<String, Value>,
