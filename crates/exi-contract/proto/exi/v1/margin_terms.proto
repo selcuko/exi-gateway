@@ -21,8 +21,10 @@ message GetMarginTermsResult {
   }
 }
 
-// Tier provenance is table.observed_at and table.source_endpoint. Each method
-// fact cites its documentation separately. These are current terms, not history.
+// Tier provenance is table.observed_at and table.source_endpoint, or
+// standard_margin_formula.observed_at and standard_margin_formula.source_endpoint
+// for a formula venue. Each method fact and formula parameter cites its
+// documentation separately. These are current terms, not history.
 message MarginTerms {
   RiskTierTable table = 1;
   // Passed through unchanged; EXI does not apply this multiplier to the tiers.
@@ -31,6 +33,53 @@ message MarginTerms {
   // the request supplied an account scope.
   optional ExecutionAccountScope account_scope = 3;
   MarginMethod method = 4;
+  // Published continuous standard-margin curve parameters for venues that
+  // publish a formula instead of a discrete tier schedule. Mutually exclusive
+  // with `table`.
+  optional StandardMarginFormula standard_margin_formula = 5;
+  // Account margin model verified by the venue when the terms depend on it.
+  optional DerivativesMarginModel account_margin_model = 6;
+}
+
+// One published decimal parameter with the venue documentation URL that states it.
+message MarginDecimalFact {
+  ExactDecimal value = 1;
+  string documentation_url = 2;
+}
+
+// One published tier label with the venue documentation URL that assigns it.
+message MarginTierLabelFact {
+  string tier = 1;
+  string documentation_url = 2;
+}
+
+// Published parameters of one instrument's continuous standard-margin curve:
+//   L(N) = C1 * (C1 / C2)^(-max(0, (N / NMax - C3) / (1 - C3))^C4)
+//   IM(N) = 1 / L(N)
+//   MM(N) = (maintenance_to_initial_numerator / maintenance_to_initial_denominator) * IM(N)
+// EXI carries the venue's published parameters and computes no margin values.
+message StandardMarginFormula {
+  InstrumentIdentity instrument = 1;
+  // Published tier label assigned to this instrument (for example "Tier 1").
+  MarginTierLabelFact tier = 2;
+  // Start leverage C1 (maximum leverage up to C3 * NMax).
+  MarginDecimalFact start_leverage_c1 = 3;
+  // End leverage C2 (leverage at N = NMax).
+  MarginDecimalFact end_leverage_c2 = 4;
+  // Constant maximum leverage fraction C3 (for example 0.05 for 5%).
+  MarginDecimalFact extended_leverage_c3 = 5;
+  // Steepness exponent C4.
+  MarginDecimalFact steepness_c4 = 6;
+  // Maximum allowed position size NMax in base-asset units.
+  MarginDecimalFact max_amount_nmax = 7;
+  // Exact numerator of the maintenance-to-initial margin ratio (for example 2 in 2/3).
+  MarginDecimalFact maintenance_to_initial_numerator = 8;
+  // Exact denominator of the maintenance-to-initial margin ratio (for example 3 in 2/3).
+  MarginDecimalFact maintenance_to_initial_denominator = 9;
+  // When EXI observed the account model establishing these terms.
+  Timestamp observed_at = 10;
+  // The venue endpoint that established the account's margin model.
+  string source_endpoint = 11;
 }
 
 // Every fact is present. UNPUBLISHED is an explicit absence, never a default.
@@ -103,6 +152,9 @@ enum MarginInitialBasis {
   // plus the declared closing reserve. Add every opening order's cost at its
   // order price; reducing orders reserve zero.
   MARGIN_INITIAL_BASIS_POSITION_AT_ENTRY_PRICE = 6;
+  // Continuous standard-margin leverage curve IM = 1 / L(N) parameterized by
+  // `MarginTerms.standard_margin_formula`.
+  MARGIN_INITIAL_BASIS_STANDARD_MARGIN_CURVE = 7;
 }
 
 message MarginInitialBasisFact {
@@ -144,6 +196,9 @@ enum MarginMaintenanceBasis {
   // Each held position uses its average entry value * maintenance margin rate.
   // The liquidation fee is separate from this maintenance amount.
   MARGIN_MAINTENANCE_BASIS_HELD_SIDES_AT_ENTRY_PRICE = 5;
+  // Maintenance margin is the exact stated fraction of initial margin from
+  // `MarginTerms.standard_margin_formula` (numerator / denominator * IM).
+  MARGIN_MAINTENANCE_BASIS_FRACTION_OF_INITIAL_MARGIN = 6;
 }
 
 message MarginMaintenanceBasisFact {

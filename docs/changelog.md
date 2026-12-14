@@ -25,6 +25,14 @@ consumer built against `28.0.1` reads every answer of this release.
   from post-only) and `ORDER_EXECUTION_CONSTRAINT_GTD` (Binance USD-M good till
   date). `OrderRecord` gains `expires_at`, present when and only when
   `execution_constraint` is `ORDER_EXECUTION_CONSTRAINT_GTD`.
+- `MarginTerms` gains optional `standard_margin_formula` and
+  `account_margin_model`, alongside `StandardMarginFormula`,
+  `MarginDecimalFact`, `MarginTierLabelFact`,
+  `MARGIN_INITIAL_BASIS_STANDARD_MARGIN_CURVE`, and
+  `MARGIN_MAINTENANCE_BASIS_FRACTION_OF_INITIAL_MARGIN`. Coinbase Global
+  Derivatives declares account-gated `GetMarginTerms`, serving published
+  standard-margin parameters for `cross_sm` accounts and refusing `cross_pm`
+  accounts with a typed problem naming the model.
 
 This release publishes:
 
