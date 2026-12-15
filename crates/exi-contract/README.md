@@ -11,7 +11,7 @@ against it.
 
 ```toml
 [dependencies]
-exi-contract = "28"
+exi-contract = "29"
 ```
 
 The crate's version is the EXI release it belongs to, and the release's contract

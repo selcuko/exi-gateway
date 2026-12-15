@@ -65,7 +65,8 @@ This release publishes:
 - the `exi` Python SDK on PyPI, whose modules import as `exi` and `exi.v1`;
 - the server binaries `exi` and `exi-healthcheck`.
 
-Consumer action: rebuild Rust consumers against `exi-contract` 29 and its
+Consumer action: consumers move to 29, because `GetIdentity` requires a
+matching major. Rebuild Rust consumers against `exi-contract` 29 and its
 tonic 0.13 and prost 0.13 types; the wire additions need no message-shape
 migration. A consumer that reads `RowRefusal` can attribute a refused row to
 the instrument the venue stated instead of treating the whole wallet as
