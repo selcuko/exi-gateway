@@ -421,6 +421,38 @@ fn feed_round_trips_cover_every_public_family_and_parameter_variant() {
 }
 
 #[test]
+fn public_event_families_cover_every_contract_event_family() {
+    use exi_contract::public_matrix::PUBLIC_EVENT_FAMILIES;
+    use prost::Message as _;
+
+    let descriptor =
+        prost_types::FileDescriptorSet::decode(exi_contract::FILE_DESCRIPTOR_SET).unwrap();
+    let declared = descriptor
+        .file
+        .iter()
+        .filter(|file| file.package.as_deref() == Some("exi.v1"))
+        .flat_map(|file| &file.enum_type)
+        .find(|value| value.name.as_deref() == Some("EventFamily"))
+        .expect("the contract descriptor declares EventFamily");
+    let mut contract: Vec<i32> = declared
+        .value
+        .iter()
+        .map(|value| value.number.expect("descriptor enum values carry a number"))
+        .filter(|number| *number != 0)
+        .collect();
+    let mut listed: Vec<i32> = PUBLIC_EVENT_FAMILIES
+        .iter()
+        .map(|family| *family as i32)
+        .collect();
+    contract.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(
+        listed, contract,
+        "PUBLIC_EVENT_FAMILIES lists every EventFamily value once"
+    );
+}
+
+#[test]
 fn feed_identity_refuses_each_malformed_parameter_and_noncanonical_spelling() {
     for suffix in [
         "trade?unknown=1",
