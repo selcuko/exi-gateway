@@ -4978,9 +4978,9 @@ fn an_interrupted_flush_keeps_the_queue() {
         venue.answer_futures_open_orders("[]");
         let instance = venue.instance();
         apply(&instance, &venue.request(0)).await;
-        // The first worker runs on a runtime of its own. Shutting that runtime
-        // down stops each of its tasks at the await it is in, as an abort or a
-        // panic would.
+        // A worker runs on a runtime of its own so that shutting it down
+        // stops its tasks at the await they are in, as an abort or a panic
+        // would.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -4993,6 +4993,13 @@ fn an_interrupted_flush_keeps_the_queue() {
         let published = trade_before_an_outage(&venue, &instance).await;
         postgres.stop();
         send_filled_trades(&venue, &published, 1, trades).await;
+        // Take the worker down while the store is still down: the queue stays
+        // in the source's state, and no worker is left to flush it between
+        // the store's return and the lock below.
+        tokio::task::spawn_blocking(move || runtime.shutdown_timeout(PICTURE_DEADLINE))
+            .await
+            .unwrap();
+        drop(first);
         postgres.start();
 
         let (lock, connection) = tokio_postgres::connect(
@@ -5005,42 +5012,40 @@ fn an_interrupted_flush_keeps_the_queue() {
         lock.batch_execute("BEGIN; LOCK TABLE exi.executions")
             .await
             .unwrap();
-        {
-            // A venue-fresh read starts a round, which flushes the queue
-            // before it reads the venue; the flush waits on the lock.
-            let read = read_open_orders(
-                &instance,
-                futures_scope(),
-                picture_context(None, true),
-                None,
-            );
-            tokio::pin!(read);
-            let deadline = tokio::time::Instant::now() + PICTURE_DEADLINE;
-            loop {
-                tokio::select! {
-                    biased;
-                    answered = &mut read => panic!("the read answered before its flush: {answered:?}"),
-                    () = tokio::task::yield_now() => {}
-                }
-                let waiting: i64 = query_case(
-                    "SELECT count(*) FROM pg_stat_activity
-                     WHERE wait_event_type = 'Lock' AND query LIKE 'INSERT INTO exi.executions%'",
-                )
-                .await[0]
-                    .get(0);
-                if waiting > 0 {
-                    break;
-                }
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "the flush waits on the lock"
-                );
+        // A worker starts a round at once, which flushes the queue before it
+        // reads the venue; the flush waits on the lock. Shutting that
+        // worker's runtime down stops its task at the await it is in, as an
+        // abort or a panic would.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let interrupted = {
+            let _entered = runtime.enter();
+            start_private_worker(&instance, v1::ExiVenue::Binance)
+        };
+        let deadline = tokio::time::Instant::now() + PICTURE_DEADLINE;
+        loop {
+            let waiting: i64 = query_case(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE wait_event_type = 'Lock' AND query LIKE 'INSERT INTO exi.executions%'",
+            )
+            .await[0]
+                .get(0);
+            if waiting > 0 {
+                break;
             }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the flush waits on the lock"
+            );
+            tokio::task::yield_now().await;
         }
         tokio::task::spawn_blocking(move || runtime.shutdown_timeout(PICTURE_DEADLINE))
             .await
             .unwrap();
-        drop(first);
+        drop(interrupted);
         lock.batch_execute("ROLLBACK").await.unwrap();
         connection.abort();
 
