@@ -154,6 +154,7 @@ const MARKETS: &[MarketDeclaration] = &[
         // "Only trades within the last month can be queried":
         // mexc.co/api-docs/spot-v3/spot-account-trade/account-trade-list.
         fills_history_retention: Some(FillsHistoryRetention::Days(30)),
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         // A delta that ends at or before the snapshot it follows is already
         // in that snapshot.
         depth: DepthSequence {
@@ -180,6 +181,7 @@ const MARKETS: &[MarketDeclaration] = &[
         kline_page_cap: Some(2000),
         kline_retention_candles: None,
         fills_history_retention: None,
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         // A futures depth delta that does not pass the last applied sequence
         // is stale. The 20-level snapshot arrives on its own channel,
         // `push.depth.full`, several times a second, and its `version` falls

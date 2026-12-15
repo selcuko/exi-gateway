@@ -109,6 +109,7 @@ pub static DECLARATION: VenueDeclaration = VenueDeclaration {
             kline_page_cap: Some(350),
             kline_retention_candles: None,
             fills_history_retention: None,
+            placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
             depth: DepthSequence {
                 continuity: DepthContinuity::ConnectionOrdered,
                 ..DepthSequence::PLAIN
@@ -134,6 +135,8 @@ pub static DECLARATION: VenueDeclaration = VenueDeclaration {
             // The Global fills read asks the venue's indefinitely persisted
             // historical archive first, so no boundary is claimed.
             fills_history_retention: None,
+            // Global labels are nonunique and cannot select one order.
+            placement_identity_semantics: v1::PlacementIdentitySemantics::NonuniqueLabel,
             depth: DepthSequence::PLAIN,
         },
     ],

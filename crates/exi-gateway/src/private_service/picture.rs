@@ -77,7 +77,7 @@ fn incomparable(incoming: Option<&v1::Timestamp>, current: Option<&v1::Timestamp
 }
 
 fn unique_client_id(instrument: &v1::InstrumentIdentity) -> bool {
-    exi_contract::placement_identity_semantics(
+    exi_venues::venue_registry::placement_identity_semantics(
         v1::ExiVenue::try_from(instrument.venue).unwrap_or_default(),
         v1::MarketType::try_from(instrument.market_type).unwrap_or_default(),
     ) == v1::PlacementIdentitySemantics::UniqueClientId

@@ -139,6 +139,7 @@ const MARKETS: &[MarketDeclaration] = &[
         // Spot trade history keeps filled orders for seven days:
         // kucoin.com/docs-new/rest/spot-trading/orders/get-trade-history.md.
         fills_history_retention: Some(FillsHistoryRetention::Days(7)),
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         depth: DEPTH,
     },
     MarketDeclaration {
@@ -158,6 +159,7 @@ const MARKETS: &[MarketDeclaration] = &[
         // Futures trade history retains up to three months:
         // kucoin.com/docs-new/rest/futures-trading/orders/get-trade-history.md.
         fills_history_retention: Some(FillsHistoryRetention::CalendarMonths(3)),
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         depth: DEPTH,
     },
 ];
