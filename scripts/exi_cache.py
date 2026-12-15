@@ -59,9 +59,12 @@ STORE_RETRY_PAUSES_S = (1.0, 2.0, 4.0)
 # less.
 SLOT_HEADROOM_BYTES = 100_000_000_000
 # A target keeps every version of every crate it ever built, so a slot gives
-# its target up when it passes this size or when no build used it for a day.
+# its target up when it passes this size or when no build used it for two
+# days. The whole build root keeps at most this much: over the limit the least
+# recently built slot targets are given up first.
 SLOT_LIMIT_BYTES = 15 * 1024**3
-SLOT_IDLE_S = 86_400
+SLOT_IDLE_S = 2 * 86_400
+SPACE_LIMIT_BYTES = 30 * 1024**3
 
 # The record of corpora identities and stamped times.
 CORPORA_RECORD = "corpora.json"
@@ -382,20 +385,20 @@ def slot_space(directory: Path) -> tuple[int, int]:
 
 
 def slot_idle(slot: Path) -> str | None:
-    """Why a slot no build used for a day gives its target up, or None."""
+    """Why a slot no build used for the idle limit gives its target up, or None."""
     built = slot / "sources/built"
     if built.exists() and time.time() - built.stat().st_mtime > SLOT_IDLE_S:
-        return "no build used it for a day"
+        return "no build used it for two days"
     return None
 
 
-def slot_full(slot: Path) -> str | None:
-    """Why a slot whose target passed the size limit gives its target up, or None.
+def slot_size(slot: Path) -> int | None:
+    """The bytes one slot's target holds, cached for the idle limit.
 
     Walking a target that holds tens of gigabytes takes seconds, so the
-    measurement is kept beside the source record for a day, the cadence at
-    which an idle slot is given up. A zero record or a failed measurement is
-    not trusted, so the next job measures again.
+    measurement is kept beside the source record for the idle limit. A zero
+    record or a failed measurement is not trusted, so the next job measures
+    again.
     """
     record = slot / "sources/size"
     size: int | None = None
@@ -421,9 +424,85 @@ def slot_full(slot: Path) -> str | None:
         if size is not None:
             record.parent.mkdir(parents=True, exist_ok=True)
             record.write_text(f"{size}\n")
+    return size
+
+
+def slot_full(slot: Path) -> str | None:
+    """Why a slot whose target passed the size limit gives its target up, or None."""
+    size = slot_size(slot)
     if size is not None and size > SLOT_LIMIT_BYTES:
         return f"it holds {size} bytes, over the limit of {SLOT_LIMIT_BYTES}"
     return None
+
+
+def slot_built(slot: Path) -> float:
+    """When a build last used the slot; an unbuilt slot sorts oldest."""
+    built = slot / "sources/built"
+    try:
+        return built.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def space_bytes(space: Path) -> int | None:
+    """The bytes the whole build root holds, or None when du cannot tell."""
+    measured = subprocess.run(
+        ("du", "-sk", str(space)), capture_output=True, text=True, check=False
+    )
+    fields = measured.stdout.split()
+    if measured.returncode == 0 and fields:
+        try:
+            return int(fields[0]) * 1024
+        except ValueError:
+            return None
+    return None
+
+
+def remove_slot_target(slot: Path, reason: str) -> None:
+    """Move a slot's target out of use, then delete it and its measurement.
+
+    Renaming first lets a dying compiler keep writing into the old directory
+    while a later build starts fresh; a later clear retries an unfinished
+    removal.
+    """
+    target = slot / "target"
+    if target.exists():
+        print(f"Removing {target}: {reason}.", file=sys.stderr, flush=True)
+        target.rename(slot / (".target-trash-" + uuid.uuid4().hex))
+    (slot / "sources/size").unlink(missing_ok=True)
+    for trash in slot.glob(".target-trash-*"):
+        shutil.rmtree(trash, ignore_errors=True)
+
+
+def limit_space(space: Path, current: Path) -> None:
+    """Give up least recently built slot targets while the root is over its cap.
+
+    The caller holds the current slot's compile lock. A slot another build
+    holds is skipped, so the next build may have to finish the clearing.
+    """
+    while True:
+        usage = space_bytes(space)
+        if usage is None or usage <= SPACE_LIMIT_BYTES:
+            return
+        cleared = False
+        reason = f"the build root holds {usage} bytes, over its limit of {SPACE_LIMIT_BYTES}"
+        for slot in sorted(space.glob("slot-*"), key=slot_built):
+            if not (slot / "target").exists():
+                continue
+            if slot == current:
+                remove_slot_target(slot, reason)
+                cleared = True
+                break
+            with (slot / "compile.lock").open("a+") as handle:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                remove_slot_target(slot, reason)
+                cleared = True
+                break
+        if not cleared:
+            return
 
 
 @contextlib.contextmanager
@@ -435,7 +514,8 @@ def compile_directory(space: Path) -> Iterator[Path]:
     and the host keeps headroom for its other work. Rename a target before
     removal so a dying compiler can keep writing into the old directory
     while the new build uses a fresh path; a later clear retries any
-    unfinished removals.
+    unfinished removals. A build root over its whole-size limit gives up its
+    least recently built slot targets first.
     """
     count = max(1, (os.cpu_count() or 1) // 4)
     started = time.monotonic()
@@ -478,24 +558,18 @@ def compile_directory(space: Path) -> Iterator[Path]:
                                     f" headroom {headroom} bytes"
                                 )
                             else:
-                                # Measuring a target takes time, so only the
-                                # slot this build took is measured.
+                                # The per-slot size check measures only the
+                                # slot this build took; the whole-root check
+                                # below measures the root.
                                 reason = slot_idle(idle) or (
                                     slot_full(idle) if idle == directory else None
                                 )
                             if reason:
-                                target = idle / "target"
-                                if target.exists():
-                                    print(
-                                        f"Removing {target}: {reason}.",
-                                        file=sys.stderr,
-                                        flush=True,
-                                    )
-                                    target.rename(idle / (".target-trash-" + uuid.uuid4().hex))
-                                # A target given up here keeps no measurement.
-                                (idle / "sources/size").unlink(missing_ok=True)
+                                remove_slot_target(idle, reason)
                             for trash in idle.glob(".target-trash-*"):
                                 shutil.rmtree(trash, ignore_errors=True)
+                    if not low:
+                        limit_space(space, directory)
                     yield directory
                     return
             if not waiting:
