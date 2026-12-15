@@ -176,6 +176,7 @@ const MARKETS: &[MarketDeclaration] = &[
         // Fills history keeps the last three months:
         // https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-months.
         fills_history_retention: Some(FillsHistoryRetention::CalendarMonths(3)),
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         depth: DEPTH,
     },
     MarketDeclaration {
@@ -193,6 +194,7 @@ const MARKETS: &[MarketDeclaration] = &[
         // The fills-history endpoint serves the swap market's same three
         // months: https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-months.
         fills_history_retention: Some(FillsHistoryRetention::CalendarMonths(3)),
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         depth: DEPTH,
     },
 ];

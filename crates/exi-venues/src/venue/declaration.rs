@@ -162,6 +162,8 @@ pub struct MarketDeclaration {
     /// its documentation states a boundary. Absent where it states none;
     /// the recovery guard then never claims one.
     pub fills_history_retention: Option<FillsHistoryRetention>,
+    /// The selected API's client identity semantics for a placement.
+    pub placement_identity_semantics: v1::PlacementIdentitySemantics,
     /// How the venue sequences its depth stream.
     pub depth: DepthSequence,
 }
@@ -358,6 +360,20 @@ fn refuse(venue: v1::ExiVenue, detail: impl Into<String>) -> DeclarationError {
     }
 }
 
+fn validate_placement_identity_semantics(
+    venue: v1::ExiVenue,
+    label: &str,
+    semantics: v1::PlacementIdentitySemantics,
+) -> Result<(), DeclarationError> {
+    if semantics == v1::PlacementIdentitySemantics::Unspecified {
+        return Err(refuse(
+            venue,
+            format!("{label} declares no placement identity semantics"),
+        ));
+    }
+    Ok(())
+}
+
 /// Every rule a declaration must pass before EXI binds a listener.
 ///
 /// Incompleteness is what this catches, not incorrectness: a wrong endpoint
@@ -451,6 +467,11 @@ pub fn validate(declared: &[&'static VenueDeclaration]) -> Result<(), Declaratio
                     ));
                 }
             }
+            validate_placement_identity_semantics(
+                venue,
+                &label,
+                market.placement_identity_semantics,
+            )?;
             if let CatalogPaging::Cursor { parameter } = market.catalog_paging {
                 if parameter.is_empty() {
                     return Err(refuse(
@@ -486,6 +507,26 @@ pub fn validate(declared: &[&'static VenueDeclaration]) -> Result<(), Declaratio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unspecified_placement_identity_semantics_are_refused() {
+        let error = validate_placement_identity_semantics(
+            v1::ExiVenue::Binance,
+            "Spot",
+            v1::PlacementIdentitySemantics::Unspecified,
+        )
+        .expect_err("an unspecified semantics value is refused");
+        assert_eq!(
+            error.detail,
+            "Spot declares no placement identity semantics"
+        );
+        validate_placement_identity_semantics(
+            v1::ExiVenue::Binance,
+            "Spot",
+            v1::PlacementIdentitySemantics::UniqueClientId,
+        )
+        .expect("a stated semantics value is accepted");
+    }
 
     // A day boundary subtracts a fixed window, clamped at the epoch; a
     // month boundary keeps the calendar, clamping the day when the target

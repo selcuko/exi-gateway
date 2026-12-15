@@ -110,7 +110,8 @@ durable intent and a later venue identity read settle it. An absence is a timed
 `OrderAbsent` answer, not an order row.
 
 Placement identity follows the addressed API. A unique client ID can select
-an order; a nonunique label cannot. The static contract declares that meaning.
+an order; a nonunique label cannot. The venue declaration states that meaning
+for each market.
 When a label may have reached the venue, a label-only read proves neither
 absence nor uniqueness and cannot justify a resend. Use a venue order ID when
 the source provides one.

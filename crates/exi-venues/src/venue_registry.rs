@@ -64,3 +64,56 @@ pub fn find_declaration(code: v1::ExiVenue) -> Option<&'static VenueDeclaration>
 pub fn declaration(code: v1::ExiVenue) -> &'static VenueDeclaration {
     find_declaration(code).unwrap_or_else(|| panic!("venue {code:?} has no declaration"))
 }
+
+/// The client identity semantics of a declared venue and market.
+///
+/// An undeclared venue or market states [`v1::PlacementIdentitySemantics::Unspecified`].
+#[must_use]
+pub fn placement_identity_semantics(
+    venue: v1::ExiVenue,
+    market: v1::MarketType,
+) -> v1::PlacementIdentitySemantics {
+    find_declaration(venue)
+        .and_then(|declaration| declaration.market(market))
+        .map_or(v1::PlacementIdentitySemantics::Unspecified, |declared| {
+            declared.placement_identity_semantics
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(deprecated)]
+    fn every_market_declares_its_placement_identity_semantics() {
+        for declaration in declarations() {
+            for market in [v1::MarketType::Spot, v1::MarketType::Futures] {
+                let Some(declared) = declaration.market(market) else {
+                    continue;
+                };
+                let expected = if (declaration.venue, market)
+                    == (v1::ExiVenue::Coinbase, v1::MarketType::Futures)
+                {
+                    v1::PlacementIdentitySemantics::NonuniqueLabel
+                } else {
+                    v1::PlacementIdentitySemantics::UniqueClientId
+                };
+                assert_eq!(declared.placement_identity_semantics, expected);
+                assert_eq!(
+                    placement_identity_semantics(declaration.venue, market),
+                    expected
+                );
+                assert_eq!(
+                    exi_contract::placement_identity_semantics(declaration.venue, market),
+                    expected,
+                    "the deprecated contract view agrees with the declaration"
+                );
+            }
+        }
+        assert_eq!(
+            placement_identity_semantics(v1::ExiVenue::Unspecified, v1::MarketType::Spot),
+            v1::PlacementIdentitySemantics::Unspecified
+        );
+    }
+}

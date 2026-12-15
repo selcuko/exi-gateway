@@ -1613,6 +1613,11 @@ impl ValidateContract for v1::FillRecord {
 
 /// API-specific identity semantics. A nonunique label proves neither outcome
 /// nor absence after dispatch, even when a query returns zero or one match.
+///
+/// Deprecated: the venue declaration owns the value as
+/// `MarketDeclaration::placement_identity_semantics`; this helper remains for
+/// consumers that do not depend on `exi-venues`.
+#[deprecated(note = "read the venue declaration's placement_identity_semantics")]
 #[must_use]
 pub const fn placement_identity_semantics(
     venue: v1::ExiVenue,

@@ -1100,7 +1100,7 @@ impl FactStore {
         let account = required_account(scope)?;
         let venue = venue_label(required_instrument_venue(instrument)?);
         let wallet = wallet_label(scope.wallet)?;
-        if exi_contract::placement_identity_semantics(
+        if exi_venues::venue_registry::placement_identity_semantics(
             required_instrument_venue(instrument)?,
             required_market(instrument)?,
         ) != v1::PlacementIdentitySemantics::UniqueClientId
@@ -1174,7 +1174,7 @@ impl FactStore {
         let scope = required_scope(reference.account_scope.as_ref())?;
         let instrument = required_instrument(reference.instrument.as_ref())?;
         let state = known_order_state(record.state)?;
-        let client_id_unique = exi_contract::placement_identity_semantics(
+        let client_id_unique = exi_venues::venue_registry::placement_identity_semantics(
             required_instrument_venue(instrument)?,
             required_market(instrument)?,
         ) == v1::PlacementIdentitySemantics::UniqueClientId;
@@ -1491,7 +1491,7 @@ impl FactStore {
             }
         }
         if let Some(client_order_id) = client_order_id.filter(|_| {
-            exi_contract::placement_identity_semantics(
+            exi_venues::venue_registry::placement_identity_semantics(
                 v1::ExiVenue::try_from(instrument.venue).unwrap_or_default(),
                 v1::MarketType::try_from(instrument.market_type).unwrap_or_default(),
             ) == v1::PlacementIdentitySemantics::UniqueClientId
