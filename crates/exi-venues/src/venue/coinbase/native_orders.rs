@@ -1089,7 +1089,7 @@ async fn cancel_batch(
                     outcome: Some(v1::cancel_order_result::Outcome::Submitted(Box::new(
                         v1::CancelSubmissionAcknowledgement {
                             order: Some(selector),
-                            observed_at: Some(observed.clone()),
+                            observed_at: Some(observed),
                             venue_status: None,
                             source_time: None,
                         },

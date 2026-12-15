@@ -345,7 +345,7 @@ fn three_months_before(now: i64) -> Result<i64, HistoricalVenueError> {
 fn candle_identity(row: &v1::HistoricalPriceCandle) -> v1::HistoricalRecordIdentity {
     v1::HistoricalRecordIdentity {
         native_id: String::new(),
-        source_time: row.open_time.clone(),
+        source_time: row.open_time,
         native_sequence: None,
     }
 }

@@ -16,7 +16,7 @@ crc32fast = "=1.5.0"
 base64 = "=0.22.1"
 futures-util = "=0.3.32"
 getrandom = "=0.4.2"
-prost = "=0.12.6"
+prost = "=0.13.5"
 p256 = { version = "=0.14.0", features = ["ecdsa", "pem", "pkcs8"] }
 exi-contract = { path = "../exi-contract" }
 exi-syntax = { path = "../exi-syntax" }
@@ -42,7 +42,7 @@ deflate = ["dep:tungstenite"]
 corpora = []
 
 [build-dependencies]
-prost-build = "=0.12.6"
+prost-build = "=0.13.5"
 protoc-bin-vendored = "=3.1.0"
 
 [dev-dependencies]

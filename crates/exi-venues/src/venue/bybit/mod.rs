@@ -418,7 +418,7 @@ impl BybitFrameDecoder {
                     mark_price: Some(mark_price),
                     index_price: index.clone(),
                     funding_rate: funding.clone(),
-                    next_funding_time: next_funding.clone(),
+                    next_funding_time: next_funding,
                 }),
                 &timestamps,
                 sequence,

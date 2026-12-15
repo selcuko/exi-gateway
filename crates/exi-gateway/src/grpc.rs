@@ -20,7 +20,7 @@ use thiserror::Error;
 use tokio::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::{Stream, StreamExt};
-use tonic::service::interceptor;
+use tonic::service::InterceptorLayer;
 use tonic::{Request, Response, Status};
 
 use crate::CredentialAuthority;
@@ -101,7 +101,7 @@ impl ExiGrpcHandlers {
         self
     }
 
-    // tonic 0.11 Status is unboxed (176 bytes).
+    // tonic's Status is unboxed (176 bytes).
     #[allow(clippy::result_large_err)]
     fn credentials(&self) -> Result<&CredentialAuthority, Status> {
         self.credentials
@@ -1640,7 +1640,7 @@ impl ExiGrpcServer {
         }
         let measurements = self.handlers.measurements();
         server
-            .layer(interceptor(move |request| {
+            .layer(InterceptorLayer::new(move |request| {
                 identify_client_request(request, &measurements)
             }))
             .add_service(v1::discovery_service_server::DiscoveryServiceServer::new(
@@ -1672,7 +1672,7 @@ impl ExiGrpcServer {
     }
 }
 
-// tonic 0.11 Status is unboxed (176 bytes).
+// tonic's Status is unboxed (176 bytes).
 #[allow(clippy::result_large_err)]
 fn identify_client_request(
     mut request: Request<()>,
@@ -1704,7 +1704,7 @@ fn exi_client<T>(request: &Request<T>) -> ExiClient {
         .unwrap_or_else(ExiClient::neutral)
 }
 
-// tonic 0.11 Status is unboxed (176 bytes).
+// tonic's Status is unboxed (176 bytes).
 #[allow(clippy::result_large_err)]
 fn validated_response<T>(value: T) -> Result<Response<T>, Status>
 where
@@ -1832,7 +1832,7 @@ mod market_data_stream_service {
         B: Body + Send + 'static,
         B::Error: Into<StdError> + Send + 'static,
     {
-        type Response = http::Response<tonic::body::BoxBody>;
+        type Response = http::Response<tonic::body::Body>;
         type Error = std::convert::Infallible;
         type Future = BoxFuture<Self::Response, Self::Error>;
 

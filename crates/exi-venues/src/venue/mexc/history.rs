@@ -249,7 +249,7 @@ async fn trades(
                         assets.as_ref().map(|a| a.1.clone()),
                     )
                 }),
-                receive_time: Some(acquisition.received_at()?.clone()),
+                receive_time: Some(*acquisition.received_at()?),
             };
             exi_contract::ValidateContract::validate_contract(&record)
                 .map_err(|e| ingress(e.to_string()))?;
@@ -505,7 +505,7 @@ async fn depth(
                 bids: ladder(row, "bids")?,
                 asks: ladder(row, "asks")?,
                 source_time: None,
-                receive_time: Some(acquisition.received_at()?.clone()),
+                receive_time: Some(*acquisition.received_at()?),
             })
         })
         .collect::<Result<Vec<_>, v1::Problem>>()?;

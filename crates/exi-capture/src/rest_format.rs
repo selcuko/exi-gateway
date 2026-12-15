@@ -576,8 +576,8 @@ pub async fn drive(
 /// the contract judgment tells it from a closed row.
 fn page_row(candle: v1::KlinePayload) -> v1::HistoricalKline {
     v1::HistoricalKline {
-        open_time: candle.open_time.clone(),
-        close_time: candle.close_time.clone(),
+        open_time: candle.open_time,
+        close_time: candle.close_time,
         value: Some(candle),
     }
 }

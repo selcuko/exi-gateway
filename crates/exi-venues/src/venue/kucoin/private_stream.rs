@@ -201,7 +201,7 @@ impl KucoinPrivateFrameDecoder {
                         v1::TimeUnit::Milliseconds,
                         v1::TimestampKind::Producer,
                     )),
-                    source_time: Some(source_time.clone()),
+                    source_time: Some(source_time),
                 };
                 record.validate_contract()?;
                 (
@@ -495,7 +495,7 @@ fn decode_enriched_match(
     );
     let mut events = vec![decoded_event(
         market_type,
-        source_event.clone(),
+        source_event,
         None,
         format!("fill:{exchange_order_id}:match:{trade_id}:{source_time_ns}"),
         v1::private_event_payload::Payload::Fill(Box::new(fill.clone())),
@@ -533,7 +533,7 @@ fn decode_enriched_match(
             ),
         )
         .with_venue_cumulative_filled_quantity(executed_quantity)
-        .with_terminal_at(source_event.clone())
+        .with_terminal_at(source_event)
         .apply(&mut record)?;
         events.push(decoded_event(
             market_type,

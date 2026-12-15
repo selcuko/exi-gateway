@@ -113,7 +113,7 @@ pub fn order(
             v1::OrderState::Live
         } as i32,
         terminal_reason: terminal.map(|reason| reason as i32),
-        terminal_at: terminal.map(|_| updated.clone()),
+        terminal_at: terminal.map(|_| updated),
         venue_status: Some(status),
         source_time: Some(updated),
         observed_at: Some(response::observed(observed_ms)),

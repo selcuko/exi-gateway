@@ -1047,7 +1047,7 @@ struct Facts {
 
 impl Visit for Facts {
     fn span(&mut self, open: &Option<v1::Timestamp>, close: &Option<v1::Timestamp>) {
-        self.spans.push((open.clone(), close.clone()));
+        self.spans.push((*open, *close));
     }
     fn ratio(
         &mut self,
@@ -1062,7 +1062,7 @@ impl Visit for Facts {
         self.values.push((field, value.clone()));
     }
     fn time(&mut self, field: &'static str, value: &mut v1::Timestamp, role: TimeRole) {
-        self.times.push((field, value.clone(), role));
+        self.times.push((field, *value, role));
     }
     fn id(&mut self, field: &'static str, value: &mut String) {
         self.ids.push((field, value.clone()));
@@ -2944,7 +2944,7 @@ async fn run_async(root: &Path) -> Fallible<(bool, Vec<String>)> {
         let adapter = exi_venues::venue_registry::venue(venue).ok_or("venue has no adapter")?;
         let bodies: Vec<&[u8]> = capture.catalogs.iter().map(Vec::as_slice).collect();
         let catalog = adapter
-            .decode_catalog(market, &bodies, capture.catalog_time.clone())
+            .decode_catalog(market, &bodies, capture.catalog_time)
             .map_err(|error| error.to_string());
         let readers: Vec<Reader> = capture
             .manifest

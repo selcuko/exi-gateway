@@ -77,8 +77,8 @@ impl Execution {
             .map_err(|e| dispatch::decode_error(None, Some(&e)))?;
         let continuation =
             (rows.len() == q.size as usize).then(|| v1::PrivateHistoryContinuation {
-                start_time: Some(q.start.clone()),
-                end_time_exclusive: Some(q.end.clone()),
+                start_time: Some(*q.start),
+                end_time_exclusive: Some(*q.end),
                 query_fingerprint_sha256: q.fingerprint.clone(),
                 native_cursor: (offset + rows.len() as u64).to_string().into_bytes(),
                 boundary_native_ids: vec![],

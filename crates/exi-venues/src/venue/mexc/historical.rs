@@ -410,7 +410,7 @@ impl crate::venue::historical::FundingHistoryVenue for FuturesHistory {
                 interval_ms: Some(u64::from(row.collect_cycle) * 3_600_000),
             };
             let identity = v1::HistoricalFundingRateIdentity {
-                funding_time: rate.funding_time.clone(),
+                funding_time: rate.funding_time,
                 rate_type: None,
             };
             if !r.boundary_rows.contains(&identity) {
@@ -440,7 +440,7 @@ impl crate::venue::historical::FundingHistoryVenue for FuturesHistory {
                     .iter()
                     .filter(|r| more && r.funding_time.as_ref().expect("time").epoch_value == time)
                     .map(|r| v1::HistoricalFundingRateIdentity {
-                        funding_time: r.funding_time.clone(),
+                        funding_time: r.funding_time,
                         rate_type: None,
                     })
                     .collect(),

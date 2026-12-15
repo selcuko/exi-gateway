@@ -1727,7 +1727,7 @@ async fn one(
                                 namespace: status.namespace.clone(),
                                 cause: v1::FeedGapCause::DecoderRejection as i32,
                                 recovery: v1::FeedGapRecovery::ContinueCurrent as i32,
-                                observed_at: status.observed_at.clone(),
+                                observed_at: status.observed_at,
                                 connection_epoch: Some(status.connection_epoch),
                                 ..Default::default()
                             }));
@@ -2115,7 +2115,6 @@ fn gate_funding_instruments(
         &catalog_bodies,
         corpus
             .catalog_time
-            .clone()
             .ok_or("Gate Futures capture has no catalog time")?,
     )?;
     let perpetual = catalog

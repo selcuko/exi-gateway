@@ -48,7 +48,7 @@ pub fn build_source_event(
         source_kind,
         source_channel,
         frame.connection_epoch(),
-        frame.receive_timestamp().clone(),
+        *frame.receive_timestamp(),
         v1::NormalizedEventPayload {
             payload: Some(payload),
         },
@@ -59,7 +59,7 @@ pub fn build_source_event(
     }
     for timestamp in source_timestamps {
         draft = draft
-            .with_source_timestamp(timestamp.clone())
+            .with_source_timestamp(*timestamp)
             .map_err(map_draft_error)?;
     }
     draft.build().map_err(map_draft_error)

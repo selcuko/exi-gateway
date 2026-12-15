@@ -156,17 +156,14 @@ impl AccountPicture {
 
     pub(super) fn freshness(&self, observed_at: &v1::Timestamp) -> v1::AccountFreshness {
         v1::AccountFreshness {
-            last_applied_venue_time: self.last_venue_time.clone(),
-            last_observed_at: self
-                .last_observed_at
-                .clone()
-                .or_else(|| Some(observed_at.clone())),
-            last_corrected_at: self.last_corrected_at.clone(),
+            last_applied_venue_time: self.last_venue_time,
+            last_observed_at: self.last_observed_at.or(Some(*observed_at)),
+            last_corrected_at: self.last_corrected_at,
             gap: self.gap,
             record_problem: None,
             // Correction bounds are EXI's own read window.
-            correction_start_time: self.correction_start.clone().map(producer_kind),
-            correction_end_time_exclusive: self.correction_end.clone().map(producer_kind),
+            correction_start_time: self.correction_start.map(producer_kind),
+            correction_end_time_exclusive: self.correction_end.map(producer_kind),
             correction_instruments: self.correction_instruments.clone(),
             correction_scopes: self.correction_scopes.clone(),
             fills_account_wide: false,
@@ -355,7 +352,7 @@ impl AccountPicture {
             .entry(scope.wallet)
             .or_insert_with(|| v1::AccountSnapshot {
                 account_scope: Some(scope.clone()),
-                observed_at: Some(observed_at.clone()),
+                observed_at: Some(*observed_at),
                 permissions: None,
                 totals: None,
                 balances: Vec::new(),
@@ -405,7 +402,7 @@ impl AccountPicture {
                         leverage: position.leverage,
                         leverage_value: position.leverage_value.clone(),
                         liquidation_price: position.liquidation_price.clone(),
-                        update_time: position.update_time.clone(),
+                        update_time: position.update_time,
                     };
                     self.apply_position(scope, &patch, observed_at)?;
                 }
@@ -416,10 +413,7 @@ impl AccountPicture {
                     // A private account update carries only the fields the venue supplied.
                     for balance in &account.balances {
                         let mut patch = v1::PrivateBalancePatch {
-                            source_time: account
-                                .source_update_time
-                                .clone()
-                                .or_else(|| event.source_timestamp.clone()),
+                            source_time: account.source_update_time.or(event.source_timestamp),
                             ..Default::default()
                         };
                         for (field, value) in balance_values(balance) {
@@ -445,14 +439,14 @@ impl AccountPicture {
                                 leverage: position.leverage,
                                 leverage_value: position.leverage_value.clone(),
                                 liquidation_price: position.liquidation_price.clone(),
-                                update_time: position.update_time.clone(),
+                                update_time: position.update_time,
                             },
                             observed_at,
                         )?;
                     }
                     let target = self.account_mut(scope, observed_at);
                     if account.permissions.is_some() {
-                        target.permissions = account.permissions.clone();
+                        target.permissions = account.permissions;
                     }
                     if account.totals.is_some() {
                         target.totals = account.totals.clone();
@@ -498,15 +492,15 @@ impl AccountPicture {
                 if account.source_update_time.as_ref().is_none_or(|current| {
                     current.kind == time.kind && !older(Some(time), Some(current))
                 }) {
-                    account.source_update_time = Some(time.clone());
+                    account.source_update_time = Some(*time);
                 }
             }
-            self.last_observed_at = Some(observed_at.clone());
+            self.last_observed_at = Some(*observed_at);
             if let Some(time) = &event.source_timestamp {
                 if self.last_venue_time.as_ref().is_none_or(|current| {
                     current.kind == time.kind && !older(Some(time), Some(current))
                 }) {
-                    self.last_venue_time = Some(time.clone());
+                    self.last_venue_time = Some(*time);
                 }
             }
         }
@@ -697,7 +691,7 @@ impl AccountPicture {
                 if older(Some(observed_at), self.absent.get(key)) {
                     continue;
                 }
-                self.absent.insert(key.clone(), observed_at.clone());
+                self.absent.insert(key.clone(), *observed_at);
                 self.revision = self.revision.wrapping_add(1);
                 self.touched_orders.insert(key.clone());
             }
@@ -713,13 +707,13 @@ impl AccountPicture {
         let corrected = self
             .value_times
             .get(&key)
-            .and_then(|value| value.last_corrected_at.clone());
+            .and_then(|value| value.last_corrected_at);
         self.value_times.insert(
             key.clone(),
             v1::ValueFreshness {
                 field: key.1.clone(),
                 last_applied_venue_time: source_time.cloned(),
-                last_observed_at: Some(observed_at.clone()),
+                last_observed_at: Some(*observed_at),
                 last_corrected_at: corrected,
             },
         );
@@ -826,7 +820,7 @@ impl AccountPicture {
             leverage_value: None,
             liquidation_price: None,
             margin_mode: None,
-            update_time: patch.update_time.clone(),
+            update_time: patch.update_time,
             freshness: None,
         });
         let prefix = format!(
@@ -896,7 +890,7 @@ impl AccountPicture {
         if changed.is_empty() {
             return Ok(());
         }
-        position.update_time = patch.update_time.clone();
+        position.update_time = patch.update_time;
         let account = self.account_mut(scope, observed_at);
         if let Some(current) = account.positions.iter_mut().find(|value| {
             value.instrument.as_ref() == Some(instrument)
@@ -1196,7 +1190,7 @@ impl AccountPicture {
                         (prior_time, snapshot_time, observed_at),
                     )?;
                     let mut freshness = snapshot_freshness(key.1.clone(), snapshot);
-                    freshness.last_applied_venue_time = position.update_time.clone();
+                    freshness.last_applied_venue_time = position.update_time;
                     self.value_times.insert(key, freshness);
                 }
                 for field in ["margin_mode", "leverage"] {
@@ -1228,7 +1222,7 @@ impl AccountPicture {
                             (self.value_times.get(&key), snapshot_time, observed_at),
                         );
                         let mut freshness = snapshot_freshness(key.1.clone(), snapshot);
-                        freshness.last_applied_venue_time = position.update_time.clone();
+                        freshness.last_applied_venue_time = position.update_time;
                         self.value_times.insert(key, freshness);
                     }
                 }
@@ -1338,16 +1332,12 @@ impl AccountPicture {
                     field: format!("order.{}.state", key.2),
                     previous_value: previous.as_ref().map(|previous| previous.state.to_string()),
                     current_value: applied.map(|record| record.state.to_string()),
-                    previous_time: previous.as_ref().and_then(|previous| {
-                        previous
-                            .source_time
-                            .clone()
-                            .or(previous.observed_at.clone())
-                    }),
-                    corrected_time: applied.and_then(|record| {
-                        record.source_time.clone().or(record.observed_at.clone())
-                    }),
-                    observed_at: Some(observed_at.clone()),
+                    previous_time: previous
+                        .as_ref()
+                        .and_then(|previous| previous.source_time.or(previous.observed_at)),
+                    corrected_time: applied
+                        .and_then(|record| record.source_time.or(record.observed_at)),
+                    observed_at: Some(*observed_at),
                 });
             }
         }
@@ -1356,7 +1346,7 @@ impl AccountPicture {
         }
         self.touched_orders.clear();
         self.revision = self.revision.wrapping_add(1);
-        self.last_observed_at = Some(observed_at.clone());
+        self.last_observed_at = Some(*observed_at);
         Ok(corrections)
     }
 }
@@ -1364,12 +1354,9 @@ impl AccountPicture {
 fn snapshot_freshness(field: String, snapshot: &v1::AccountSnapshot) -> v1::ValueFreshness {
     v1::ValueFreshness {
         field,
-        last_applied_venue_time: snapshot.source_update_time.clone(),
-        last_observed_at: snapshot.observed_at.clone(),
-        last_corrected_at: snapshot
-            .snapshot_time
-            .clone()
-            .or_else(|| snapshot.observed_at.clone()),
+        last_applied_venue_time: snapshot.source_update_time,
+        last_observed_at: snapshot.observed_at,
+        last_corrected_at: snapshot.snapshot_time.or(snapshot.observed_at),
     }
 }
 
@@ -1430,14 +1417,10 @@ fn append_text_correction(
         field: field.to_owned(),
         previous_value: previous.map(str::to_owned),
         current_value: current.map(str::to_owned),
-        previous_time: previous_freshness.and_then(|value| {
-            value
-                .last_applied_venue_time
-                .clone()
-                .or(value.last_observed_at.clone())
-        }),
-        corrected_time: Some(snapshot_time.clone()),
-        observed_at: Some(observed_at.clone()),
+        previous_time: previous_freshness
+            .and_then(|value| value.last_applied_venue_time.or(value.last_observed_at)),
+        corrected_time: Some(*snapshot_time),
+        observed_at: Some(*observed_at),
     });
 }
 

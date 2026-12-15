@@ -7,7 +7,7 @@ dependencies.
 
 ```toml
 [dependencies]
-exi-syntax = "28"
+exi-syntax = "29"
 ```
 
 Its version is the EXI release it belongs to; `exi-contract` depends on the

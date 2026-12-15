@@ -92,7 +92,7 @@ pub(super) async fn start_round(
                     .instruments
                     .iter()
                     .filter_map(|instrument| {
-                        Some((instrument.selection.clone(), instrument.earliest.clone()?))
+                        Some((instrument.selection.clone(), instrument.earliest?))
                     })
                     .collect();
                 (
@@ -569,7 +569,7 @@ pub(super) async fn apply_correction(
                         },
                     )),
                 },
-                source_timestamp: current.source_update_time.clone(),
+                source_timestamp: current.source_update_time,
                 source_sequence: None,
                 venue_event_id: None,
                 received_at_ms: epoch_ms(),
@@ -638,10 +638,10 @@ pub(super) async fn apply_correction(
         {
             Some((_, read_end)) => {
                 if picture::nanos(end) > picture::nanos(read_end) {
-                    *read_end = end.clone();
+                    *read_end = *end;
                 }
             }
-            None => read_ends.push((selection.clone(), end.clone())),
+            None => read_ends.push((selection.clone(), *end)),
         }
         let mut unrecorded = None;
         let mut window_unanswered = false;
@@ -653,7 +653,7 @@ pub(super) async fn apply_correction(
                         scope.clone(),
                         instrument.market_type,
                         v1::private_event_payload::Payload::Fill(Box::new(fill.clone())),
-                        fill.transact_time.clone(),
+                        fill.transact_time,
                     ),
                     true,
                 )
@@ -673,7 +673,7 @@ pub(super) async fn apply_correction(
                         v1::private_event_payload::Payload::NativeExecutionEntry(Box::new(
                             entry.clone(),
                         )),
-                        entry.trade_time.clone().or(entry.sequence_time.clone()),
+                        entry.trade_time.or(entry.sequence_time),
                     ),
                     true,
                 )
@@ -697,7 +697,7 @@ pub(super) async fn apply_correction(
                 // incomplete read or one whose store did not answer, or with a row
                 // EXI could not express, holds no answer.
                 if !window_stopped && !window_unanswered && window.refused_rows.is_empty() {
-                    native_answered.push((selection.clone(), start.clone(), end.clone()));
+                    native_answered.push((selection.clone(), *start, *end));
                 } else if !unanswered.contains(&selection) {
                     unanswered.push(selection.clone());
                 }
@@ -726,7 +726,7 @@ pub(super) async fn apply_correction(
                 unanswered.push(selection.clone());
             }
         } else if window.freshness.is_none() {
-            answered.push((selection.clone(), start.clone(), end.clone()));
+            answered.push((selection.clone(), *start, *end));
         }
         if retryable > 0 {
             unrecorded.get_or_insert_with(|| {
@@ -778,7 +778,7 @@ pub(super) async fn apply_correction(
                 }
                 unrecorded_instruments.push(selection);
             }
-            None => covered.push((selection, start.clone(), end.clone())),
+            None => covered.push((selection, *start, *end)),
         }
     }
     let mut coverage = Vec::new();
@@ -879,13 +879,13 @@ pub(super) async fn apply_correction(
             let mut carried = false;
             for (candidate, start, end) in &answered {
                 if window_carries_evidence(instrument, candidate, start, end, false) {
-                    instrument.earliest = Some(end.clone());
+                    instrument.earliest = Some(*end);
                     carried = true;
                 }
             }
             for (candidate, start, end) in &native_answered {
                 if window_carries_evidence(instrument, candidate, start, end, true) {
-                    instrument.earliest = Some(end.clone());
+                    instrument.earliest = Some(*end);
                     carried = true;
                 }
             }
@@ -1004,7 +1004,7 @@ async fn record_order_read(
                     scope,
                     market_type,
                     v1::private_event_payload::Payload::Order(Box::new(record.clone())),
-                    record.source_time.clone(),
+                    record.source_time,
                 ),
                 true,
             )
@@ -1133,7 +1133,7 @@ mod tests {
         OverflowInstrument {
             selection,
             last_ms: 1,
-            oldest_time: earliest.clone(),
+            oldest_time: earliest,
             oldest: "native execution entry entry-1".into(),
             earliest,
             native_entries_only,
@@ -1407,12 +1407,12 @@ mod tests {
                     .accounts
                     .get(&wallet)
                     .map(|snapshot| snapshot.positions.clone()),
-                picture.last_corrected_at.clone(),
+                picture.last_corrected_at,
                 picture.gap,
                 picture.correction_scopes.clone(),
                 picture.correction_instruments.clone(),
-                picture.correction_start.clone(),
-                picture.correction_end.clone(),
+                picture.correction_start,
+                picture.correction_end,
                 picture.refused_positions(wallet).to_vec(),
             )
         };

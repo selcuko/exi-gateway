@@ -1,7 +1,7 @@
 //! Explicit book interests and their views. Raw-feed owners never enter this
 //! registry. Acquisition supplies proved snapshots and reports source loss.
 
-// tonic 0.11 Status is unboxed (176 bytes).
+// tonic's Status is unboxed (176 bytes).
 #![allow(clippy::result_large_err)]
 
 use crate::book_delivery::{book_view, BookSubscription, BookViewPublisher, BookWaker};
@@ -146,7 +146,7 @@ impl BookRuntime {
         {
             wakers.extend(owner.mark_stale(
                 source_problem("book observation panicked".to_owned()),
-                observed_at.clone(),
+                observed_at,
             )?);
             // The panic may have stopped a stale publication part way, which
             // `mark_stale` does not repeat. A view that already has this state
@@ -386,12 +386,7 @@ impl BookRuntime {
             Ok(NativeBook::NotMaintained) => owner
                 .source
                 .get_or_insert_with(|| SourceBook::new(owner.instrument.clone(), owner.depth))
-                .observe(
-                    event.message(),
-                    feed,
-                    observed_at.clone(),
-                    owner.resync_count,
-                )
+                .observe(event.message(), feed, observed_at, owner.resync_count)
                 .map_err(|error| error.to_string()),
             Ok(NativeBook::Current {
                 levels,
@@ -414,10 +409,10 @@ impl BookRuntime {
                                 ask_levels: wire_levels(view.asks()),
                                 venue_timestamps: point.venue_timestamps.clone(),
                                 venue_sequence: point.venue_sequence,
-                                source_received_at: Some(point.received_at.clone()),
+                                source_received_at: Some(point.received_at),
                                 coverage: Some(coverage),
                                 problem: None,
-                                observed_at: Some(observed_at.clone()),
+                                observed_at: Some(observed_at),
                                 resync_count: owner.resync_count,
                             })
                         })
@@ -465,7 +460,7 @@ impl BookRuntime {
             .values_mut()
             .filter(|owner| owner.feeds.iter().any(|feed| feeds.contains(feed)))
         {
-            wakers.extend(owner.mark_stale(problem.clone(), observed_at.clone())?);
+            wakers.extend(owner.mark_stale(problem.clone(), observed_at)?);
             self.demand
                 .request_book_resync(&owner.instrument.instrument_id)
                 .map_err(internal)?;

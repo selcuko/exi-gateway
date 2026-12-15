@@ -366,7 +366,7 @@ impl super::dispatch::MexcExecutionContext<'_> {
                                             )
                                         })?),
                                     }),
-                                    observed_at: Some(now.clone()),
+                                    observed_at: Some(now),
                                     ..Default::default()
                                 },
                             ))),
@@ -522,7 +522,7 @@ impl super::dispatch::MexcExecutionContext<'_> {
                         outcome: Some(v1::cancel_order_result::Outcome::Submitted(Box::new(
                             v1::CancelSubmissionAcknowledgement {
                                 order: Some(selector.clone()),
-                                observed_at: Some(now.clone()),
+                                observed_at: Some(now),
                                 source_time: None,
                                 venue_status: None,
                             },
@@ -675,7 +675,7 @@ impl super::dispatch::MexcExecutionContext<'_> {
                 native,
                 size,
                 &cursor,
-                (r.start_time.clone(), r.end_time_exclusive.clone()),
+                (r.start_time, r.end_time_exclusive),
                 r.query_fingerprint(),
                 "orderId",
             )
@@ -744,7 +744,7 @@ impl super::dispatch::MexcExecutionContext<'_> {
             native,
             size,
             &cursor,
-            (r.start_time.clone(), r.end_time_exclusive.clone()),
+            (r.start_time, r.end_time_exclusive),
             r.query_fingerprint(),
             "positionId",
         )
@@ -832,7 +832,7 @@ impl super::dispatch::MexcExecutionContext<'_> {
             native,
             size,
             &cursor,
-            (r.start_time.clone(), r.end_time_exclusive.clone()),
+            (r.start_time, r.end_time_exclusive),
             r.query_fingerprint(),
             "id",
         )
@@ -951,7 +951,7 @@ impl super::dispatch::MexcExecutionContext<'_> {
             native,
             size,
             &cursor,
-            (r.start_time.clone(), r.end_time_exclusive.clone()),
+            (r.start_time, r.end_time_exclusive),
             r.query_fingerprint(),
             "tranId",
         )
@@ -1205,7 +1205,7 @@ impl super::dispatch::MexcExecutionContext<'_> {
             native,
             size,
             &cursor,
-            (r.start_time.clone(), r.end_time_exclusive.clone()),
+            (r.start_time, r.end_time_exclusive),
             r.query_fingerprint(),
             "id",
         )
@@ -1452,7 +1452,7 @@ pub(super) fn conditional_record(
                 }]
             })
             .unwrap_or_default(),
-        observed_at: Some(observed.clone()),
+        observed_at: Some(*observed),
         source_time: Some(source_time(integer(row, "updateTime")?)),
         parent_client_conditional_id: None,
     })

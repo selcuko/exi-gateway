@@ -441,13 +441,13 @@ pub async fn execute_kraken(
                 KrakenExecutionResponseDecoder::decode_spot_balances(
                     &balance_request,
                     &balance_body,
-                    observed_at.clone(),
+                    observed_at,
                 )
             } else {
                 KrakenExecutionResponseDecoder::decode_futures_balances(
                     &balance_request,
                     &balance_body,
-                    observed_at.clone(),
+                    observed_at,
                 )
             }
             .map_err(|error| decode_error(None, Some(&error)))?;
@@ -470,7 +470,7 @@ pub async fn execute_kraken(
                     &position_request,
                     &position_body,
                     &ticker_body,
-                    observed_at.clone(),
+                    observed_at,
                 )
                 .map_err(|error| decode_error(None, Some(&error)))?;
                 refused_rows.extend(batch.refused_rows);

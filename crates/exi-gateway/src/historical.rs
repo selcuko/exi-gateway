@@ -135,7 +135,7 @@ impl HistoricalKlineCache {
         }
         Some(HeldKlines {
             klines,
-            observed_at: observed_at?.clone(),
+            observed_at: *observed_at?,
             next_open_ms: open_ms.min(page_end_exclusive_ms),
         })
     }
@@ -180,7 +180,7 @@ impl HistoricalKlineCache {
                     open_ms,
                     CachedKline {
                         kline: kline.clone(),
-                        observed_at: observed_at.clone(),
+                        observed_at: *observed_at,
                     },
                 )
                 .is_some();
@@ -630,7 +630,7 @@ impl HistoricalKlineService {
             .map_err(|_| HistoricalKlineServiceError::TimestampOutOfRange)?;
         let maximum_offset_ms = declaration(venue).clock_offset_tolerance_ms.unsigned_abs();
         let snapshot = v1::ExchangeTimeSnapshot {
-            scope: Some(scope.clone()),
+            scope: Some(*scope),
             server_time: Some(v1::Timestamp {
                 epoch_value: server_time_ms,
                 unit: v1::TimeUnit::Milliseconds as i32,
@@ -663,7 +663,7 @@ impl HistoricalKlineService {
         self.exchange_times
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert((venue as i32, market_type as i32), snapshot.clone());
+            .insert((venue as i32, market_type as i32), snapshot);
         Ok(snapshot)
     }
 
@@ -1342,7 +1342,7 @@ impl HistoricalKlineService {
         let body = response?;
         let observed_at = receive_timestamp_now()?;
         let decoded = decode_response(&plan, &body)?;
-        let mut page = build_page(plan, decoded, observed_at.clone())?;
+        let mut page = build_page(plan, decoded, observed_at)?;
         if interval.fixed_duration_ms().is_some() {
             let settled = page
                 .klines
@@ -2368,7 +2368,7 @@ fn outside_venue_retention_refusal(
 ) -> v1::HistoricalRefusal {
     v1::HistoricalRefusal {
         reason: v1::HistoricalRefusalReason::OutsideVenueRetention as i32,
-        oldest_retained_time: oldest_retained_time.clone(),
+        oldest_retained_time: *oldest_retained_time,
     }
 }
 

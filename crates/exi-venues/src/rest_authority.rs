@@ -2610,7 +2610,7 @@ impl RestAuthority {
             None => (u64::from(budget.used), v1::RateCountSource::Exi),
         };
         let result = v1::RateLimitState {
-            scope: Some(scope.clone()),
+            scope: Some(*scope),
             scope_kind: v1::RateLimitScopeKind::Venue as i32,
             account: None,
             operation_class: operation_class as i32,
@@ -2706,7 +2706,7 @@ impl RestAuthority {
             unit: v1::TimeUnit::Milliseconds as i32,
         });
         let result = v1::RateLimitState {
-            scope: Some(scope.clone()),
+            scope: Some(*scope),
             scope_kind: v1::RateLimitScopeKind::Venue as i32,
             account: None,
             operation_class: operation_class as i32,

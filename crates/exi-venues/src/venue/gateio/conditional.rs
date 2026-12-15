@@ -250,8 +250,8 @@ async fn history(
         account_scope: Some(scope.clone()),
         continuation: (rows.len() == request.page_size as usize).then(|| {
             v1::PrivateHistoryContinuation {
-                start_time: Some(start.clone()),
-                end_time_exclusive: Some(end.clone()),
+                start_time: Some(*start),
+                end_time_exclusive: Some(*end),
                 query_fingerprint_sha256: request.query_fingerprint(),
                 native_cursor: (page_number + 1).to_string().into_bytes(),
                 boundary_native_ids: vec![],

@@ -163,7 +163,7 @@ fn decode_spot_execution(
             spot_fill(&wire, &instrument, &client_order_id, &exchange_order_id).and_then(|fill| {
                 decoded_event(
                     market,
-                    event_time.clone(),
+                    event_time,
                     format!("fill:spot:{exchange_order_id}:{}", fill.trade_id),
                     v1::private_event_payload::Payload::Fill(Box::new(fill)),
                 )
@@ -177,7 +177,7 @@ fn decode_spot_execution(
             Some(client_order_id),
             spot_order_wire(&wire),
             observed_at_ms,
-            Some(event_time.clone()),
+            Some(event_time),
         )
         .map_err(BinancePrivateStreamDecodeError::from)
         .and_then(|order| {
@@ -224,7 +224,7 @@ fn decode_futures_execution(
                 |fill| {
                     decoded_event(
                         market,
-                        event_time.clone(),
+                        event_time,
                         format!("fill:futures:{exchange_order_id}:{}", fill.trade_id),
                         v1::private_event_payload::Payload::Fill(Box::new(fill)),
                     )
@@ -239,7 +239,7 @@ fn decode_futures_execution(
             Some(client_order_id),
             order_wire,
             observed_at_ms,
-            Some(event_time.clone()),
+            Some(event_time),
         )?;
         decoded_event(
             market,
@@ -501,7 +501,7 @@ fn spot_account_balance(
 ) -> Result<DecodedPrivateEvent, BinancePrivateStreamDecodeError> {
     decoded_event(
         v1::MarketType::Spot,
-        source_timestamp.clone(),
+        *source_timestamp,
         format!("balance:spot:{}:{update_time}:{index}", balance.asset),
         v1::private_event_payload::Payload::BalanceUpdate(v1::PrivateBalanceUpdate {
             wallet: v1::WalletKind::Spot as i32,
@@ -552,7 +552,7 @@ fn futures_account_balance(
 ) -> Result<DecodedPrivateEvent, BinancePrivateStreamDecodeError> {
     decoded_event(
         v1::MarketType::Futures,
-        source_timestamp.clone(),
+        *source_timestamp,
         format!(
             "balance:{}:{}:{transact_time}:{index}",
             wallet_name(wallet),
@@ -599,7 +599,7 @@ fn futures_account_position(
     };
     decoded_event(
         v1::MarketType::Futures,
-        source_timestamp.clone(),
+        *source_timestamp,
         format!(
             "position:{}:{}:{transact_time}",
             position.symbol, position.position_side

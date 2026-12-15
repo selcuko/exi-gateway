@@ -15,7 +15,7 @@ base64 = "=0.22.1"
 exi-contract = { path = "../exi-contract" }
 exi-syntax = { path = "../exi-syntax" }
 exi-venues = { path = "../exi-venues", default-features = false }
-prost = "=0.12.6"
+prost = "=0.13.5"
 reqwest = { version = "=0.12.28", default-features = false }
 serde = { version = "=1.0.228", features = ["derive"] }
 # The venue facts read a venue number as its exact lexeme.

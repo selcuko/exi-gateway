@@ -20,20 +20,20 @@ path = "src/lib.rs"
 [dependencies]
 exi-syntax.workspace = true
 num-bigint = "0.4.8"
-prost = "0.12.6"
+prost = "0.13.5"
 sha2 = "0.10.9"
 thiserror = "2.0.18"
-tonic = { version = "0.11.0", default-features = false, features = ["codegen", "prost"] }
+tonic = { version = "0.13.1", default-features = false, features = ["codegen", "prost"] }
 
 [build-dependencies]
-prost = "0.12.6"
-prost-build = "0.12.6"
-prost-types = "0.12.6"
+prost = "0.13.5"
+prost-build = "0.13.5"
+prost-types = "0.13.5"
 protoc-bin-vendored = "3.1.0"
 sha2 = "0.10.9"
-tonic-build = "0.11.0"
+tonic-build = "0.13.1"
 
 [dev-dependencies]
 proptest = { version = "1.9.0", default-features = false, features = ["std"] }
-prost-types = "0.12.6"
+prost-types = "0.13.5"
 serde_json = "1.0.157"
