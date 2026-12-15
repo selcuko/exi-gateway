@@ -143,7 +143,7 @@ fn generate_contract() -> Result<(), String> {
         .type_attribute(".exi.v1.FeedParameters", "#[derive(Eq, Hash)]")
         .type_attribute(".exi.v1.Duration", "#[derive(Eq, Hash)]")
         .file_descriptor_set_path(&descriptor_path)
-        .compile(&proto_files, &[manifest_dir.join(PROTO_INCLUDE)])
+        .compile_protos(&proto_files, &[manifest_dir.join(PROTO_INCLUDE)])
         .map_err(|error| format!("Protobuf generation failed: {error}"))?;
 
     let descriptor = fs::read(&descriptor_path).map_err(|error| {

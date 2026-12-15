@@ -330,7 +330,7 @@ fn decode_pass(corpus: &Corpus, demand: &[v1::FeedKey], kind: PassKind) -> Falli
         frames.push(Decoded {
             frame: index,
             scope,
-            receive: frame.receive.clone(),
+            receive: frame.receive,
             result,
         });
     }
@@ -408,7 +408,7 @@ pub fn replay(corpus: &Corpus) -> Fallible<Replay> {
     let catalog = match (&corpus.catalog_time, bodies.is_empty()) {
         (Some(time), false) => Some(
             venue
-                .decode_catalog(corpus.market, &bodies, time.clone())
+                .decode_catalog(corpus.market, &bodies, *time)
                 .map_err(|error| error.to_string()),
         ),
         _ => None,

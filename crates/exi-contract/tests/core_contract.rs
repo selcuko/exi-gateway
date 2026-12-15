@@ -1348,7 +1348,7 @@ contract_rules!(history_continuation_rules, v1::HistoricalPageContinuation, cont
     "end is required" => { v.end_time_exclusive = None; },
     "start has source-event provenance" => { v.start_time.as_mut().unwrap().kind = v1::TimestampKind::Receive as i32; },
     "end has source-event provenance" => { v.end_time_exclusive.as_mut().unwrap().kind = v1::TimestampKind::Receive as i32; },
-    "window is nonempty" => { v.end_time_exclusive = v.start_time.clone(); },
+    "window is nonempty" => { v.end_time_exclusive = v.start_time; },
     "query identity has 32 bytes" => { v.query_fingerprint_sha256.pop(); },
     "boundary rows are bounded by native page size" => { v.boundary_rows = vec![history_identity(); 1001]; },
     "boundary identities are validated" => { v.boundary_rows.push(v1::HistoricalRecordIdentity::default()); },
@@ -1528,7 +1528,7 @@ contract_rules!(historical_price_candle_rules, v1::HistoricalPriceCandle, price_
     "close time is required" => { v.close_time = None; },
     "open has source-event provenance" => { v.open_time.as_mut().unwrap().kind = v1::TimestampKind::Receive as i32; },
     "close has source or derived provenance" => { v.close_time.as_mut().unwrap().kind = v1::TimestampKind::Receive as i32; },
-    "times are ordered" => { v.close_time = v.open_time.clone(); },
+    "times are ordered" => { v.close_time = v.open_time; },
     "open is required" => { v.open = None; },
     "high is required" => { v.high = None; },
     "low is required" => { v.low = None; },
@@ -1609,7 +1609,7 @@ contract_rules!(historical_rate_candle_rules, v1::HistoricalRateCandle, v1::Hist
     low: Some(decimal("-0.2")), close: Some(decimal("0")), kind: v1::HistoricalRateKind::PremiumIndex as i32 }, v, {
     "open time is required" => { v.open_time = None; },
     "close time is required" => { v.close_time = None; },
-    "time window is ordered" => { v.close_time = v.open_time.clone(); },
+    "time window is ordered" => { v.close_time = v.open_time; },
     "open is required" => { v.open = None; },
     "high is required" => { v.high = None; },
     "low is required" => { v.low = None; },
@@ -1847,12 +1847,12 @@ contract_rules!(kline_payload_rules, v1::KlinePayload, kline_value(0), v, {
     "close time is required" => { v.close_time = None; },
     "open has source-event provenance" => { v.open_time.as_mut().unwrap().kind = v1::TimestampKind::Receive as i32; },
     "close has source-event or derived provenance" => { v.close_time.as_mut().unwrap().kind = v1::TimestampKind::Producer as i32; },
-    "times are ordered" => { v.close_time = v.open_time.clone(); }
+    "times are ordered" => { v.close_time = v.open_time; }
 });
 contract_rules!(historical_kline_rules, v1::HistoricalKline, historical_kline(0), v, {
     "open is required" => { v.open_time = None; },
     "close is required" => { v.close_time = None; },
-    "window is ordered" => { v.close_time = v.open_time.clone(); },
+    "window is ordered" => { v.close_time = v.open_time; },
     "value is required" => { v.value = None; },
     "value is valid" => { v.value.as_mut().unwrap().volume = None; },
     "open agrees with value" => { v.open_time = source_time(-1); },
@@ -3764,7 +3764,7 @@ contract_rules!(historical_mark_kline_rules, v1::HistoricalMarkPriceKline, mark_
     "close time is required" => { v.close_time = None; },
     "open time is source time" => { v.open_time = Some(timestamp(1, v1::TimestampKind::Receive)); },
     "close time is source or derived time" => { v.close_time = Some(timestamp(1, v1::TimestampKind::Receive)); },
-    "window is ordered" => { v.close_time = v.open_time.clone(); },
+    "window is ordered" => { v.close_time = v.open_time; },
     "open is required" => { v.open = None; },
     "high is required" => { v.high = None; },
     "low is required" => { v.low = None; },
@@ -3832,7 +3832,7 @@ contract_rules!(historical_funding_continuation_rules, v1::HistoricalFundingRate
     "end is required" => { v.end_time_exclusive = None; },
     "start is source-event time" => { v.start_time = Some(timestamp(1, v1::TimestampKind::Receive)); },
     "end is source-event time" => { v.end_time_exclusive = Some(timestamp(1, v1::TimestampKind::Receive)); },
-    "window is ordered" => { v.end_time_exclusive = v.start_time.clone(); },
+    "window is ordered" => { v.end_time_exclusive = v.start_time; },
     "query identity has 32 bytes" => { v.query_fingerprint_sha256.pop(); },
     "boundary rows are valid" => { v.boundary_rows[0].funding_time = None; },
     "boundary rows are inside inclusive start" => { v.boundary_rows[0].funding_time = source_time(-1); },
@@ -3873,7 +3873,7 @@ contract_rules!(historical_funding_request_rules, v1::HistoricalFundingRateReque
     "demand is known" => { v.demand_class = 999; },
     "start is required" => { v.start_time = None; },
     "end is required" => { v.end_time_exclusive = None; },
-    "window is ordered" => { v.end_time_exclusive = v.start_time.clone(); },
+    "window is ordered" => { v.end_time_exclusive = v.start_time; },
     "page size is positive" => { v.page_size = 0; },
     "page size is within wire maximum" => { v.page_size = 1001; },
     "continuation is valid" => { v.continuation = Some(Default::default()); },
@@ -3891,7 +3891,7 @@ contract_rules!(historical_mark_request_validation, v1::HistoricalMarkPriceKline
     "interval is trimmed" => { v.interval.push(' '); },
     "start is required" => { v.start_time = None; },
     "end is required" => { v.end_time_exclusive = None; },
-    "window is ordered" => { v.end_time_exclusive = v.start_time.clone(); },
+    "window is ordered" => { v.end_time_exclusive = v.start_time; },
     "page size is positive" => { v.page_size = 0; },
     "page size obeys wire maximum" => { v.page_size = 1001; },
     "continuation is valid" => { v.continuation = Some(Default::default()); },
@@ -4029,7 +4029,7 @@ fn private_continuation() -> v1::PrivateHistoryContinuation {
 contract_rules!(private_history_continuation_rules, v1::PrivateHistoryContinuation, private_continuation(), v, {
     "start is required" => { v.start_time = None; },
     "end is required" => { v.end_time_exclusive = None; },
-    "window is ordered" => { v.end_time_exclusive = v.start_time.clone(); },
+    "window is ordered" => { v.end_time_exclusive = v.start_time; },
     "query identity has 32 bytes" => { v.query_fingerprint_sha256.pop(); },
     "boundary ids fit native page maximum" => { v.boundary_native_ids = (0..1001).map(|i| i.to_string()).collect(); },
     "boundary ids are nonempty" => { v.boundary_native_ids.push(String::new()); },
@@ -6118,18 +6118,18 @@ fn order_record_rpi_and_gtd_expiry_rules() {
     rpi.execution_constraint = Some(v1::OrderExecutionConstraint::Rpi as i32);
     rpi.validate_contract()
         .expect("RPI without expiry is valid");
-    rpi.expires_at = Some(expiry.clone());
+    rpi.expires_at = Some(expiry);
     assert!(rpi.validate_contract().is_err(), "RPI forbids expires_at");
 
     let mut gtd = base();
     gtd.execution_constraint = Some(v1::OrderExecutionConstraint::Gtd as i32);
     assert!(gtd.validate_contract().is_err(), "GTD requires expires_at");
-    gtd.expires_at = Some(expiry.clone());
+    gtd.expires_at = Some(expiry);
     gtd.validate_contract()
         .expect("GTD with SourceEvent expiry is valid");
     gtd.expires_at = Some(v1::Timestamp {
         kind: v1::TimestampKind::Producer as i32,
-        ..expiry.clone()
+        ..expiry
     });
     assert!(
         gtd.validate_contract().is_err(),

@@ -119,7 +119,7 @@ pub fn order(
         .transpose()?;
     let terminal_at = if reason.is_some() {
         if spot {
-            source_time.clone()
+            source_time
         } else {
             row.contains_key("finish_time")
                 .then(|| p::time(row, "finish_time", 9))
@@ -190,7 +190,7 @@ pub fn order(
         namespace: Some(namespace),
         venue_status: Some(status),
         terminal_reason: reason.map(i32::from),
-        terminal_at: terminal_at.clone(),
+        terminal_at,
         venue_cumulative_filled_quantity: if spot { executed } else { None },
         observed_at: Some(p::observed()),
         source_time,

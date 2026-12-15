@@ -8,14 +8,7 @@ all-features = true
 [advisories]
 # An advisory is fixed by an upgrade or listed here with the reason it does
 # not apply to EXI.
-ignore = [
-    # h2 0.3 carries only EXI's gRPC listener and its gRPC clients, through
-    # tonic 0.11; venue traffic does not use HTTP/2. A peer that can reach the
-    # listener can already read accounts and trade, so growing EXI's memory
-    # with empty DATA frames gives it nothing more. h2 0.3 has no fixed
-    # release; the fix comes with tonic 0.12 or later on hyper 1.
-    { id = "RUSTSEC-2026-0258", reason = "h2 0.3 serves only EXI's gRPC listener, whose peers can already trade; no fixed 0.3 release" },
-]
+ignore = []
 
 # Every license in EXI's dependency closure, none of them copyleft.
 [licenses]

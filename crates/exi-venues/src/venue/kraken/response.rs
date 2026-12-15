@@ -931,7 +931,7 @@ impl KrakenExecutionResponseDecoder {
                             .map(|value| parse_venue_decimal(value.to_string().as_bytes()))
                             .transpose()?,
                         margin_mode: leverage.map(|_| v1::MarginMode::Isolated as i32),
-                        update_time: Some(source_time.clone()),
+                        update_time: Some(source_time),
 
                         freshness: None,
                     };
@@ -1675,7 +1675,7 @@ fn futures_open_order_record(
         // Zero while nothing is filled, else the sum of the fills' derived quote values.
         cumulative_quote_quantity_origin: Some(v1::ValueOrigin::Derived as i32),
         reduce_only: Some(required_bool(row, "reduceOnly")?),
-        source_time: Some(updated.clone()),
+        source_time: Some(updated),
         ..Default::default()
     };
     OrderProvenance::new(

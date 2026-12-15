@@ -198,7 +198,7 @@ impl CatalogDemandRefresh {
             return false;
         };
         let (completed, result) = oneshot::channel();
-        if ready.send((scope.clone(), completed)).is_err() {
+        if ready.send((*scope, completed)).is_err() {
             return false;
         }
         result.await.unwrap_or(false)
@@ -212,7 +212,7 @@ impl CatalogDemandRefresh {
         if !in_flight.insert(key) {
             return;
         }
-        if self.sender.try_send(scope.clone()).is_err() {
+        if self.sender.try_send(*scope).is_err() {
             // Worker gone or queue saturated: drop the debounce mark so a later
             // miss can retry rather than latching this scope out permanently.
             in_flight.remove(&key);
@@ -333,7 +333,7 @@ impl CatalogDiscovery {
         scope: &v1::CatalogScope,
         wait_for_budget: bool,
     ) -> Result<v1::CatalogSnapshot, v1::Problem> {
-        let task = self.spawn_refresh(scope.clone(), wait_for_budget);
+        let task = self.spawn_refresh(*scope, wait_for_budget);
         self.finish_refresh(scope, task.await)
     }
 
@@ -342,12 +342,7 @@ impl CatalogDiscovery {
         let tasks = self
             .endpoints
             .values()
-            .map(|endpoint| {
-                (
-                    endpoint.scope.clone(),
-                    self.spawn_refresh(endpoint.scope.clone(), true),
-                )
-            })
+            .map(|endpoint| (endpoint.scope, self.spawn_refresh(endpoint.scope, true)))
             .collect::<Vec<_>>();
         let mut report = CatalogRefreshReport::default();
         for (scope, task) in tasks {
@@ -467,7 +462,7 @@ impl CatalogDiscovery {
         let snapshot = self
             .registry
             .decode_and_publish_pages(
-                endpoint.scope.clone(),
+                endpoint.scope,
                 bodies.iter().map(Vec::as_slice),
                 receive_timestamp_now().map_err(CatalogRegistryError::from)?,
             )
@@ -671,7 +666,7 @@ impl CatalogRegistry {
                     observed_at: entry
                         .snapshot
                         .as_ref()
-                        .and_then(|snapshot| snapshot.observed_at.clone()),
+                        .and_then(|snapshot| snapshot.observed_at),
                     problem: if entry.snapshot.is_some() {
                         entry.refresh_problem.clone()
                     } else {
@@ -913,9 +908,9 @@ impl CatalogRegistry {
         let answer = |instruments: Vec<v1::InstrumentCatalogRecord>,
                       rejections: Vec<v1::CatalogInstrumentRejection>| {
             snapshot_result(v1::CatalogSnapshot {
-                scope: snapshot.scope.clone(),
+                scope: snapshot.scope,
                 state: catalog_scope_state(&instruments, &rejections) as i32,
-                observed_at: snapshot.observed_at.clone(),
+                observed_at: snapshot.observed_at,
                 instruments,
                 rejections,
                 refresh_problem: entry.refresh_problem.clone(),

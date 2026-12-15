@@ -148,8 +148,8 @@ impl<'a> Window<'a> {
                     ));
                 }
                 Ok(v1::HistoricalPageContinuation {
-                    start_time: Some(self.start.clone()),
-                    end_time_exclusive: Some(self.end.clone()),
+                    start_time: Some(*self.start),
+                    end_time_exclusive: Some(*self.end),
                     query_fingerprint_sha256: self.fingerprint.clone(),
                     native_cursor: cursor.into_bytes(),
                     boundary_rows,
@@ -344,7 +344,7 @@ async fn trades(
                 } else {
                     None
                 },
-                receive_time: Some(receive.clone()),
+                receive_time: Some(receive),
                 ..Default::default()
             };
             record.validate_contract().map_err(malformed)?;
@@ -480,14 +480,13 @@ async fn spread(
     }
     let mut continuation = None;
     if records.len() > request.page_size as usize {
-        let boundary = records[request.page_size as usize]
+        let boundary = *records[request.page_size as usize]
             .identity
             .as_ref()
             .expect("spread identity")
             .source_time
             .as_ref()
-            .expect("spread time")
-            .clone();
+            .expect("spread time");
         records.retain(|r| {
             timestamp_scalar(
                 r.identity
@@ -506,7 +505,7 @@ async fn spread(
         }
         continuation = Some(v1::HistoricalPageContinuation {
             start_time: Some(boundary),
-            end_time_exclusive: Some(window.end.clone()),
+            end_time_exclusive: Some(*window.end),
             query_fingerprint_sha256: window.fingerprint,
             native_cursor: vec![],
             boundary_rows: vec![],
@@ -726,7 +725,7 @@ async fn index_candles(
         }
         (next < end).then(|| v1::HistoricalPageContinuation {
             start_time: Some(source_ms(next)),
-            end_time_exclusive: Some(window.end.clone()),
+            end_time_exclusive: Some(*window.end),
             query_fingerprint_sha256: window.fingerprint,
             native_cursor: vec![],
             boundary_rows: vec![],

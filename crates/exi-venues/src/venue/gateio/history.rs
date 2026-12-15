@@ -57,8 +57,8 @@ impl Query<'_> {
     }
     fn next(&self, offset: u64) -> v1::HistoricalPageContinuation {
         v1::HistoricalPageContinuation {
-            start_time: Some(self.start.clone()),
-            end_time_exclusive: Some(self.end.clone()),
+            start_time: Some(*self.start),
+            end_time_exclusive: Some(*self.end),
             query_fingerprint_sha256: self.fingerprint.clone(),
             native_cursor: offset.to_string().into_bytes(),
             boundary_rows: vec![],
@@ -109,7 +109,7 @@ pub async fn history(
             let mut records = rows.iter().map(|row| price_candle(row, interval)).collect::<Result<Vec<_>, _>>().map_err(|e| unavailable(&e.to_string()))?;
             records.retain(|r| q.contains(r.open_time.as_ref().expect("candle open")));
             records.sort_by_key(|r| p::nanos(r.open_time.as_ref().expect("candle open")));
-            let continuation = (page_end < end_ms).then(|| v1::HistoricalPageContinuation { start_time: Some(crate::venue::historical::source_timestamp_ms(page_end)), end_time_exclusive: Some(q.end.clone()), query_fingerprint_sha256: q.fingerprint.clone(), native_cursor: vec![], boundary_rows: vec![] });
+            let continuation = (page_end < end_ms).then(|| v1::HistoricalPageContinuation { start_time: Some(crate::venue::historical::source_timestamp_ms(page_end)), end_time_exclusive: Some(*q.end), query_fingerprint_sha256: q.fingerprint.clone(), native_cursor: vec![], boundary_rows: vec![] });
             PublicHistoryReply::GetHistoricalIndexPriceKlines(v1::HistoricalIndexPriceKlineResult { outcome: Some(v1::historical_index_price_kline_result::Outcome::Page(v1::HistoricalIndexPriceKlinePage { index: r.index.clone(), records, continuation, observed_at: Some(p::observed()), refused_rows: vec![] })) })
         }
         C::GetHistoricalOpenInterest(r) => {
@@ -240,7 +240,7 @@ async fn read(
                     i64::try_from(end_ns / 1_000_000)
                         .map_err(|_| unavailable("statistic time is outside venue time range"))?,
                 )),
-                end_time_exclusive: Some(q.end.clone()),
+                end_time_exclusive: Some(*q.end),
                 query_fingerprint_sha256: q.fingerprint.clone(),
                 native_cursor: vec![],
                 boundary_rows: vec![],

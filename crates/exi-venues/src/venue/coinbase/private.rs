@@ -413,11 +413,11 @@ fn decode_spot(
                 let event = (|| {
                     let mut record =
                         super::native_orders::record(&order, scope, false, epoch_ms())?;
-                    record.source_time = Some(source_time.clone());
+                    record.source_time = Some(source_time);
                     let id: String = protocol::read(&order, "order_id")?;
                     Ok::<_, ProtocolError>(DecodedPrivateEvent {
                         market_type: v1::MarketType::Spot,
-                        source_timestamp: source_time.clone(),
+                        source_timestamp: source_time,
                         source_sequence: sequence,
                         venue_event_id: format!(
                             "{id}:conditional:{}",
@@ -496,7 +496,7 @@ fn decode_stream_order(
     exi_contract::ValidateContract::validate_contract(&record)?;
     Ok(DecodedPrivateEvent {
         market_type: v1::MarketType::Spot,
-        source_timestamp: time.clone(),
+        source_timestamp: *time,
         source_sequence: sequence,
         venue_event_id: format!(
             "{id}:{}",

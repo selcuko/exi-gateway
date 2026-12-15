@@ -143,8 +143,8 @@ pub async fn execute(
                 context: request.context.clone(),
                 account_scope: request.account_scope.clone(),
                 instrument: request.instrument.clone(),
-                start_time: request.start_time.clone(),
-                end_time_exclusive: request.end_time_exclusive.clone(),
+                start_time: request.start_time,
+                end_time_exclusive: request.end_time_exclusive,
                 page_size: request.page_size,
                 continuation: request.continuation.clone(),
                 native_kinds: request.native_kinds.clone(),
@@ -400,8 +400,8 @@ async fn order_rows(
     }
     let continuation = if state.source < sources {
         Some(v1::PrivateHistoryContinuation {
-            start_time: request.start_time.clone(),
-            end_time_exclusive: request.end_time_exclusive.clone(),
+            start_time: request.start_time,
+            end_time_exclusive: request.end_time_exclusive,
             query_fingerprint_sha256: fingerprint,
             native_cursor: serde_json::to_vec(&state)
                 .map_err(|_| failure(ProtocolError::Malformed("order cursor")))?,
@@ -584,8 +584,8 @@ async fn ledger(
     }
     let continuation = if state.currency_index < state.currencies.len() {
         Some(v1::PrivateHistoryContinuation {
-            start_time: request.start_time.clone(),
-            end_time_exclusive: request.end_time_exclusive.clone(),
+            start_time: request.start_time,
+            end_time_exclusive: request.end_time_exclusive,
             query_fingerprint_sha256: request.query_fingerprint(),
             native_cursor: serde_json::to_vec(&state)
                 .map_err(|_| failure(ProtocolError::Malformed("ledger cursor")))?,

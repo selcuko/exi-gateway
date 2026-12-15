@@ -363,7 +363,7 @@ async fn trades(
         return Err(history_problem(v1::HistoricalPageProblemId::OutsideVenueRetention,
             "requested start is outside the proved recent trade set or at its truncated boundary; older trade history is unavailable"));
     }
-    let receive = acquisition.received_at()?.clone();
+    let receive = *acquisition.received_at()?;
     let mut records = Vec::new();
     let mut refused_rows = Vec::new();
     let mut ids = BTreeSet::new();
@@ -407,7 +407,7 @@ async fn trades(
                     base.clone(),
                 )),
                 taker_side: Some(side as i32),
-                receive_time: Some(receive.clone()),
+                receive_time: Some(receive),
                 ..Default::default()
             };
             record.validate_contract().map_err(malformed)?;

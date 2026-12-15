@@ -19,7 +19,7 @@ pub type TransportFactStream =
 
 /// The facts open now, `current_facts_sent`, then every change. A subscriber
 /// that falls behind has its stream ended and subscribes again.
-// tonic 0.11 Status is unboxed (176 bytes).
+// tonic's Status is unboxed (176 bytes).
 #[allow(clippy::result_large_err)]
 pub fn transport_fact_stream(
     facts: &TransportFacts,

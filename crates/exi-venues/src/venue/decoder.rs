@@ -229,7 +229,7 @@ impl NativeBookPoint {
             connection_epoch: frame.connection_epoch(),
             venue_timestamps: timestamps,
             venue_sequence: sequence,
-            received_at: frame.receive_timestamp().clone(),
+            received_at: *frame.receive_timestamp(),
         }
     }
 }

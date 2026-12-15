@@ -414,7 +414,7 @@ impl CredentialAuthority {
                     venue: request.venue,
                     material: Some(material.clone()),
                     label: previous.generation.label.clone(),
-                    operator_expires_at: previous.generation.operator_expires_at.clone(),
+                    operator_expires_at: previous.generation.operator_expires_at,
                     account_uid: account_uid.clone(),
                 };
                 let (_, _, old_statement) = self.read_key(client_id, &previous_request).await?;
@@ -445,8 +445,8 @@ impl CredentialAuthority {
             label: request.label.clone(),
             key_hint: key_hint(&material.api_key),
             venue_statement: Some(statement),
-            operator_expires_at: request.operator_expires_at.clone(),
-            loaded_at: Some(loaded_at.clone()),
+            operator_expires_at: request.operator_expires_at,
+            loaded_at: Some(loaded_at),
             retired_at: None,
         };
         self.fact_store
