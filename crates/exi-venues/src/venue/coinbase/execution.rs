@@ -504,7 +504,9 @@ impl VenueExecution for Execution {
                         .map_err(|error| read_failure(decode_failure(error, None)))?,
                     maximum_quantity: protocol::optional_decimal(&row, "base_max_size")
                         .map_err(|error| read_failure(decode_failure(error, None)))?,
-                    venue_symbol_live_order_cap: None,
+                    venue_symbol_live_order_cap: Some(
+                        super::declaration::SPOT_SYMBOL_LIVE_ORDER_CAP,
+                    ),
                 });
             }
             Ok(ExecutionConstraintValues {
@@ -517,7 +519,9 @@ impl VenueExecution for Execution {
                 minimum_quantity: metadata.minimum_size.clone(),
                 minimum_notional: metadata.minimum_notional.clone(),
                 maximum_quantity: metadata.maximum_size.clone(),
-                venue_symbol_live_order_cap: None,
+                venue_symbol_live_order_cap: Some(
+                    super::declaration::FUTURES_SYMBOL_LIVE_ORDER_CAP,
+                ),
             })
         })
     }
