@@ -898,9 +898,35 @@ def show_stats(environment: Mapping[str, str]) -> None:
     print(f"exi-cache hits={hits} misses={misses}", file=sys.stderr, flush=True)
 
 
-def run_plain(command: list[str]) -> int:
-    """Run the command with the calling environment, without the cache."""
-    completed = subprocess.run(command, check=False)
+def pinned_environment(checkout: Path) -> dict[str, str]:
+    """The calling environment with the checkout's pinned toolchain selected.
+
+    The cache resolves the checkout's toolchain pin even when the host exports
+    a different RUSTUP_TOOLCHAIN. Without a cache root the caller's own rustup
+    selection must not outrank the pin either. A host without a pin or with no
+    rustup keeps its calling environment.
+    """
+    environment = dict(os.environ)
+    if pinned_toolchain(checkout) is None:
+        return environment
+    try:
+        rustc, _cargo = compiler(environment, checkout)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(
+            f"Could not resolve the pinned toolchain ({error}); running unchanged.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return environment
+    environment.pop("RUSTUP_TOOLCHAIN", None)
+    environment["PATH"] = os.pathsep.join((str(Path(rustc).parent), environment.get("PATH", "")))
+    environment["RUSTC"] = rustc
+    return environment
+
+
+def run_plain(command: list[str], environment: Mapping[str, str] | None = None) -> int:
+    """Run the command without the cache, optionally in the given environment."""
+    completed = subprocess.run(command, env=environment, check=False)
     return completed.returncode
 
 
@@ -930,7 +956,7 @@ def main() -> None:
             file=sys.stderr,
             flush=True,
         )
-        raise SystemExit(run_plain(command))
+        raise SystemExit(run_plain(command, pinned_environment(Path.cwd())))
     checkout = Path.cwd()
     with cache_environment(checkout, root) as environment:
         started = time.monotonic()

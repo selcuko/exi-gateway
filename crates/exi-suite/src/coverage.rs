@@ -307,6 +307,10 @@ fn category_matrix(
         "execution_constraints",
         if supports(v1::ExecutionOperation::ExecutionConstraints) {
             "supported"
+        } else if market_declaration.operations.is_empty() {
+            // A market the venue declares market-data only has no execution to
+            // judge, so its absent execution constraints are not a gap.
+            "unsupported"
         } else {
             "missing"
         },
@@ -660,5 +664,22 @@ mod tests {
         assert_eq!(find("binance", "spot", "catalog"), "app");
         assert_eq!(find("binance", "spot", "public.ticker_stats"), "unused");
         assert_eq!(find("binance", "spot", "public.trade"), "unlisted");
+    }
+
+    #[test]
+    fn a_market_without_execution_does_not_report_execution_constraints_missing() {
+        let rows = declared_rows();
+        let state = |venue: &str, market: &str| {
+            rows.iter()
+                .find(|row| {
+                    row.venue == venue
+                        && row.market == market
+                        && row.capability == "execution_constraints"
+                })
+                .map(|row| row.state)
+                .expect("execution_constraints row exists")
+        };
+        assert_eq!(state("kucoin", "futures"), "unsupported");
+        assert_eq!(state("binance", "spot"), "supported");
     }
 }
