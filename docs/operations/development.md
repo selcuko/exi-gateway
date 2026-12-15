@@ -46,6 +46,14 @@ and the sign-off check, so branch protection requires only that context. A
 compiling job runs under the shared compile cache through
 `scripts/exi_cache.py`, which the runner host's variables enable; a pull
 request from another repository runs the same gates without it.
+
+Within the build root a slot's target is given up when it passes 15 GiB or
+when no build used it for 48 hours. The whole root, the shared Cargo home
+included, is held to 30 GiB by giving up its least recently built slot
+targets first; a slot another build holds is left for a later build. When
+free space on the build volume falls below its headroom, every lockable slot
+target is cleared as well.
+
 [Versioning](../versioning.md) describes the release targets.
 
 ## Generation order
