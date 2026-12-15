@@ -194,6 +194,9 @@ private-frame, command and account-read rows are `excluded`. The command is
 offline: it replays retained public captures and makes no venue or production
 request.
 
+An execution-constraint row is `unsupported` for a market the venue declares
+market-data only (KuCoin Futures), which has no execution operations to judge.
+
 The maintainer's evidence report for a freeze stage reads this matrix with the
 maintainer's use inventory, reports any command failure with its stderr,
 refuses a matrix without a use column or with any `unlisted` supported stage
