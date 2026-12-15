@@ -82,6 +82,7 @@ pub use public_feed_support::{
     BINANCE_REST_DEPTH_SEED_LEVELS, BYBIT_ORDERBOOK_DEPTH_LEVELS, GATE_ORDERBOOK_DEPTH_LEVELS,
     MEXC_ORDERBOOK_DEPTH_LEVELS,
 };
+#[allow(deprecated)]
 pub use trading::{
     native_execution_entries_only, placement_identity_semantics, validate_open_order_batch,
     ValidateVenueRead,

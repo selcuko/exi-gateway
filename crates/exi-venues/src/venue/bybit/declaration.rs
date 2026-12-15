@@ -163,6 +163,7 @@ const MARKETS: &[MarketDeclaration] = &[
         // "Get Trade History (2 years)":
         // bybit-exchange.github.io/docs/v5/order/execution.
         fills_history_retention: Some(FillsHistoryRetention::Days(730)),
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         depth: DepthSequence::PLAIN,
     },
     MarketDeclaration {
@@ -182,6 +183,7 @@ const MARKETS: &[MarketDeclaration] = &[
         // The shared execution endpoint serves the same two years:
         // bybit-exchange.github.io/docs/v5/order/execution.
         fills_history_retention: Some(FillsHistoryRetention::Days(730)),
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         depth: DepthSequence::PLAIN,
     },
 ];

@@ -164,6 +164,7 @@ const MARKETS: &[MarketDeclaration] = &[
         kline_page_cap: Some(720),
         kline_retention_candles: Some(720),
         fills_history_retention: None,
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         depth: DepthSequence::PLAIN,
     },
     MarketDeclaration {
@@ -182,6 +183,7 @@ const MARKETS: &[MarketDeclaration] = &[
         kline_page_cap: None,
         kline_retention_candles: None,
         fills_history_retention: None,
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         // The book channel numbers each subscription's messages, one product
         // per subscription: the number chains one book on one connection, and
         // another connection can number the same update differently.

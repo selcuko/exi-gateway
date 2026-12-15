@@ -155,6 +155,7 @@ const MARKETS: &[MarketDeclaration] = &[
         kline_page_cap: None,
         kline_retention_candles: None,
         fills_history_retention: None,
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         depth: DEPTH,
     },
     MarketDeclaration {
@@ -173,6 +174,7 @@ const MARKETS: &[MarketDeclaration] = &[
         // "Only support querying trade in the past 3 months":
         // developers.binance.com/docs/derivatives/usd-s-margined-futures/market-data/rest-api.
         fills_history_retention: Some(FillsHistoryRetention::CalendarMonths(3)),
+        placement_identity_semantics: v1::PlacementIdentitySemantics::UniqueClientId,
         depth: DEPTH,
     },
 ];

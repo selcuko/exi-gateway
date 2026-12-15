@@ -821,7 +821,7 @@ impl ExecutionRuntime {
         request: v1::PlaceOrderRequest,
     ) -> Result<ExecutionReply, ExecutionRuntimeError> {
         let unique_client_id = request.instrument.as_ref().is_some_and(|instrument| {
-            exi_contract::placement_identity_semantics(
+            exi_venues::venue_registry::placement_identity_semantics(
                 v1::ExiVenue::try_from(instrument.venue).unwrap_or_default(),
                 v1::MarketType::try_from(instrument.market_type).unwrap_or_default(),
             ) == v1::PlacementIdentitySemantics::UniqueClientId

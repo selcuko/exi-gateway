@@ -56,6 +56,10 @@ unpublished 28.1.0 train.
   reports the refusal, and retires the pre-boundary evidence with it, and a
   completed `GetFillsWindow` carries its own read problem beside its record
   freshness.
+- A venue market's declaration gains `placement_identity_semantics`, and the
+  gateway reads it there. Coinbase futures keeps `NONUNIQUE_LABEL`; the
+  older `exi-contract::placement_identity_semantics` helper is deprecated in
+  favor of the declaration.
 
 This release publishes:
 
