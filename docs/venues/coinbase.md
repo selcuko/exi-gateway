@@ -40,7 +40,14 @@ cross-checks the instrument's public `max_leverage` against its tier `C1` and
 refuses if they disagree. Cross Portfolio Margin (`cross_pm`) accounts and
 untiered contracts (such as RWA perpetuals) receive a typed unsupported refusal
 naming the reason. Futures execution constraints state that there is no minimum
-notional; the native minimum is a base quantity.
+notional; the native minimum is a base quantity. The futures
+`venue_symbol_live_order_cap` is the lowest documented per-instrument cap for
+USDC-settled futures, 100 under standard margin
+([account order and size limits](https://support.deribit.com/hc/en-us/articles/31424960796061-Account-order-and-size-limits-default)).
+Coinbase's public trading documentation states a maximum of 500 open orders
+per product per profile
+([trading](https://docs.cdp.coinbase.com/exchange/concepts/trading)); spot
+returns that as its per-symbol cap.
 
 Spot uses these channels on `advanced-trade-ws.coinbase.com`:
 
