@@ -182,6 +182,8 @@ pub static DECLARATION: VenueDeclaration = VenueDeclaration {
     public_session_limit: crate::venue::declaration::PublicSessionLimit::Topics(300),
     venue: v1::ExiVenue::Kucoin,
     administration: false,
+    // Neutral account configuration admits a Futures or Unified wallet.
+    // KuCoin's admitted wallets are Classic spot, cross margin and funding.
     account_configuration: false,
     definition: VenueDefinition {
         api_key_env: "EXI_KUCOIN_API_KEY",
