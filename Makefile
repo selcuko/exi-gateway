@@ -136,12 +136,13 @@ profile:  ## Build with EXI_PROFILE, time the decode tier, and record a CPU trac
 			-- "$$bin_dir/exi-suite" decode "$(abspath $(EXI_PROFILE_CORPUS))"; \
 	fi
 
-lint:  ## Check formatting, run Clippy with warnings as errors, and lint and type-check the scripts
+lint:  ## Check formatting, run Clippy with warnings as errors, and lint, type-check and test the scripts
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	$(UV_RUN) ruff check scripts
 	$(UV_RUN) ruff format --check scripts
 	$(UV_RUN) mypy scripts
+	$(UV_RUN) python -m unittest -q scripts.test_exi_cache
 
 coverage-map:  ## Check the test suite's coverage map against EXI's source
 	cargo run --quiet --locked -p exi-test --bin exi-test-coverage -- \
