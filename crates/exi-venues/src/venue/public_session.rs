@@ -339,6 +339,33 @@ pub fn dedupe_topics<T, K: Eq + Hash>(topics: Vec<T>, key: impl Fn(&T) -> K) -> 
     deduped
 }
 
+/// Apply a demand change once per native key. Preserve the order used for
+/// subscription controls and the next connection's initial requests.
+pub(crate) fn change_topics<T: Clone, K: Eq + Hash>(
+    active: &mut Vec<T>,
+    keys: &mut HashSet<K>,
+    subscribe: bool,
+    topics: Vec<T>,
+    key: impl Fn(&T) -> K,
+) -> Vec<T> {
+    let changed: Vec<_> = topics
+        .into_iter()
+        .filter(|topic| {
+            if subscribe {
+                keys.insert(key(topic))
+            } else {
+                keys.remove(&key(topic))
+            }
+        })
+        .collect();
+    if subscribe {
+        active.extend(changed.iter().cloned());
+    } else {
+        active.retain(|topic| keys.contains(&key(topic)));
+    }
+    changed
+}
+
 /// Named topics in first-seen order; a blank name is dropped.
 pub fn dedupe_named_topics(topics: Vec<String>) -> Vec<String> {
     dedupe_topics(

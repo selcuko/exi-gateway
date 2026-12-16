@@ -1,0 +1,7 @@
+{
+  "bullet": {"code":"200000","data":{"token":"synthetic","instanceServers":[{"endpoint":"ws://127.0.0.1","encrypt":true,"protocol":"websocket","pingInterval":86400000,"pingTimeout":10000}]}},
+  "welcome": {"id":"synthetic","type":"welcome"},
+  "ack": {"id":"s1","type":"ack"},
+  "refusal": {"id":"s1","type":"error","code":400,"data":"invalid topic"},
+  "trade": {"type":"message","topic":"/market/match:ETH-USDT","subject":"trade.l3match","data":{"symbol":"ETH-USDT","side":"buy","price":"2700.12","size":"1.5","sequence":"23311897485","tradeId":"synthetic-one","time":"1791177407189000000"}}
+}

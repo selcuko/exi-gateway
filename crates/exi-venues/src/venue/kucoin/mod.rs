@@ -38,7 +38,9 @@ pub use private_stream::{
 pub use public::KucoinFrameDecoder;
 pub use response::{KucoinExecutionConstraintSnapshot, KucoinLoanHistoryItem};
 pub use response::{KucoinExecutionResponseDecoder, KucoinResponseError};
-pub use session::{run_session, KucoinSessionCommand, KucoinSessionConfig, KucoinSessionError};
+pub use session::{
+    run_session, run_shadow, KucoinSessionCommand, KucoinSessionConfig, KucoinSessionError,
+};
 pub use supplement::KucoinSupplementDecoder;
 pub use ws::{
     classify_control_frame, depth_levels, ping_request, subscription_request, topic_for_feed,

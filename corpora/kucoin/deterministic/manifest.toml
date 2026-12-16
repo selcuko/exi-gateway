@@ -3,7 +3,7 @@ provenance = "deterministic synthetic assurance fixtures; not captured venue or 
 capture_source = "hand-authored from KuCoin's public symbol and level 2 documentation for repeatable decoder tests"
 contains_production_facts = false
 markets = ["spot"]
-families = ["catalog", "depth-delta", "depth-snapshot", "order-row"]
+families = ["catalog", "depth-delta", "depth-snapshot", "order-row", "trade", "control"]
 
 [files."spot-catalog.json"]
 bytes = 420
@@ -40,3 +40,9 @@ bytes = 4977
 sha256 = "5e0219aab3ea0c6a2534893d586f548559043a8675f41c0b5c431226c047f165"
 capture_source = "Spot /api/ua/v2/market/orderbook answer at limit FULL, with 120 bid and 110 ask rows and an integer sequence"
 documentation_url = "https://www.kucoin.com/docs-new/v2/rest/ua/get-orderbook"
+
+[files."spot-renewal.json"]
+bytes = 598
+sha256 = "3fb76792e1e4fe7649b63c61ef386d07d39fc30adfef8f0d199a2a321c5c3c96"
+capture_source = "Spot public token, welcome, controls and match for a paused-clock loopback session"
+documentation_url = "https://www.kucoin.com/docs-new/websocket-api/base-info/introduction"
