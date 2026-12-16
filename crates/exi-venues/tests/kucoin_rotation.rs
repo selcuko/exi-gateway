@@ -129,6 +129,7 @@ enum Case {
     Match,
     Conflict,
     ExtraRepeat,
+    ChangedRepeat,
     Quiet,
     Refusal,
     EarlyClose,
@@ -272,12 +273,19 @@ async fn exercise(case: Case) {
                     send(&mut first, delta.take()).await;
                     frames += 1;
                 }
-                Case::Match | Case::Conflict | Case::ExtraRepeat | Case::Regress => {
+                Case::Match
+                | Case::Conflict
+                | Case::ExtraRepeat
+                | Case::ChangedRepeat
+                | Case::Regress => {
                     for index in 0..2 {
                         let mut trade = fixture("trade");
                         if index == 1 && matches!(case, Case::Regress) {
                             trade["data"]["sequence"] = "23311897484".into();
                             trade["data"]["tradeId"] = "different".into();
+                        }
+                        if index == 1 && matches!(case, Case::ChangedRepeat) {
+                            trade["data"]["price"] = "3000.00".into();
                         }
                         send(&mut first, trade.clone()).await;
                         frames += 1;
@@ -325,6 +333,15 @@ async fn exercise(case: Case) {
             "{case:?} {report:?}"
         );
         assert_eq!(report.demanded, 1);
+        assert_eq!(report.unproved.len() + report.matched, report.demanded);
+        if matches!(case, Case::ChangedRepeat) {
+            assert_eq!(report.unproved[0].1, "trade ID changed economics");
+        }
+        if report.matched == 1 {
+            assert!(report.first_alignment.is_some());
+            assert!(report.peak_buffer_count >= 2);
+            assert!(report.peak_buffer_bytes > 0);
+        }
         assert_eq!(report.seed_attempts, usize::from(name == DEPTH));
         assert_eq!(report.seed_completions, report.seed_attempts);
         report
@@ -380,6 +397,7 @@ async fn scheduled_shadow_isolated_from_the_publisher() {
         Case::Match,
         Case::Conflict,
         Case::ExtraRepeat,
+        Case::ChangedRepeat,
         Case::Quiet,
         Case::Refusal,
         Case::EarlyClose,
