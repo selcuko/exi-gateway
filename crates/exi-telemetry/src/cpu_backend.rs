@@ -75,23 +75,28 @@ impl Backend for Pprof {
     }
 
     /// Return the samples since the last report. pprof-rs keeps its samples
-    /// for the life of a guard, so a new guard starts the next interval.
+    /// for the life of a guard, so a new guard starts the next interval. The
+    /// raw stacks are copied under the profiler's lock and symbolized after
+    /// the next guard starts, since the handler skips every sample while the
+    /// lock is held.
     fn report(&mut self) -> Result<Vec<Report>> {
-        let report = self
+        let samples = self
             .guard
             .as_ref()
             .ok_or_else(|| PyroscopeError::new("pprof-rs is not running"))?
             .report()
-            .build()
+            .build_unresolved()
             .map_err(|error| PyroscopeError::new_with_source("pprof-rs report", error))?;
         self.start()?;
         let config = BackendConfig::default();
-        let data = report
-            .data
-            .into_iter()
-            .map(|(frames, count)| (stack_trace(&config, frames), count as usize))
-            .collect();
-        Ok(StackBuffer::new(data).into())
+        let mut buffer = StackBuffer::default();
+        // A trace carries no thread, so one stack sampled on several threads
+        // is one trace with their summed count.
+        for (frames, count) in samples.data {
+            let trace = stack_trace(&config, Frames::from(frames));
+            buffer.record_with_count(trace, count as usize)?;
+        }
+        Ok(buffer.into())
     }
 
     fn add_rule(&self, _rule: Rule) -> Result<()> {
