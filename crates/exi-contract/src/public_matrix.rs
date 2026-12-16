@@ -296,8 +296,10 @@ const MEXC_FUTURES_UNSUPPORTED: [v1::EventFamily; 6] = [
     v1::EventFamily::TopTraderRatio,
 ];
 
-const OKX_SPOT_MISSING: [v1::EventFamily; 1] = [v1::EventFamily::TakerVolume];
-const OKX_SPOT_UNSUPPORTED: [v1::EventFamily; 8] = [
+const OKX_SPOT_UNSUPPORTED: [v1::EventFamily; 9] = [
+    // OKX's taker-volume read is currency-scoped for spot, not per instrument.
+    // https://www.okx.com/docs-v5/en/#trading-statistics-rest-api-get-taker-volume
+    v1::EventFamily::TakerVolume,
     v1::EventFamily::MarkPrice,
     v1::EventFamily::IndexPrice,
     v1::EventFamily::FundingRate,
@@ -412,7 +414,7 @@ pub fn declared_state(
             (v1::ExiVenue::Mexc, v1::MarketType::Futures) => {
                 (&NO_FAMILIES, &MEXC_FUTURES_UNSUPPORTED)
             }
-            (v1::ExiVenue::Okx, v1::MarketType::Spot) => (&OKX_SPOT_MISSING, &OKX_SPOT_UNSUPPORTED),
+            (v1::ExiVenue::Okx, v1::MarketType::Spot) => (&NO_FAMILIES, &OKX_SPOT_UNSUPPORTED),
             (v1::ExiVenue::Okx, v1::MarketType::Futures) => (&NO_FAMILIES, &NO_FAMILIES),
             (v1::ExiVenue::Kraken, v1::MarketType::Spot) => {
                 (&NO_FAMILIES, &SPOT_DERIVATIVE_FAMILIES)

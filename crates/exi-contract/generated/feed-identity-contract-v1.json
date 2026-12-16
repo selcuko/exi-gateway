@@ -1515,7 +1515,7 @@
           "metric_intervals": [],
           "native_full": false,
           "rest_supplement": false,
-          "state": "missing",
+          "state": "not_applicable",
           "websocket": false
         },
         {
