@@ -13,6 +13,16 @@ asset codes. EXI builds its spot WebSocket symbols from `wsname`, converting
 `XBT` to `BTC` and `XDG` to `DOGE`: `BTC/USDT` and `DOGE/USD`.
 Pairs such as `ETH/USDT` keep the same spelling.
 
+## Spot reconnects
+
+[Kraken recommends a prompt retry after an isolated drop](https://docs.kraken.com/exchange/guides/websockets/introduction).
+Once a Spot public connection has run for a minute after its subscriptions
+were acknowledged, a transport failure or missed heartbeat starts a fresh
+retry sequence. The first wait uses the configured floor with jitter.
+Failed connection attempts and short sessions continue to back off. The
+wait log reports the attempt, connection epoch, scheduled and elapsed time.
+Every reconnect still starts a new connection epoch and requires a fresh book.
+
 ## Instrument status
 
 Kraken's [AssetPairs response](https://docs.kraken.com/api-reference/market-data/get-tradable-asset-pairs)

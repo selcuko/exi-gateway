@@ -201,6 +201,10 @@ impl SessionVenue for KrakenSession {
         self.config.reconnect_policy
     }
 
+    fn healthy_retry_after(&self) -> Option<Duration> {
+        (self.config.route == KrakenWsRoute::Spot).then_some(Duration::from_secs(60))
+    }
+
     async fn connection_target(
         &mut self,
         _connection_epoch: u64,

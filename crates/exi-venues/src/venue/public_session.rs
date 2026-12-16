@@ -137,8 +137,8 @@ pub enum SessionBackoff {
     /// Every connection clears the backoff, so a connected session is
     /// always followed by the shortest delay.
     ClearOnConnect,
-    /// Only a session that ended cleanly clears the backoff; a failed one
-    /// escalates it.
+    /// A clean end clears the backoff. Errors escalate until the venue
+    /// considers an acknowledged connection healthy again.
     ClearOnCleanEnd,
 }
 
@@ -247,6 +247,12 @@ pub trait SessionVenue: Send + Sized + 'static {
     }
 
     fn reconnect_policy(&self) -> ReconnectPolicy;
+
+    /// How long an acknowledged connection must run before a transport
+    /// failure starts a fresh retry sequence.
+    fn healthy_retry_after(&self) -> Option<Duration> {
+        None
+    }
 
     fn connection_target(
         &mut self,
@@ -360,6 +366,27 @@ struct PendingPing {
     deadline: Instant,
 }
 
+#[derive(Default)]
+struct ConnectionProgress {
+    // A text frame that ends the connection is reported after its end.
+    ended_by_frame: bool,
+    reset_at: Option<Instant>,
+}
+
+impl ConnectionProgress {
+    fn retry_attempt<E>(&self, error: &SessionFailure<E>, failures: &mut u32) -> u32 {
+        let recovered = matches!(
+            error,
+            SessionFailure::Transport { .. } | SessionFailure::HeartbeatTimeout { .. }
+        ) && self
+            .reset_at
+            .is_some_and(|deadline| Instant::now() >= deadline);
+        let attempt = if recovered { 0 } else { *failures };
+        *failures = attempt.saturating_add(1);
+        attempt
+    }
+}
+
 /// Runs one venue session until the event receiver closes or the venue
 /// refuses it for good.
 pub async fn run_session<V: SessionVenue>(
@@ -405,7 +432,7 @@ pub async fn run_session<V: SessionVenue>(
                     },
                 )
                 .await?;
-                wait_for_reconnect(&events, policy, failed_attempts).await;
+                wait_for_reconnect::<V>(&events, epoch.get(), policy, failed_attempts).await;
                 failed_attempts = failed_attempts.saturating_add(1);
                 continue;
             }
@@ -418,7 +445,7 @@ pub async fn run_session<V: SessionVenue>(
         if V::BACKOFF == SessionBackoff::ClearOnConnect {
             failed_attempts = 0;
         }
-        let mut ended_by_frame = false;
+        let mut progress = ConnectionProgress::default();
         let result = run_connection(
             &mut venue,
             socket,
@@ -427,7 +454,7 @@ pub async fn run_session<V: SessionVenue>(
             reconnected,
             &mut commands,
             &events,
-            &mut ended_by_frame,
+            &mut progress,
         )
         .await;
         let (detail, reconnect_attempt) = match result {
@@ -438,11 +465,10 @@ pub async fn run_session<V: SessionVenue>(
             Err(SessionFailure::ReceiverClosed { .. }) => return Ok(()),
             Err(error) => match V::BACKOFF {
                 SessionBackoff::ClearOnConnect => (error.to_string(), 0),
-                SessionBackoff::ClearOnCleanEnd => {
-                    let reconnect_attempt = failed_attempts;
-                    failed_attempts = failed_attempts.saturating_add(1);
-                    (error.to_string(), reconnect_attempt)
-                }
+                SessionBackoff::ClearOnCleanEnd => (
+                    error.to_string(),
+                    progress.retry_attempt(&error, &mut failed_attempts),
+                ),
             },
         };
         emit::<V>(
@@ -453,7 +479,7 @@ pub async fn run_session<V: SessionVenue>(
             },
         )
         .await?;
-        if ended_by_frame {
+        if progress.ended_by_frame {
             emit::<V>(
                 &events,
                 PublicSessionEvent::ControlHandled {
@@ -462,7 +488,7 @@ pub async fn run_session<V: SessionVenue>(
             )
             .await?;
         }
-        wait_for_reconnect(&events, policy, reconnect_attempt).await;
+        wait_for_reconnect::<V>(&events, epoch.get(), policy, reconnect_attempt).await;
     }
 }
 
@@ -520,9 +546,7 @@ async fn run_connection<V: SessionVenue>(
     reconnected: bool,
     commands: &mut mpsc::Receiver<V::Command>,
     events: &mpsc::Sender<PublicSessionEvent>,
-    // Set when a text frame the session read ends the connection; the
-    // frame's `ControlHandled` then follows the connection's end.
-    ended_by_frame: &mut bool,
+    progress: &mut ConnectionProgress,
 ) -> Result<String, SessionFailure<V::Error>> {
     venue.handshake(&mut socket).await?;
     emit::<V>(
@@ -642,7 +666,7 @@ async fn run_connection<V: SessionVenue>(
                         let control = match venue.classify(connection_epoch, &text, &mut pending, &mut requests) {
                             Ok(control) => control,
                             Err(error) => {
-                                *ended_by_frame = true;
+                                progress.ended_by_frame = true;
                                 return Err(SessionFailure::Venue(error));
                             }
                         };
@@ -657,12 +681,16 @@ async fn run_connection<V: SessionVenue>(
                                 }).await?;
                             }
                             Control::Acknowledged { topics, unattributed } => {
+                                if !topics.is_empty() && pending.is_empty() && progress.reset_at.is_none() {
+                                    progress.reset_at = venue.healthy_retry_after().map(|delay| Instant::now() + delay);
+                                }
                                 report_subscription::<V>(events, connection_epoch, topics, unattributed).await?;
                                 if !pending.iter().any(PendingRequest::awaiting_acknowledgement) {
                                     emit::<V>(events, PublicSessionEvent::Ready { connection_epoch }).await?;
                                 }
                             }
                             Control::Refused { topics, detail, still_healthy, acknowledged } => {
+                                progress.reset_at = None;
                                 emit::<V>(events, PublicSessionEvent::SubscriptionRefused {
                                     connection_epoch,
                                     topics,
@@ -684,7 +712,7 @@ async fn run_connection<V: SessionVenue>(
                                 emit::<V>(events, PublicSessionEvent::PongReceived { connection_epoch }).await?;
                             }
                             Control::Reconnect(detail) => {
-                                *ended_by_frame = true;
+                                progress.ended_by_frame = true;
                                 return Ok(detail);
                             }
                             Control::Ignored => {}
@@ -823,8 +851,9 @@ async fn emit<V: SessionVenue>(
         .map_err(|_| SessionFailure::ReceiverClosed { venue: V::NAME })
 }
 
-async fn wait_for_reconnect(
+async fn wait_for_reconnect<V: SessionVenue>(
     events: &mpsc::Sender<PublicSessionEvent>,
+    connection_epoch: u64,
     policy: ReconnectPolicy,
     failed_attempts: u32,
 ) {
@@ -834,8 +863,18 @@ async fn wait_for_reconnect(
         .subsec_nanos()
         .into();
     let delay = policy.delay_with_entropy(failed_attempts, entropy);
+    let started = Instant::now();
     tokio::select! {
-        () = tokio::time::sleep(delay) => {}
+        () = tokio::time::sleep(delay) => {
+            tracing::info!(
+                venue = V::NAME,
+                connection_epoch,
+                failed_attempts,
+                scheduled_ms = delay.as_millis() as u64,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "Public WebSocket retry wait completed"
+            );
+        }
         () = events.closed() => {}
     }
 }
