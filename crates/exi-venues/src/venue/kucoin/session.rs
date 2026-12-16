@@ -5,8 +5,8 @@ use super::{
 };
 use crate::venue::private_runner::authentication_refusal;
 use crate::venue::public_session::{
-    dedupe_topics, take_request, Control, Heartbeat, PendingRequest, Ping, PublicSessionEvent,
-    Request, SessionFailure, SessionSocket, SessionTarget, SessionVenue,
+    change_topics, dedupe_topics, take_request, Control, Heartbeat, PendingRequest, Ping,
+    PublicSessionEvent, Request, SessionFailure, SessionSocket, SessionTarget, SessionVenue,
 };
 use crate::venue::{
     ConnectionEpoch, ConnectionEpochError, ReconnectPolicy, ReconnectPolicyError,
@@ -53,6 +53,41 @@ impl std::fmt::Debug for KucoinSessionConfig {
 }
 
 impl KucoinSessionConfig {
+    async fn request(
+        &self,
+        call: &super::KucoinRestCall,
+        class: RestWorkClass,
+    ) -> Result<super::KucoinRawResponse, KucoinSessionError> {
+        let _permit = self
+            .rest_authority
+            .acquire_recovery_public(
+                &self.client_id,
+                class,
+                v1::ExiVenue::Kucoin,
+                self.route.market_type(),
+                call.rate_weight(),
+            )
+            .map_err(|_| KucoinSessionError::TokenRequest)?;
+        self.rest_client
+            .request(call)
+            .await
+            .map_err(|error| match error {
+                // A bare HTTP 401 or 403 without a venue credential code remains retryable.
+                KucoinRestClientError::Api(failure)
+                    if failure.kind == KucoinFailureKind::Authentication
+                        && failure.code.is_some() =>
+                {
+                    KucoinSessionError::AuthenticationRefused(authentication_refusal(&format!(
+                        "KuCoin answered HTTP {}{}: {}",
+                        failure.http_status,
+                        crate::venue::dispatch::venue_code_text(failure.code.as_ref()),
+                        failure.message
+                    )))
+                }
+                _ => KucoinSessionError::TokenRequest,
+            })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         rest_client: KucoinRestClient,
@@ -143,15 +178,31 @@ pub async fn run_session(
     commands: mpsc::Receiver<KucoinSessionCommand>,
     events: mpsc::Sender<PublicSessionEvent>,
 ) -> Result<(), SessionFailure<KucoinSessionError>> {
-    let session = KucoinSession {
-        active_topics: config.initial_topics.clone(),
-        config,
-        active_topic_keys: HashSet::new(),
-        next_request_id: 1,
-    };
-    crate::venue::public_session::run_session(session, commands, events).await
+    crate::venue::public_session::run_session(KucoinSession::new(config), commands, events).await
 }
 
+/// Standalone observation only. Private and futures sessions never overlap.
+pub async fn run_shadow(
+    config: KucoinSessionConfig,
+    commands: mpsc::Receiver<KucoinSessionCommand>,
+    events: mpsc::Sender<PublicSessionEvent>,
+    standalone: tokio::sync::watch::Receiver<bool>,
+    reports: mpsc::Sender<crate::venue::rotation::Report>,
+) -> Result<(), SessionFailure<KucoinSessionError>> {
+    if config.route != KucoinWsRoute::Spot || config.private_channel {
+        return run_session(config, commands, events).await;
+    }
+    crate::venue::rotation::run_shadow(
+        KucoinSession::new(config),
+        commands,
+        events,
+        standalone,
+        reports,
+    )
+    .await
+}
+
+#[derive(Clone)]
 struct KucoinSession {
     config: KucoinSessionConfig,
     active_topics: Vec<KucoinWsTopic>,
@@ -160,6 +211,31 @@ struct KucoinSession {
 }
 
 impl KucoinSession {
+    fn new(mut config: KucoinSessionConfig) -> Self {
+        let active_topics = std::mem::take(&mut config.initial_topics);
+        Self {
+            config,
+            active_topic_keys: active_topics.iter().cloned().collect(),
+            active_topics,
+            next_request_id: 1,
+        }
+    }
+
+    fn change(&mut self, command: KucoinSessionCommand) -> (bool, Vec<KucoinWsTopic>) {
+        let (subscribe, topics) = match command {
+            KucoinSessionCommand::Subscribe { topics } => (true, topics),
+            KucoinSessionCommand::Unsubscribe { topics } => (false, topics),
+        };
+        let changed = change_topics(
+            &mut self.active_topics,
+            &mut self.active_topic_keys,
+            subscribe,
+            topics,
+            KucoinWsTopic::clone,
+        );
+        (subscribe, changed)
+    }
+
     fn send_controls(
         &mut self,
         requests: &mut Vec<Request<String>>,
@@ -226,33 +302,9 @@ impl SessionVenue for KucoinSession {
         } else {
             KucoinExecutionCodec::bullet_public(config.route.market_type())
         };
-        let permit = config
-            .rest_authority
-            .acquire_recovery_public(
-                &config.client_id,
-                RestWorkClass::PrivateSessionMaintenance,
-                v1::ExiVenue::Kucoin,
-                config.route.market_type(),
-                call.rate_weight(),
-            )
-            .map_err(|_| KucoinSessionError::TokenRequest)?;
-        let response = config.rest_client.request(&call).await;
-        drop(permit);
-        // Only KuCoin's own credential code stops the session; a bare HTTP 401 or
-        // 403 without one is retried.
-        let response = response.map_err(|error| match error {
-            KucoinRestClientError::Api(failure)
-                if failure.kind == KucoinFailureKind::Authentication && failure.code.is_some() =>
-            {
-                KucoinSessionError::AuthenticationRefused(authentication_refusal(&format!(
-                    "KuCoin answered HTTP {}{}: {}",
-                    failure.http_status,
-                    crate::venue::dispatch::venue_code_text(failure.code.as_ref()),
-                    failure.message
-                )))
-            }
-            _ => KucoinSessionError::TokenRequest,
-        })?;
+        let response = config
+            .request(&call, RestWorkClass::PrivateSessionMaintenance)
+            .await?;
         let response: BulletResponse = serde_json::from_slice(&response.body)
             .map_err(|_| KucoinSessionError::TokenResponse)?;
         if response.code != "200000" || response.data.token.is_empty() {
@@ -335,7 +387,6 @@ impl SessionVenue for KucoinSession {
 
     fn open_connection(&mut self, requests: &mut Vec<Request<String>>) -> Result<(), Self::Error> {
         self.next_request_id = 1;
-        self.active_topic_keys = self.active_topics.iter().cloned().collect();
         self.send_controls(requests, true, self.active_topics.clone());
         Ok(())
     }
@@ -346,25 +397,8 @@ impl SessionVenue for KucoinSession {
         _queued: &mut mpsc::Receiver<KucoinSessionCommand>,
         requests: &mut Vec<Request<String>>,
     ) -> Result<Option<String>, Self::Error> {
-        match command {
-            KucoinSessionCommand::Subscribe { topics } => {
-                let topics = dedupe_topics(topics, KucoinWsTopic::clone)
-                    .into_iter()
-                    .filter(|topic| self.active_topic_keys.insert(topic.clone()))
-                    .collect::<Vec<_>>();
-                self.active_topics.extend(topics.iter().cloned());
-                self.send_controls(requests, true, topics);
-            }
-            KucoinSessionCommand::Unsubscribe { topics } => {
-                let topics = dedupe_topics(topics, KucoinWsTopic::clone)
-                    .into_iter()
-                    .filter(|topic| self.active_topic_keys.remove(topic))
-                    .collect::<Vec<_>>();
-                let keys = &self.active_topic_keys;
-                self.active_topics.retain(|topic| keys.contains(topic));
-                self.send_controls(requests, false, topics);
-            }
-        }
+        let (subscribe, changed) = self.change(command);
+        self.send_controls(requests, subscribe, changed);
         Ok(None)
     }
 
@@ -401,4 +435,70 @@ impl SessionVenue for KucoinSession {
             KucoinControlFrame::Data => Control::Data,
         })
     }
+}
+
+impl crate::venue::rotation::ScheduledSession for KucoinSession {
+    const LIFETIME: Duration = TOKEN_REFRESH_INTERVAL;
+    const LEAD: Duration = Duration::from_secs(60);
+
+    fn route(&self) -> crate::venue::public_seam::PublicWsRoute {
+        super::public_adapter::public_route(self.config.route)
+    }
+
+    fn candidate(&self, epoch: u64) -> Self {
+        let mut next = self.clone();
+        next.config.first_connection_epoch = epoch;
+        next
+    }
+
+    fn subscriptions(&self) -> Vec<String> {
+        self.active_topics
+            .iter()
+            .map(KucoinWsTopic::subscription_id)
+            .collect()
+    }
+
+    fn apply(&mut self, command: Self::Command) -> (bool, Vec<String>) {
+        let (subscribe, changed) = self.change(command);
+        (
+            subscribe,
+            changed.iter().map(KucoinWsTopic::subscription_id).collect(),
+        )
+    }
+
+    fn snapshot(
+        &self,
+        delta: v1::FeedKey,
+    ) -> impl std::future::Future<Output = Option<u64>> + Send + 'static {
+        seed(self.config.clone(), delta)
+    }
+}
+
+// A trial reads through the ordinary snapshot plan and charges the same
+// authority and IP pool. No snapshot or error is sent to the public hub.
+async fn seed(config: KucoinSessionConfig, delta: v1::FeedKey) -> Option<u64> {
+    use super::{KucoinHttpMethod, KucoinParameterValue, VENUE};
+    use crate::venue::supplement_seam::SupplementVenue;
+    use crate::venue::RawVenueFrame;
+    let feed = VENUE.depth_snapshot_feed(&delta).ok()?;
+    let epoch = config.first_connection_epoch;
+    let plan = VENUE
+        .plan(config.rest_client.endpoints(), feed.clone(), epoch, 0)
+        .ok()?;
+    let call = super::execution::public_call(
+        plan.url.path(),
+        KucoinHttpMethod::Get,
+        plan.market_type,
+        plan.url
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), KucoinParameterValue::Text(v.into_owned())))
+            .collect(),
+        plan.weight,
+    );
+    let response = config.request(&call, call.work_class()).await.ok()?;
+    let now = crate::clock::receive_timestamp_now().ok()?;
+    let frame =
+        RawVenueFrame::new(plan.venue, plan.market_type, epoch, &now, &response.body).ok()?;
+    let events = VENUE.decode(frame, None, &feed).ok()?;
+    events.first()?.contract().source_sequence_last
 }

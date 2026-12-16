@@ -1118,7 +1118,7 @@ fn safe_path_selector(value: &str) -> Result<&str, KucoinExecutionCodecError> {
     .ok_or(KucoinExecutionCodecError::InvalidPathSelector)
 }
 
-fn public_call(
+pub(super) fn public_call(
     path: &str,
     method: KucoinHttpMethod,
     market: v1::MarketType,

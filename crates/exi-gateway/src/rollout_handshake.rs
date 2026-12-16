@@ -11,6 +11,7 @@ use crate::demand::DemandManager;
 use crate::market_hub::MarketStreamHub;
 use crate::{SequencedMarketEvent, UnsequencedMarketEvent};
 use exi_contract::v1;
+use exi_venues::venue::continuity::venue_key_prefix;
 use prost::Message;
 use serde::Deserialize;
 use std::collections::VecDeque;
@@ -796,56 +797,6 @@ impl Rule {
         } else {
             Self::Matched
         }
-    }
-}
-
-/// The comparison key's cheap form: a trade's id, a final candle's open time,
-/// or a shared venue sequence. `None` means the whole content must be encoded.
-fn venue_key_prefix(event: &v1::NormalizedMarketEvent, shares: bool) -> Option<Vec<u8>> {
-    use v1::normalized_event_payload::Payload;
-
-    match event
-        .payload
-        .as_ref()
-        .and_then(|payload| payload.payload.as_ref())
-    {
-        // A trade's id first: one venue sequence can carry several trades.
-        Some(Payload::Trade(trade)) if trade.trade_id.is_some() => {
-            let id = trade.trade_id.as_deref().unwrap_or_default();
-            let mut key = Vec::with_capacity(1 + id.len());
-            key.push(b't');
-            key.extend(id.as_bytes());
-            Some(key)
-        }
-        Some(Payload::Kline(kline)) if kline.is_final == Some(true) => {
-            // Encode into the key's own buffer: a separate encoded timestamp
-            // would be a second allocation for the same bytes.
-            let mut key =
-                Vec::with_capacity(1 + kline.open_time.as_ref().map_or(0, Message::encoded_len));
-            key.push(b'k');
-            if let Some(open_time) = &kline.open_time {
-                open_time
-                    .encode(&mut key)
-                    .expect("encoding into a Vec cannot fail");
-            }
-            Some(key)
-        }
-        _ if event.source_sequence_first.is_some()
-            && event.source_sequence_last.is_some()
-            && shares =>
-        {
-            let mut key = Vec::with_capacity(17);
-            key.push(b's');
-            key.extend(
-                event
-                    .source_sequence_first
-                    .unwrap_or_default()
-                    .to_be_bytes(),
-            );
-            key.extend(event.source_sequence_last.unwrap_or_default().to_be_bytes());
-            Some(key)
-        }
-        _ => None,
     }
 }
 

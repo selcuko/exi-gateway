@@ -20,7 +20,7 @@ const FUTURES_ROUTE: PublicWsRoute = PublicWsRoute {
     market: v1::MarketType::Futures,
     label: "Kucoin(Futures)",
 };
-fn public_route(route: super::KucoinWsRoute) -> PublicWsRoute {
+pub(super) fn public_route(route: super::KucoinWsRoute) -> PublicWsRoute {
     match route {
         super::KucoinWsRoute::Spot => SPOT_ROUTE,
         super::KucoinWsRoute::Futures => FUTURES_ROUTE,

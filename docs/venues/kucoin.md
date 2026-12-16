@@ -5,6 +5,31 @@ spot, cross margin and funding wallets. Futures execution is unsupported; UTA
 private accounts and other product lanes are unsupported. The implementation
 is under `crates/exi-venues/src/venue/kucoin/`.
 
+## Public spot renewal trial
+
+The public session retires at 23 hours. The standalone `kucoin::run_shadow`
+entry point opens one candidate a minute before retirement. The caller keeps
+the standalone signal true only while no process succession is underway.
+Losing that signal cancels the candidate and any outstanding snapshot reads.
+The gateway continues to use the ordinary session driver. Only the incumbent
+sends events to the consumer, including the connection end at retirement.
+
+The shared rotation driver mirrors demand and checks acknowledged topics.
+It compares every candidate observation with the corresponding suffix of the
+incumbent stream. Trades must agree on native ID, economics, source time and
+sequence, including the number and order of repeats. A depth comparison
+requires a fresh [snapshot](#depth) and a matching sequence of deltas that
+continues past it. A quiet topic, missing seed or unsupported family stays
+unproved. Withdrawing and readmitting a topic ends the comparison so a late
+acknowledgement cannot prove the new subscription.
+
+The trial admits at most 4 MiB of data frames and 8,192 frames across both
+sockets in the overlap. Its report counts input bytes, snapshot attempts,
+decoded seeds and matched topics. A refusal, overflow or connection failure
+ends the comparison without interrupting the incumbent. The candidate uses
+the same token authority and rate pool. The trial adds one token request and
+at most one full snapshot request per active depth topic with candidate data.
+
 ## Live candles
 
 KuCoin's spot and futures candle topics never mark a candle final. EXI

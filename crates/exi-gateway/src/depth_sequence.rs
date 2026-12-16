@@ -2,6 +2,7 @@
 //! book. Nothing here drops or reorders an event.
 
 use exi_contract::v1;
+use exi_venues::venue::continuity::sequence_range_bridges;
 use exi_venues::venue::declaration::{DepthContinuity, DepthSequence, StaleDeltaRule};
 use exi_venues::venue_registry::find_declaration;
 
@@ -110,10 +111,4 @@ fn depth_rules(instrument: &v1::InstrumentIdentity) -> DepthSequence {
         .and_then(find_declaration)
         .and_then(|declaration| declaration.market(market))
         .map_or(DepthSequence::PLAIN, |market| market.depth)
-}
-
-fn sequence_range_bridges(previous: u64, first: u64, last: u64) -> bool {
-    previous
-        .checked_add(1)
-        .is_some_and(|expected| first <= expected && expected <= last)
 }

@@ -28,6 +28,15 @@ no_budget = "Protocol handling inside its caller's work; no scenario counts its 
 members = ["exi_venues::venue::connection::*"]
 
 [[unit]]
+id = "G04.venue.continuity"
+name = "Venue identity and depth continuity across connections"
+category = "wire-protocol"
+hot = true
+risk = "high"
+no_budget = "The book and handover scenarios include comparison costs in their caller's work."
+members = ["exi_venues::venue::continuity::*"]
+
+[[unit]]
 id = "G04.venue.decoder"
 name = "Shared venue decoder"
 category = "mapping-encoding"
@@ -88,6 +97,14 @@ hot = true
 risk = "high"
 no_budget = "Protocol handling inside its caller's work; no scenario counts its requests or allocations apart from the caller's."
 members = ["exi_venues::venue::public_session::*"]
+
+[[unit]]
+id = "G04.venue.rotation"
+name = "Scheduled public session overlap and shadow observation"
+category = "io-orchestration"
+hot = false
+risk = "high"
+members = ["exi_venues::venue::rotation::*"]
 
 [[unit]]
 id = "G04.venue.schema"

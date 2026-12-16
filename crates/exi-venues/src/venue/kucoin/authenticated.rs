@@ -354,6 +354,10 @@ impl KucoinRestClient {
         })
     }
 
+    pub(super) fn endpoints(&self) -> &VenueEndpoints {
+        &self.builder.endpoints
+    }
+
     pub fn base_url(&self, market_type: v1::MarketType) -> &Url {
         self.builder.base_url(market_type)
     }
