@@ -258,12 +258,11 @@ pub fn decode(
             let record = global_response::order(&row, scope, uid, observed, namespaces)?;
             let time = record
                 .source_time
-                .clone()
                 .ok_or(ProtocolError::Missing("last_update_timestamp"))?;
             let id: String = protocol::read(&row, "order_id")?;
             Ok::<_, ProtocolError>(DecodedPrivateEvent {
                 market_type: v1::MarketType::Futures,
-                source_timestamp: time.clone(),
+                source_timestamp: time,
                 source_sequence: None,
                 venue_event_id: format!("{id}:{}", time.epoch_value),
                 payload: v1::PrivateEventPayload {
@@ -276,11 +275,11 @@ pub fn decode(
             let event = (|| {
                 global_response::check_account(&row, uid)?;
                 let record = super::native_orders::record(&row, scope, true, observed)?;
-                let time = record.source_time.clone().expect("decoded source time");
+                let time = record.source_time.expect("decoded source time");
                 let id: String = protocol::read(&row, "order_id")?;
                 Ok::<_, ProtocolError>(DecodedPrivateEvent {
                     market_type: v1::MarketType::Futures,
-                    source_timestamp: time.clone(),
+                    source_timestamp: time,
                     source_sequence: None,
                     venue_event_id: format!("{id}:conditional:{}", time.epoch_value),
                     payload: v1::PrivateEventPayload {
@@ -298,7 +297,6 @@ pub fn decode(
             let fill = global_response::fill(&row, uid, namespaces)?;
             let time = fill
                 .transact_time
-                .clone()
                 .ok_or(ProtocolError::Missing("timestamp"))?;
             Ok::<_, ProtocolError>(DecodedPrivateEvent {
                 market_type: v1::MarketType::Futures,

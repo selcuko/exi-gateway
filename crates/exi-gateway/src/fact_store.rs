@@ -1732,10 +1732,7 @@ impl FactStore {
             original_size,
             price: stored.price.clone(),
             execution_constraint: stored.execution_constraint.map(i32::from),
-            expires_at: stored
-                .source_fact
-                .as_ref()
-                .and_then(|fact| fact.expires_at.clone()),
+            expires_at: stored.source_fact.as_ref().and_then(|fact| fact.expires_at),
             executed_quantity,
             cumulative_quote_quantity,
             state: stored.state as i32,
@@ -1746,7 +1743,7 @@ impl FactStore {
             terminal_at: stored
                 .source_fact
                 .as_ref()
-                .and_then(|fact| fact.terminal_at.clone()),
+                .and_then(|fact| fact.terminal_at),
             terminal_time_absence: stored
                 .source_fact
                 .as_ref()
@@ -1757,15 +1754,12 @@ impl FactStore {
                 v1::TimestampKind::Producer,
             )),
             source_time: match &stored.source_fact {
-                Some(fact) => fact.source_time.clone(),
+                Some(fact) => fact.source_time,
                 None => stored
                     .source_time
                     .as_ref()
                     .zip(stored.source_time_kind)
-                    .map(|(value, kind)| v1::Timestamp {
-                        kind,
-                        ..value.clone()
-                    }),
+                    .map(|(value, kind)| v1::Timestamp { kind, ..*value }),
             },
             namespace: Some(stored.namespace.clone()),
             freshness: None,
@@ -3060,7 +3054,7 @@ impl FactStore {
                 &timestamp_from_offset(row.get("transact_time"))?,
                 v1::TimestampKind::SourceTransaction,
             )),
-            None => Ok(initial_start.clone()),
+            None => Ok(*initial_start),
         }
     }
 

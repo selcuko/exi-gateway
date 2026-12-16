@@ -1142,7 +1142,7 @@ async fn supplement_epochs_follow_periodic_interest_and_keep_requests_shared() {
             v1::FeedParameters::default(),
         )),
         conflatable: false,
-        refresh_interval: Some(interval.clone()),
+        refresh_interval: Some(interval),
         open_span_candle: false,
     };
     let mut cadence = explicit.clone();

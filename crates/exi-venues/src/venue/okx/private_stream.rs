@@ -138,7 +138,6 @@ impl OkxPrivateFrameDecoder {
                             })?;
                             let source_time = record
                                 .source_time
-                                .clone()
                                 .ok_or(OkxPrivateStreamDecodeError::Missing("algo source time"))?;
                             let market = v1::MarketType::try_from(
                                 record

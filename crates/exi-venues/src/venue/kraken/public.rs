@@ -381,7 +381,7 @@ impl KrakenFrameDecoder {
                         BookState {
                             retained_depth: Some(retained),
                             levels,
-                            point: NativeBookPoint::new(frame, vec![timestamp.clone()], None),
+                            point: NativeBookPoint::new(frame, vec![timestamp], None),
                             bid_checksum_digits,
                             ask_checksum_digits,
                         },
@@ -470,7 +470,7 @@ impl KrakenFrameDecoder {
                         })
                         .is_ok();
                     if applied {
-                        state.point = NativeBookPoint::new(frame, vec![timestamp.clone()], None);
+                        state.point = NativeBookPoint::new(frame, vec![timestamp], None);
                     }
                     applied
                 };
@@ -759,7 +759,7 @@ fn decode_spot_ohlc(
                     trade_count: Some(required_u32(&candle, "trades")?),
                     // Spot OHLC updates have no final marker; history confirms closes.
                     is_final: Some(false),
-                    open_time: Some(open_time.clone()),
+                    open_time: Some(open_time),
                     close_time: Some(close_time),
                 }),
                 &[open_time],
@@ -822,7 +822,7 @@ fn decode_futures_ticker(
                 mark_price: Some(mark_price),
                 index_price: index_price.clone(),
                 funding_rate: funding_rate.clone(),
-                next_funding_time: next_funding_time.clone(),
+                next_funding_time,
             }),
             std::slice::from_ref(&timestamp),
             None,
@@ -1020,7 +1020,7 @@ fn decode_futures_book_snapshot(
             metadata.canonical_symbol.clone(),
             BookState {
                 retained_depth: None,
-                point: NativeBookPoint::new(frame, vec![timestamp.clone()], Some(sequence)),
+                point: NativeBookPoint::new(frame, vec![timestamp], Some(sequence)),
                 levels,
                 bid_checksum_digits: BTreeMap::new(),
                 ask_checksum_digits: BTreeMap::new(),
@@ -1105,7 +1105,7 @@ fn decode_futures_book_delta(
             extended.then(|| {
                 let mut timestamps = std::mem::take(&mut state.point.venue_timestamps);
                 timestamps.clear();
-                timestamps.push(timestamp.clone());
+                timestamps.push(timestamp);
                 state.point = NativeBookPoint::new(frame, timestamps, Some(sequence));
                 previous
             })

@@ -705,7 +705,7 @@ fn reschedule_refused(
         Some(retry_after) => {
             let due =
                 tokio::time::Instant::now() + crate::demand::duration_from_contract(retry_after);
-            refused.insert(key, (due, scope.clone()));
+            refused.insert(key, (due, *scope));
         }
         None => {
             refused.remove(&key);
@@ -959,7 +959,7 @@ mod tests {
     fn lookup(registry: &CatalogRegistry, scope: &v1::CatalogScope) -> v1::ListCatalogResult {
         registry
             .list(&v1::ListCatalogRequest {
-                scope: Some(scope.clone()),
+                scope: Some(*scope),
                 ..Default::default()
             })
             .unwrap()

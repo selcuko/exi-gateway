@@ -411,7 +411,7 @@ fn decode_mark_price(
             mark_price: Some(mark_price),
             index_price: index_price.clone(),
             funding_rate: funding_rate.clone(),
-            next_funding_time: funding_time.clone(),
+            next_funding_time: funding_time,
         }),
         std::slice::from_ref(&event_time),
         None,

@@ -487,7 +487,7 @@ pub(crate) fn publish_feed_problem(
             } else {
                 v1::FeedContinuityState::Gapped as i32
             },
-            observed_at: Some(observed_at.clone()),
+            observed_at: Some(observed_at),
             problem: Some(problem.clone()),
             succession: None,
         })?;
@@ -501,7 +501,7 @@ pub(crate) fn publish_feed_problem(
                 } else {
                     v1::FeedGapRecovery::ContinueCurrent as i32
                 },
-                observed_at: Some(observed_at.clone()),
+                observed_at: Some(observed_at),
                 last_good_source_timestamp: None,
                 first_recovered_source_timestamp: None,
                 connection_epoch: Some(connection_epoch),

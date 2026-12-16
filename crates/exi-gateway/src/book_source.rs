@@ -278,7 +278,7 @@ impl SourceBook {
             ask_levels: wire_levels(levels.asks()),
             venue_timestamps: event.source_timestamps.clone(),
             venue_sequence: self.last_source_sequence,
-            source_received_at: event.receive_timestamp.clone(),
+            source_received_at: event.receive_timestamp,
             coverage: self.coverage.clone(),
             problem: None,
             observed_at: Some(observed_at),

@@ -443,7 +443,7 @@ fn decode(
             };
             Ok(DecodedPrivateEvent {
                 market_type: market,
-                source_timestamp: source_time.clone(),
+                source_timestamp: source_time,
                 source_sequence: None,
                 venue_event_id: event_id,
                 payload: v1::PrivateEventPayload {

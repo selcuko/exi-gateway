@@ -467,7 +467,7 @@ pub fn validate_public_feed_parameters(
             depth_levels,
             depth_acquisition,
             interval_token,
-            snapshot_cadence: parameters.snapshot_cadence.clone(),
+            snapshot_cadence: parameters.snapshot_cadence,
         },
     })
 }

@@ -477,8 +477,11 @@ def remove_slot_target(slot: Path, reason: str) -> None:
 def limit_space(space: Path, current: Path) -> None:
     """Give up least recently built slot targets while the root is over its cap.
 
-    The caller holds the current slot's compile lock. A slot another build
-    holds is skipped, so the next build may have to finish the clearing.
+    The caller holds the current slot's compile lock because the build is about
+    to use its target. Older slots another build holds are skipped. If no
+    other target can be given up and the root is still over its cap, the
+    current slot's target is removed last: its build starts cold rather than
+    leave the root over the cap.
     """
     while True:
         usage = space_bytes(space)
@@ -490,9 +493,7 @@ def limit_space(space: Path, current: Path) -> None:
             if not (slot / "target").exists():
                 continue
             if slot == current:
-                remove_slot_target(slot, reason)
-                cleared = True
-                break
+                continue
             with (slot / "compile.lock").open("a+") as handle:
                 try:
                     fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -501,6 +502,9 @@ def limit_space(space: Path, current: Path) -> None:
                 remove_slot_target(slot, reason)
                 cleared = True
                 break
+        if not cleared and (current / "target").exists():
+            remove_slot_target(current, reason)
+            cleared = True
         if not cleared:
             return
 

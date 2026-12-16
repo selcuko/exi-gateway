@@ -8,11 +8,14 @@ it is not a substitute for the compatibility and migration facts below.
 Every release carries one version for all of its packages. See
 [versioning](versioning.md).
 
-## 28.1.0
+## 29.0.0
 
-Compatibility: minor release from `28.0.1`. The contract adds optional fields
-and enum values; every existing field, value and meaning is unchanged, so a
-consumer built against `28.0.1` reads every answer of this release.
+Compatibility: major release from `28.0.1`. The wire contract adds optional
+fields and enum values; every existing field, value and meaning is unchanged.
+`exi-contract`'s generated Rust API moves to tonic 0.13 and prost 0.13: its
+generated traits and message types use those dependency versions, so Rust
+consumers rebuild against `exi-contract` 29. This release supersedes the
+unpublished 28.1.0 train.
 
 - `RowRefusal` gains `instrument`: the instrument the venue row states, where
   the decoder could read it before refusing. A refused open-order row makes
@@ -43,6 +46,9 @@ consumer built against `28.0.1` reads every answer of this release.
   the join drops a straddling row at or below the seed's sequence exactly as
   the venue's example does; published book levels and every other venue
   leave the field absent.
+- `exi-contract` is built with tonic 0.13.1 and prost 0.13.5; its generated
+  traits and message types use those versions. h2 0.4 replaces h2 0.3 and
+  clears RUSTSEC-2026-0258.
 - `Problem` gains `instrument`, the instrument a problem names exactly, and
   `fills_history_refusal`, a terminal refusal carrying the first instant the
   venue still serves. EXI declares each venue's documented fills-history
@@ -57,18 +63,20 @@ consumer built against `28.0.1` reads every answer of this release.
 
 This release publishes:
 
-- the `exi.v1` contract at version 28.1.0: the Protobuf sources, the
+- the `exi.v1` contract at version 29.0.0: the Protobuf sources, the
   descriptor `exi_v1_descriptor.bin` and its SHA-256 digests;
 - the `exi-contract` and `exi-syntax` crates on crates.io;
 - the `exi` Python SDK on PyPI, whose modules import as `exi` and `exi.v1`;
 - the server binaries `exi` and `exi-healthcheck`.
 
-Consumer action: no change is required. A consumer that reads `RowRefusal`
-can attribute a refused row to the instrument the venue stated instead of
-treating the whole wallet as incomplete, and a consumer that reads
-`OrderRecord` can recognize `RPI` and `GTD` (with `expires_at`) orders.
-A consumer that reads depth deltas can also see each KuCoin spot row's own
-sequence in `DepthLevel.source_sequence`.
+Consumer action: consumers move to 29, because `GetIdentity` requires a
+matching major. Rebuild Rust consumers against `exi-contract` 29 and its
+tonic 0.13 and prost 0.13 types; the wire additions need no message-shape
+migration. A consumer that reads `RowRefusal` can attribute a refused row to
+the instrument the venue stated instead of treating the whole wallet as
+incomplete, and a consumer that reads `OrderRecord` can recognize `RPI` and
+`GTD` (with `expires_at`) orders. A consumer that reads depth deltas can also
+see each KuCoin spot row's own sequence in `DepthLevel.source_sequence`.
 
 ## 28.0.1
 

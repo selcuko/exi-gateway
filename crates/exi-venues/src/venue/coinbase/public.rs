@@ -97,7 +97,7 @@ impl Decoder {
                     let mut asks = Vec::new();
                     let mut book_bids = Vec::new();
                     let mut book_asks = Vec::new();
-                    let mut timestamps = vec![time.clone()];
+                    let mut timestamps = vec![time];
                     for update in updates {
                         let side = protocol::text(&update, "side")?;
                         let event_time = protocol::text(&update, "event_time")?;
@@ -199,7 +199,7 @@ impl Decoder {
                             v1::SourceChannel::CoinbaseLevel2,
                             empty_parameters(),
                             v1::normalized_event_payload::Payload::Bbo(bbo),
-                            &[time.clone()],
+                            &[time],
                             Some(sequence),
                         )?);
                     }
@@ -253,7 +253,7 @@ impl Decoder {
                                 v1::SourceChannel::CoinbaseTicker,
                                 empty_parameters(),
                                 v1::normalized_event_payload::Payload::TickerStats(stats),
-                                &[time.clone()],
+                                &[time],
                                 Some(sequence),
                             )?);
                         }
@@ -275,7 +275,7 @@ impl Decoder {
                             v1::normalized_event_payload::Payload::Kline(candle_payload(
                                 &candle, "5m", start, 300_000, "volume", None,
                             )?),
-                            &[time.clone()],
+                            &[time],
                             Some(sequence),
                         )?);
                     }
@@ -456,7 +456,7 @@ impl Decoder {
                         v1::SourceChannel::CoinbaseGlobalTicker,
                         empty_parameters(),
                         v1::normalized_event_payload::Payload::Bbo(bbo),
-                        &[time.clone()],
+                        &[time],
                         None,
                     )?);
                 }
@@ -473,7 +473,7 @@ impl Decoder {
                                 open_interest_quote: None,
                             },
                         ),
-                        &[time.clone()],
+                        &[time],
                         None,
                     )?);
                 }
@@ -489,7 +489,7 @@ impl Decoder {
                             funding_rate: None,
                             next_funding_time: None,
                         }),
-                        &[time.clone()],
+                        &[time],
                         None,
                     )?);
                 }
@@ -502,7 +502,7 @@ impl Decoder {
                         v1::normalized_event_payload::Payload::IndexPrice(v1::IndexPricePayload {
                             index_price: Some(index),
                         }),
-                        &[time.clone()],
+                        &[time],
                         None,
                     )?);
                 }
@@ -519,7 +519,7 @@ impl Decoder {
                                 funding_time: None,
                             },
                         ),
-                        &[time.clone()],
+                        &[time],
                         None,
                     )?);
                 }

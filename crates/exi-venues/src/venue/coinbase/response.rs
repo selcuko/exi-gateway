@@ -84,7 +84,7 @@ pub fn order(
     // last_update_time means last fill or creation; it cannot date a cancel,
     // expiry or rejection transition.
     let source_time = if terminal_reason.is_some() {
-        terminal_at.clone()
+        terminal_at
     } else {
         let time: Option<String> = protocol::optional(row, "last_update_time")?;
         time.as_deref()

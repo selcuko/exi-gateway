@@ -86,8 +86,8 @@ impl<'a> Query<'a> {
                     });
                 }
                 Ok(v1::PrivateHistoryContinuation {
-                    start_time: Some(self.start.clone()),
-                    end_time_exclusive: Some(self.end.clone()),
+                    start_time: Some(*self.start),
+                    end_time_exclusive: Some(*self.end),
                     query_fingerprint_sha256: self.fingerprint.clone(),
                     native_cursor: cursor.into_bytes(),
                     boundary_native_ids: vec![],
@@ -281,8 +281,8 @@ pub(super) fn spot_page<'a>(
             q.continuation
                 .cloned()
                 .unwrap_or_else(|| v1::PrivateHistoryContinuation {
-                    start_time: Some(q.start.clone()),
-                    end_time_exclusive: Some(q.end.clone()),
+                    start_time: Some(*q.start),
+                    end_time_exclusive: Some(*q.end),
                     query_fingerprint_sha256: q.fingerprint.clone(),
                     ..Default::default()
                 });

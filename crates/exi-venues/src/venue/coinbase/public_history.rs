@@ -233,7 +233,7 @@ async fn trades(
         };
         let id = v1::HistoricalRecordIdentity {
             native_id: native_id.clone(),
-            source_time: Some(time.clone()),
+            source_time: Some(time),
             native_sequence: sequence,
         };
         let t = timestamp_scalar(&time);
@@ -271,8 +271,8 @@ async fn trades(
             ));
         }
         let mut continuation = v1::HistoricalPageContinuation {
-            start_time: Some(start.clone()),
-            end_time_exclusive: Some(end.clone()),
+            start_time: Some(*start),
+            end_time_exclusive: Some(*end),
             query_fingerprint_sha256: request.query_fingerprint(),
             ..Default::default()
         };
@@ -377,7 +377,7 @@ fn trade(
             asset: Some(instrument.base.clone()),
         }),
         taker_side: Some(side as i32),
-        receive_time: Some(received.clone()),
+        receive_time: Some(*received),
         ..Default::default()
     };
     record.validate_contract()?;

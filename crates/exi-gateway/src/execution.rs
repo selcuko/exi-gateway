@@ -966,7 +966,7 @@ impl ExecutionRuntime {
                 if let Some(v1::operation_failure::Failure::NotFound(fact)) =
                     failure.failure.as_mut()
                 {
-                    fact.observed_at = absent.observed_at.clone();
+                    fact.observed_at = absent.observed_at;
                 }
                 v1::place_order_result::Outcome::Failure(Box::new(failure))
             }
@@ -1525,7 +1525,7 @@ impl ExecutionRuntime {
             .as_ref()
             .ok_or(ExecutionRuntimeError::Internal)?;
         let observed_at = producer_timestamp_now()?;
-        record.observed_at = Some(observed_at.clone());
+        record.observed_at = Some(observed_at);
         let problem = runtime
             .private
             .observe_fact(
@@ -1536,7 +1536,7 @@ impl ExecutionRuntime {
                         record.clone(),
                     ))),
                 },
-                record.source_time.clone(),
+                record.source_time,
             )
             .await
             .map(FactRecordProblem::into_problem);
@@ -1734,7 +1734,7 @@ impl ExecutionRuntime {
                                 fill.clone(),
                             ))),
                         },
-                        fill.transact_time.clone(),
+                        fill.transact_time,
                     )
                     .await
                 {
@@ -2320,7 +2320,7 @@ impl ExecutionRuntime {
                                 fill.clone(),
                             ))),
                         },
-                        fill.transact_time.clone(),
+                        fill.transact_time,
                     )
                     .await
                 {
@@ -2341,7 +2341,7 @@ impl ExecutionRuntime {
                                     ),
                                 ),
                             },
-                            entry.trade_time.clone().or(entry.sequence_time.clone()),
+                            entry.trade_time.or(entry.sequence_time),
                         )
                         .await
                     {
@@ -2578,8 +2578,8 @@ impl ExecutionRuntime {
         let mut batch = v1::FillsWindowBatch {
             account_scope: request.account_scope.clone(),
             instrument: request.instrument.clone(),
-            start_time: request.start_time.clone(),
-            end_time_exclusive: request.end_time_exclusive.clone(),
+            start_time: request.start_time,
+            end_time_exclusive: request.end_time_exclusive,
             freshness: Some(Box::new(freshness)),
             native_entries_only,
             refused_rows: venue_refused_rows,
@@ -2690,8 +2690,8 @@ impl ExecutionRuntime {
         sender: &tokio::sync::mpsc::Sender<v1::FundingIncomeItem>,
     ) -> Result<v1::FundingIncomeItem, ExecutionRuntimeError> {
         let instrument = request.instrument.clone();
-        let start_time = request.start_time.clone();
-        let end_time_inclusive = request.end_time_inclusive.clone();
+        let start_time = request.start_time;
+        let end_time_inclusive = request.end_time_inclusive;
         let reply = self
             .execute(client, ExecutionCall::GetFundingIncome(request))
             .await?;

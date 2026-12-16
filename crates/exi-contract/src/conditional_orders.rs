@@ -241,8 +241,8 @@ impl ValidateContract for v1::ConditionalOrderRecord {
             selector: self.selector.clone(),
             native_status: self.native_status.clone(),
             child_orders: self.child_orders.clone(),
-            observed_at: self.observed_at.clone(),
-            source_time: self.source_time.clone(),
+            observed_at: self.observed_at,
+            source_time: self.source_time,
             venue_assigns_child_client_ids: None,
             parent_client_conditional_id: self.parent_client_conditional_id.clone(),
         }

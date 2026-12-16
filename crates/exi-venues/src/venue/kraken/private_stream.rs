@@ -402,7 +402,7 @@ fn decode_spot_balances(
             asset,
             patch: Some(v1::PrivateBalancePatch {
                 total_balance: Some(decimal_field(row, "balance")?),
-                source_time: Some(timestamp.clone()),
+                source_time: Some(timestamp),
                 ..Default::default()
             }),
         };
@@ -429,7 +429,7 @@ fn decode_spot_balances(
                 native_kind: kind.to_owned(),
                 asset: asset(text(row, "asset")?)?,
                 signed_amount: Some(decimal_field(row, "amount")?),
-                source_time: Some(time.clone()),
+                source_time: Some(time),
                 order_id: None,
                 transfer_id: if kind == "transfer" {
                     optional_text(row, "ref_id")?.map(str::to_owned)
@@ -514,7 +514,7 @@ fn decode_futures_fills(
             commission: Some(commission),
             commission_asset: fee_asset.clone(),
             is_maker: Some(is_maker),
-            transact_time: Some(timestamp.clone()),
+            transact_time: Some(timestamp),
             rebate: rebate.clone(),
             rebate_asset: rebate.map(|_| fee_asset),
             realized_pnl: realized_pnl.clone(),
@@ -582,7 +582,7 @@ fn decode_futures_orders(
         )?;
         let event = decoded_event(
             v1::MarketType::Futures,
-            facts.update_time.clone(),
+            facts.update_time,
             None,
             format!("order:{exchange_order_id}"),
             v1::private_event_payload::Payload::Order(Box::new(record)),
@@ -641,7 +641,7 @@ fn decode_futures_orders(
         )?;
         Ok(RowOutcome::Event(Box::new(decoded_event(
             v1::MarketType::Futures,
-            facts.update_time.clone(),
+            facts.update_time,
             None,
             format!("order:{exchange_order_id}"),
             v1::private_event_payload::Payload::Order(Box::new(record)),
@@ -677,7 +677,7 @@ fn order_record(
         executed_quantity: Some(filled.clone()),
         cumulative_quote_quantity,
         cumulative_quote_quantity_origin,
-        source_time: Some(facts.update_time.clone()),
+        source_time: Some(facts.update_time),
         ..Default::default()
     };
     OrderProvenance::new(
@@ -688,7 +688,7 @@ fn order_record(
     .with_venue_cumulative_filled_quantity(filled.clone())
     .with_terminal_at(v1::Timestamp {
         kind: v1::TimestampKind::SourceEvent as i32,
-        ..facts.update_time.clone()
+        ..facts.update_time
     })
     .apply(&mut record)?;
     Ok(record)
@@ -767,14 +767,14 @@ fn decode_futures_positions(
                 .map(|value| parse_venue_decimal(value.to_string().as_bytes()))
                 .transpose()?,
             margin_mode: leverage.map(|_| v1::MarginMode::Isolated as i32),
-            update_time: Some(timestamp.clone()),
+            update_time: Some(timestamp),
 
             freshness: None,
         };
         position.validate_contract()?;
         Ok(RowOutcome::Event(Box::new(decoded_event(
             v1::MarketType::Futures,
-            timestamp.clone(),
+            timestamp,
             Some(sequence),
             format!("position:{canonical_symbol}:{sequence}"),
             v1::private_event_payload::Payload::PositionUpdate(v1::PrivatePositionUpdate {
@@ -1189,7 +1189,7 @@ fn append_spot_conditionals(
                     epoch_ms_now()?,
                     v1::TimestampKind::Producer,
                 )),
-                source_time: Some(time.clone()),
+                source_time: Some(time),
             };
             record.validate_contract()?;
             if parent.is_none() {
@@ -1261,7 +1261,7 @@ fn append_futures_conditionals(
                     epoch_ms_now()?,
                     v1::TimestampKind::Producer,
                 )),
-                source_time: Some(time.clone()),
+                source_time: Some(time),
             };
             record.validate_contract()?;
             let event = decoded_event(

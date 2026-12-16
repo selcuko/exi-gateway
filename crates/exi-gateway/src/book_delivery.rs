@@ -1,7 +1,7 @@
 //! Per-view book delivery. Ordinary snapshots coalesce; loss of continuity
 //! cannot disappear behind a later recovery while a subscriber is rate limited.
 
-// tonic 0.11 Status is unboxed (176 bytes).
+// tonic's Status is unboxed (176 bytes).
 #![allow(clippy::result_large_err)]
 
 use exi_contract::{book_publish_interval_ns, v1, ValidateContract};
@@ -249,10 +249,10 @@ fn view_item(item: &v1::BookStreamItem, levels_per_side: Option<usize>) -> v1::B
             ask_levels: snapshot.ask_levels.iter().take(levels).cloned().collect(),
             venue_timestamps: snapshot.venue_timestamps.clone(),
             venue_sequence: snapshot.venue_sequence,
-            source_received_at: snapshot.source_received_at.clone(),
+            source_received_at: snapshot.source_received_at,
             coverage: snapshot.coverage.clone(),
             problem: snapshot.problem.clone(),
-            observed_at: snapshot.observed_at.clone(),
+            observed_at: snapshot.observed_at,
             resync_count: snapshot.resync_count,
         })),
     }

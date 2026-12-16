@@ -712,11 +712,11 @@ impl OverflowInstrument {
     /// names the older fact.
     fn merge_queued(&mut self, queued: &QueuedInstrument) {
         if older(queued.oldest_time.as_ref(), self.oldest_time.as_ref()) {
-            self.oldest_time = queued.oldest_time.clone();
+            self.oldest_time = queued.oldest_time;
             self.oldest = queued.oldest.clone();
         }
         if older(queued.earliest.as_ref(), self.earliest.as_ref()) {
-            self.earliest = queued.earliest.clone();
+            self.earliest = queued.earliest;
         }
         self.native_entries_only &= queued.native_entries_only;
         self.from_queue = true;
@@ -727,9 +727,9 @@ impl OverflowInstrument {
         Self {
             selection: queued.selection.clone(),
             last_ms: 0,
-            oldest_time: queued.oldest_time.clone(),
+            oldest_time: queued.oldest_time,
             oldest: queued.oldest.clone(),
-            earliest: queued.earliest.clone(),
+            earliest: queued.earliest,
             native_entries_only: queued.native_entries_only,
             restored: false,
             from_queue: true,
@@ -768,10 +768,8 @@ fn capped_size(payload: &v1::private_event_payload::Payload) -> Option<usize> {
 fn fact_time(payload: &v1::private_event_payload::Payload) -> Option<v1::Timestamp> {
     use v1::private_event_payload::Payload;
     match payload {
-        Payload::Fill(fill) => fill.transact_time.clone(),
-        Payload::NativeExecutionEntry(entry) => {
-            entry.trade_time.clone().or(entry.sequence_time.clone())
-        }
+        Payload::Fill(fill) => fill.transact_time,
+        Payload::NativeExecutionEntry(entry) => entry.trade_time.or(entry.sequence_time),
         _ => None,
     }
 }
@@ -1196,7 +1194,7 @@ impl SourceState {
                 );
                 let mut changed = was_native != queued.native_entries_only;
                 if older(time.as_ref(), queued.oldest_time.as_ref()) {
-                    queued.oldest_time = time.clone();
+                    queued.oldest_time = time;
                     queued.oldest = fact_name(scope, payload);
                     changed = true;
                 }
@@ -1210,7 +1208,7 @@ impl SourceState {
                 self.overflow.queued.push(QueuedInstrument {
                     selection,
                     count: 1,
-                    earliest: time.clone(),
+                    earliest: time,
                     oldest_time: time,
                     oldest: fact_name(scope, payload),
                     native_entries_only: matches!(
@@ -1300,7 +1298,7 @@ impl SourceState {
                 );
                 let oldest = older(time.as_ref(), instrument.oldest_time.as_ref());
                 if oldest {
-                    instrument.oldest_time = time.clone();
+                    instrument.oldest_time = time;
                     instrument.oldest = fact_name(scope, payload);
                 }
                 let earliest = older(time.as_ref(), instrument.earliest.as_ref());
@@ -1313,7 +1311,7 @@ impl SourceState {
                 self.overflow.instruments.push(OverflowInstrument {
                     selection: selection.clone(),
                     last_ms: now,
-                    oldest_time: time.clone(),
+                    oldest_time: time,
                     oldest: fact_name(scope, payload),
                     earliest: time,
                     native_entries_only: matches!(
@@ -1387,7 +1385,7 @@ async fn record_fact(
     })?;
     let written = match payload {
         v1::private_event_payload::Payload::Order(record) => {
-            let observed_at = record.observed_at.clone().unwrap_or(observed_at);
+            let observed_at = record.observed_at.unwrap_or(observed_at);
             return store
                 .upsert_venue_order(record, &observed_at)
                 .await
@@ -2280,7 +2278,7 @@ impl PrivateAccountService {
         }
         let mut unavailable = None;
         for fill in window.fills {
-            let source_time = fill.transact_time.clone();
+            let source_time = fill.transact_time;
             let observed = self
                 .observe_fact(
                     scope.clone(),
@@ -2296,7 +2294,7 @@ impl PrivateAccountService {
             }
         }
         for entry in window.native_entries {
-            let source_time = entry.trade_time.clone().or(entry.sequence_time.clone());
+            let source_time = entry.trade_time.or(entry.sequence_time);
             let observed = self
                 .observe_fact(
                     scope.clone(),

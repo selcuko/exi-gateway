@@ -1024,7 +1024,6 @@ impl PublicSupplementCache {
             .cloned();
         let receive_timestamp = contract
             .receive_timestamp
-            .clone()
             .ok_or(PublicSupplementCacheError::MissingReceiveTimestamp)?;
         let mut state = self
             .state
@@ -1034,7 +1033,7 @@ impl PublicSupplementCache {
             Some(v1::normalized_event_payload::Payload::FundingRate(value)) => {
                 let snapshot = v1::FundingRateSnapshot {
                     value: Some(value.clone()),
-                    source_timestamp: source_timestamp.clone(),
+                    source_timestamp,
                     receive_timestamp: Some(receive_timestamp),
                     settlement_interval: None,
                 };
@@ -1046,7 +1045,7 @@ impl PublicSupplementCache {
             Some(v1::normalized_event_payload::Payload::OpenInterest(value)) => {
                 let snapshot = v1::OpenInterestSnapshot {
                     value: Some(value.clone()),
-                    source_timestamp: source_timestamp.clone(),
+                    source_timestamp,
                     receive_timestamp: Some(receive_timestamp),
                 };
                 snapshot.validate_contract()?;

@@ -677,7 +677,7 @@ impl MarketStreamHub {
                             connection_epoch,
                             state: v1::FeedConnectionState::Connected as i32,
                             continuity: v1::FeedContinuityState::Continuous as i32,
-                            observed_at: Some(observed_at.clone()),
+                            observed_at: Some(*observed_at),
                             problem: None,
                             succession: Some(Box::new(rollout_handshake)),
                         },
@@ -714,7 +714,7 @@ impl MarketStreamHub {
                                 } else {
                                     v1::FeedContinuityState::Gapped as i32
                                 },
-                                observed_at: Some(observed_at.clone()),
+                                observed_at: Some(*observed_at),
                                 problem: Some(crate::rollout_handshake::unjoined_problem()),
                                 succession: None,
                             },
@@ -731,7 +731,7 @@ impl MarketStreamHub {
                         } else {
                             v1::FeedGapRecovery::ContinueCurrent as i32
                         },
-                        observed_at: Some(observed_at.clone()),
+                        observed_at: Some(*observed_at),
                         last_good_source_timestamp: None,
                         first_recovered_source_timestamp: None,
                         connection_epoch,

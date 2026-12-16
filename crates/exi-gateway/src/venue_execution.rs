@@ -1284,7 +1284,6 @@ impl NativeVenueExecution {
         let start = match named {
             Some(request) => request
                 .start_time
-                .clone()
                 .ok_or_else(|| dependency_problem("named fill window lacks its start"))?,
             None => {
                 let start = self
@@ -1606,8 +1605,8 @@ fn grid_uncaptured_failure(
     let (cause, retry_after) = match capture_failure {
         Some(failure) => {
             let retry_after = match &failure.failure {
-                Some(v1::operation_failure::Failure::Throttled(value)) => value.retry_after.clone(),
-                Some(v1::operation_failure::Failure::Retryable(value)) => value.retry_after.clone(),
+                Some(v1::operation_failure::Failure::Throttled(value)) => value.retry_after,
+                Some(v1::operation_failure::Failure::Retryable(value)) => value.retry_after,
                 _ => None,
             };
             let problem = failure_problem(failure);

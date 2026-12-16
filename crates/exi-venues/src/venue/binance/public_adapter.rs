@@ -186,8 +186,7 @@ impl PublicVenue for Adapter {
         observed_at: v1::Timestamp,
     ) -> Result<v1::CatalogSnapshot, CatalogDecodeError> {
         let mut snapshots = bodies.iter().map(|body| {
-            super::decode_catalog(market, body, observed_at.clone())
-                .map_err(CatalogDecodeError::native)
+            super::decode_catalog(market, body, observed_at).map_err(CatalogDecodeError::native)
         });
         let mut snapshot = snapshots
             .next()

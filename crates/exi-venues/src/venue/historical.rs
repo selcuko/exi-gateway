@@ -247,7 +247,7 @@ pub fn finish_funding_page(
         full,
         newest_first,
         |row| v1::HistoricalFundingRateIdentity {
-            funding_time: row.funding_time.clone(),
+            funding_time: row.funding_time,
             rate_type: row.rate_type.clone(),
         },
         |row| row.funding_time.as_ref().map(|t| t.epoch_value),
@@ -713,7 +713,7 @@ pub fn build_kline_values(
     };
     let kline = v1::HistoricalKline {
         open_time: Some(source_timestamp_ms(open_ms)),
-        close_time: Some(close_time.clone()),
+        close_time: Some(close_time),
         value: Some(v1::KlinePayload {
             interval: interval.canonical.to_owned(),
             open: Some(open),
