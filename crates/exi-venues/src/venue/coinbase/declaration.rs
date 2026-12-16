@@ -14,6 +14,15 @@ use crate::venue::paging::{HistoryCursorRule, HistoryFailure, HistoryPaging};
 pub const PUBLIC_UNSUPPORTED_CITATION: &str =
     "https://docs.deribit.com/articles/intx-api-migration";
 
+/// The lowest documented per-instrument open-order cap for USDC-settled
+/// futures (standard margin: 100 USDC derivatives open orders per instrument).
+/// https://support.deribit.com/hc/en-us/articles/31424960796061-Account-order-and-size-limits-default
+pub(super) const FUTURES_SYMBOL_LIVE_ORDER_CAP: u32 = 100;
+
+/// Coinbase's documented per-product open-order cap for spot trading.
+/// https://docs.cdp.coinbase.com/exchange/concepts/trading
+pub(super) const SPOT_SYMBOL_LIVE_ORDER_CAP: u32 = 500;
+
 const SPOT_OPERATIONS: &[v1::ExecutionOperation] = &[
     v1::ExecutionOperation::Transfer,
     v1::ExecutionOperation::PlaceConditionalOrder,
