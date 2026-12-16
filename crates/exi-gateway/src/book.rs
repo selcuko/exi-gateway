@@ -401,12 +401,11 @@ impl BookRuntime {
                 } else {
                     coverage_for_snapshot(levels, owner.depth)
                         .map(|coverage| {
-                            let view = levels.snapshot();
                             Some(v1::BookSnapshot {
                                 instrument: Some(owner.instrument.clone()),
                                 state: v1::BookState::Current as i32,
-                                bid_levels: wire_levels(view.bids()),
-                                ask_levels: wire_levels(view.asks()),
+                                bid_levels: wire_levels(levels.top_bid_levels(usize::MAX)),
+                                ask_levels: wire_levels(levels.top_ask_levels(usize::MAX)),
                                 venue_timestamps: point.venue_timestamps.clone(),
                                 venue_sequence: point.venue_sequence,
                                 source_received_at: Some(point.received_at),

@@ -270,12 +270,11 @@ impl SourceBook {
         observed_at: v1::Timestamp,
         resync_count: u64,
     ) -> v1::BookSnapshot {
-        let levels = self.levels.snapshot();
         v1::BookSnapshot {
             instrument: Some(self.instrument.clone()),
             state: v1::BookState::Current as i32,
-            bid_levels: wire_levels(levels.bids()),
-            ask_levels: wire_levels(levels.asks()),
+            bid_levels: wire_levels(self.levels.top_bid_levels(usize::MAX)),
+            ask_levels: wire_levels(self.levels.top_ask_levels(usize::MAX)),
             venue_timestamps: event.source_timestamps.clone(),
             venue_sequence: self.last_source_sequence,
             source_received_at: event.receive_timestamp,
@@ -328,9 +327,10 @@ fn exact_levels(
         .collect()
 }
 
-pub(crate) fn wire_levels(levels: &[(WireDecimal, WireDecimal)]) -> Vec<v1::DepthLevel> {
+pub(crate) fn wire_levels<'a>(
+    levels: impl Iterator<Item = (&'a WireDecimal, &'a WireDecimal)>,
+) -> Vec<v1::DepthLevel> {
     levels
-        .iter()
         .map(|(price, quantity)| v1::DepthLevel {
             price: Some(price.as_wire().clone()),
             quantity: Some(quantity.as_wire().clone()),
@@ -390,4 +390,61 @@ fn require_covered_best(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::venue::parse_venue_decimal;
+
+    fn pair(price: &str, quantity: &str) -> (WireDecimal, WireDecimal) {
+        let parse = |text: &str| {
+            WireDecimal::try_from(parse_venue_decimal(text.as_bytes()).expect("test decimal"))
+                .expect("test decimal is a wire decimal")
+        };
+        (parse(price), parse(quantity))
+    }
+
+    #[test]
+    fn borrowed_levels_keep_the_best_first_snapshot_bytes() {
+        let bids = [pair("10.10", "1.0"), pair("10.2", "2.00")];
+        let asks = [pair("10.30", "3.0"), pair("11.0", "4.000")];
+        let mut book = OrderBook::default();
+        book.apply_snapshot(&bids, &asks);
+
+        let previous = book.snapshot();
+        let borrowed_bids = wire_levels(book.top_bid_levels(usize::MAX));
+        let borrowed_asks = wire_levels(book.top_ask_levels(usize::MAX));
+        let previous_bids = wire_levels(
+            previous
+                .bids()
+                .iter()
+                .map(|(price, quantity)| (price, quantity)),
+        );
+        let previous_asks = wire_levels(
+            previous
+                .asks()
+                .iter()
+                .map(|(price, quantity)| (price, quantity)),
+        );
+
+        assert_eq!(borrowed_bids, previous_bids);
+        assert_eq!(borrowed_asks, previous_asks);
+        assert_eq!(
+            borrowed_bids[0].price,
+            Some(parse_venue_decimal(b"10.2").unwrap())
+        );
+        assert_eq!(
+            borrowed_bids[1].price,
+            Some(parse_venue_decimal(b"10.10").unwrap())
+        );
+        assert_eq!(
+            borrowed_asks[0].price,
+            Some(parse_venue_decimal(b"10.30").unwrap())
+        );
+        assert_eq!(
+            borrowed_asks[1].price,
+            Some(parse_venue_decimal(b"11.0").unwrap())
+        );
+    }
 }
