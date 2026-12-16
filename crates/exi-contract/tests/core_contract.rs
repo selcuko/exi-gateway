@@ -6140,3 +6140,28 @@ fn order_record_rpi_and_gtd_expiry_rules() {
     gtc.expires_at = Some(expiry);
     assert!(gtc.validate_contract().is_err(), "GTC forbids expires_at");
 }
+
+#[test]
+fn okx_spot_taker_volume_is_unsupported_not_missing() {
+    use exi_contract::public_matrix::{
+        declared_state, PublicFamilyDeclarationState, PUBLIC_EVENT_FAMILIES,
+    };
+
+    assert!(matches!(
+        declared_state(
+            v1::ExiVenue::Okx,
+            v1::MarketType::Spot,
+            v1::EventFamily::TakerVolume,
+        ),
+        Some(PublicFamilyDeclarationState::Unsupported)
+    ));
+    for family in PUBLIC_EVENT_FAMILIES {
+        assert!(
+            !matches!(
+                declared_state(v1::ExiVenue::Okx, v1::MarketType::Spot, family),
+                Some(PublicFamilyDeclarationState::Missing)
+            ),
+            "OKX Spot {family:?} is declared missing"
+        );
+    }
+}
