@@ -41,7 +41,9 @@ call to a scope EXI does not serve is refused on that call as not declared.
 RPCs. `GetAccountConfiguration` and `ApplyAccountConfiguration` are the neutral
 pair. Seven venues declare it: Binance, Bybit, Coinbase, Gate, Kraken, MEXC and
 OKX; KuCoin does not, and a call for it is refused as not declared. The venue
-pages say which settings each one reads and changes. Coinbase and OKX serve the
+pages say which settings each one reads and changes. KuCoin's admitted wallets
+are Classic spot, cross margin and funding, while the neutral account
+configuration scope admits only futures or unified wallets. Coinbase and OKX serve the
 read only, and their apply answers an unsupported failure. MEXC applies
 position mode and leverage but has no margin-mode route. Kraken serves
 futures instruments only.

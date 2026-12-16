@@ -258,6 +258,14 @@ of 6,326 messages on three connections carried the compressed bit. An offer
 would give each connection a compression codec and save nothing, so EXI's
 public connections make none.
 
+## Account configuration
+
+The neutral account-configuration contract admits only a futures or unified
+wallet scope. KuCoin's admitted execution lane uses the Classic spot, cross
+margin and funding wallets; futures execution and UTA private accounts are not
+served. Its venue declaration therefore does not declare account configuration,
+and a neutral read or apply for a KuCoin account is refused as not declared.
+
 ## Evidence limits
 
 The [test suite](../operations/test-suite.md) judges public stream and history
