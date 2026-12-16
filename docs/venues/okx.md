@@ -138,10 +138,13 @@ these remain open.
 
 Historical BBO, books, liquidations and ticker statistics have no admitted
 REST source. Mark/index candles do not become point observations, continuous
-candles or premium-rate candles. Currency taker volume remains unavailable
-through the typed RPC: the official fields do not establish a quantity unit.
-These outcomes identify a source or mapping limit; they do not substitute
-current snapshots or portal files.
+candles or premium-rate candles. OKX's
+[taker-volume read](https://www.okx.com/docs-v5/en/#trading-statistics-rest-api-get-taker-volume)
+is currency-scoped for Spot, not per instrument, so Spot taker volume is
+unsupported; currency taker volume also remains unavailable through the typed
+RPC because its official fields do not establish a quantity unit. These
+outcomes identify a source or mapping limit; they do not substitute current
+snapshots or portal files.
 
 Financial ingress follows [EXI's decimal rule](../governance.md#facts).
 
