@@ -1389,9 +1389,13 @@ mod catalog_tests {
                 .subscribe("gate-deadline".to_owned(), admission, interest)
                 .expect("the hub takes the subscriber");
 
-            // Nothing is in transit until the lane connects, so the clock may
-            // move to the lane's session-spawn tick.
-            let (socket, _) = listener.accept().await.expect("the lane connects");
+            // The OS completes TCP in real time. A paused runtime can advance
+            // through the connect deadline before it polls the listener.
+            let (socket, _) = tokio::time::timeout(HOLD_LIMIT, listener.accept())
+                .await
+                .expect("the lane connects in time")
+                .expect("the lane connects");
+            tokio::time::pause();
             let mut peer = held(tokio_tungstenite::accept_async(socket))
                 .await
                 .expect("the WebSocket handshake finishes")
@@ -1524,7 +1528,7 @@ mod catalog_tests {
     /// A feed that never streamed meets its deadline: only it reports the
     /// interruption, on the open connection, and it is not refused, so a late
     /// acceptance restores it.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn withheld_acknowledgement_times_out_one_feed_and_a_late_one_restores_it() {
         let (mut chain, seen) = Chain::start().await;
         assert_eq!(seen, [continuous(Feed::Bbo)]);
@@ -1552,7 +1556,7 @@ mod catalog_tests {
     /// Data establishes a feed whose acknowledgement is withheld. Its deadline
     /// still interrupts it, its data keeps arriving on the same connection,
     /// and a late acceptance changes nothing.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn data_establishes_a_withheld_feed_that_survives_its_deadline() {
         let (mut chain, seen) = Chain::start().await;
         assert_eq!(seen, [continuous(Feed::Bbo)]);
