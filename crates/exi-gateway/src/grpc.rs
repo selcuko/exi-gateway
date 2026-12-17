@@ -1089,7 +1089,7 @@ impl ExiGrpcHandlers {
         let interest = demand
             .open_stream(class, &admission.feeds)
             .map_err(market_data_status)?;
-        if let Some(predecessor) = &self.predecessor {
+        let relay = if let Some(predecessor) = &self.predecessor {
             let admitted = request
                 .feeds
                 .iter()
@@ -1103,8 +1103,10 @@ impl ExiGrpcHandlers {
                 .collect::<Vec<_>>();
             predecessor
                 .relay(hub, demand, request.demand_class, &admitted)
-                .await?;
-        }
+                .await?
+        } else {
+            None
+        };
         let open_spans = admission
             .feeds
             .iter()
@@ -1114,6 +1116,9 @@ impl ExiGrpcHandlers {
         let subscription = hub
             .subscribe(request.consumer, admission, interest)
             .map_err(market_stream_status)?;
+        if let Some(pump) = relay {
+            tokio::spawn(pump);
+        }
         // Each open-span read starts after the subscriber exists, so a venue
         // event that reaches the stream before the answer is seen. The read
         // outlives the server span; its venue spans stay in the stream's trace.

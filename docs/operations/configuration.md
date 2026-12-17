@@ -38,7 +38,8 @@ stops EXI at boot with an error that names the setting, before it binds a
 listener; a rejected profiler URL is reported without its value, which may
 carry credentials. A capture example requires `EXI_REST_IP_SHARE_DIVISOR` to
 be set rather than taking EXI's default of 1, because a capture run beside the
-running EXIs would otherwise spend the whole per-IP limit; `corpora/README.md`
+running EXIs would otherwise spend the whole per-IP limit. The
+[capture guide](https://github.com/selcuko/exi-gateway/tree/main/corpora)
 owns the capture format.
 
 `EXI_TRADING_HEADROOM_DIVISOR` sizes three trading reserves, each its budget
@@ -188,27 +189,26 @@ Each flag takes one path and may appear once.
 
 ## Rollout handshake plan
 
-A deployment that replaces EXI without a capture gap writes a plan for the new
-process and passes its path with `--succession-plan`:
+Pass the startup plan to the successor with `--succession-plan`. A missing
+file means ordinary startup. A malformed plan or invalid endpoint prevents
+startup. For a [strict handover](../implementation/streams.md#strict-handover),
+use a fresh attempt ID and an absolute Unix socket path in a private directory.
 
 ```json
-{"predecessor_endpoint": "http://127.0.0.1:50051"}
+{
+  "predecessor_endpoint": "http://127.0.0.1:50051",
+  "strict": {"attempt_id": "transfer-1", "socket": "/run/exi/transfer-1.sock"}
+}
 ```
 
-An absent file is an ordinary start, so the same flag can stay on a canonical
-service unit's command. A present file must be valid JSON with exactly that
-field and a valid endpoint, or EXI does not start. The successor relays each
-demanded feed from the predecessor and hands it over when the predecessor's
-stream ends ([streaming contract](../contract/streaming.md#a-successor-continues-its-predecessors-feeds)).
-The deployment stops the predecessor once the successor's
-[readiness gate](../implementation/streams.md#rollout-handshake) passes.
+The successor requires full predecessor admission. Keep the predecessor
+serving until the consumer confirms delivery. Remove the plan after startup
+so that a restart cannot reuse the attempt.
 
-A successor that cannot connect to its predecessor treats it as gone and serves
-its own feeds. One that connects but is refused, or gets no admission within
-five seconds, refuses the consumer's stream rather than serve a consumer that
-may still read the predecessor. A successor still relaying refuses to be relayed
-itself, so a plan naming the process's own address fails visibly. Remove the
-plan once the predecessor is gone; a later restart is then an ordinary start.
+Omitting `strict` selects handover when the relay ends. In that mode an
+unreachable predecessor allows the successor to serve its own feeds. A
+refusal or admission timeout after connection refuses the consumer stream.
+A relaying successor refuses to act as a predecessor in either mode.
 
 Both processes share the host-local REST usage cache directory. Each writes the REST usage
 cache through a temporary file of its own, so neither can rename the other's

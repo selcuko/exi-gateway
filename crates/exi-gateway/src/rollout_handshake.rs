@@ -34,6 +34,7 @@ pub(crate) const ROLLOUT_HANDSHAKE_ERROR_ID: u32 = 7_636;
 #[serde(deny_unknown_fields)]
 pub struct RolloutHandshakePlan {
     pub predecessor_endpoint: String,
+    pub strict: Option<crate::market_hub::strict::Plan>,
 }
 
 #[derive(Debug, Error)]
@@ -76,6 +77,8 @@ impl RolloutHandshakePlan {
 pub struct Predecessor {
     endpoint: String,
     gone: AtomicBool,
+    strict: bool,
+    committed: tokio::sync::watch::Sender<bool>,
 }
 
 impl Predecessor {
@@ -84,7 +87,14 @@ impl Predecessor {
         Arc::new(Self {
             endpoint: plan.predecessor_endpoint,
             gone: AtomicBool::new(false),
+            strict: plan.strict.is_some(),
+            committed: tokio::sync::watch::channel(false).0,
         })
+    }
+
+    pub(crate) fn committed(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+        self.committed.send_replace(true);
     }
 
     /// Until the predecessor's stream ends this process still relays.
@@ -103,9 +113,9 @@ impl Predecessor {
         demand: &Arc<DemandManager>,
         demand_class: i32,
         demands: &[v1::FeedDemand],
-    ) -> Result<(), tonic::Status> {
+    ) -> Result<Option<impl std::future::Future<Output = ()> + Send + 'static>, tonic::Status> {
         if self.gone.load(Ordering::SeqCst) {
-            return Ok(());
+            return Ok(None);
         }
         let demanded = demands
             .iter()
@@ -115,7 +125,7 @@ impl Predecessor {
             .begin_relay(&demanded)
             .map_err(|error| tonic::Status::internal(error.to_string()))?;
         if feeds.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let request = v1::MarketStreamRequest {
             consumer: RELAY_CLIENT_ID.to_owned(),
@@ -133,13 +143,18 @@ impl Predecessor {
         };
         let opened =
             tokio::time::timeout(RELAY_ADMISSION_TIMEOUT, self.open(request, feeds.len())).await;
+        if self.strict && !matches!(&opened, Ok(Ok((_, refused))) if refused.is_empty()) {
+            return Err(tonic::Status::unavailable(
+                "strict rollout requires full predecessor admission",
+            ));
+        }
         let (stream, refused) = match opened {
             Ok(Ok(opened)) => opened,
             Ok(Err(RelayOpenError::Unreachable(detail))) => {
                 tracing::warn!(endpoint = %self.endpoint, %detail, "predecessor EXI is unreachable; this process serves its own feeds");
                 self.gone.store(true, Ordering::SeqCst);
                 hand_over(hub, demand, &feeds).map_err(tonic::Status::internal)?;
-                return Ok(());
+                return Ok(None);
             }
             Ok(Err(RelayOpenError::Refused(status))) => {
                 hand_over(hub, demand, &feeds).map_err(tonic::Status::internal)?;
@@ -166,8 +181,10 @@ impl Predecessor {
         let predecessor = Arc::clone(self);
         let hub = hub.clone();
         let demand = Arc::clone(demand);
-        tokio::spawn(async move { predecessor.pump(hub, demand, stream, relayed).await });
-        Ok(())
+        // The caller registers the subscriber before polling a single relay item.
+        Ok(Some(async move {
+            predecessor.pump(hub, demand, stream, relayed).await
+        }))
     }
 
     async fn open(
@@ -175,6 +192,12 @@ impl Predecessor {
         request: v1::MarketStreamRequest,
         feeds: usize,
     ) -> Result<(tonic::Streaming<v1::MarketStreamItem>, Vec<v1::FeedKey>), RelayOpenError> {
+        let mut expected = request
+            .feeds
+            .iter()
+            .filter_map(|demand| demand.feed_key.as_ref())
+            .cloned()
+            .collect::<std::collections::HashSet<_>>();
         let channel = Endpoint::from_shared(self.endpoint.clone())
             .map_err(|error| RelayOpenError::Unreachable(error.to_string()))?
             .connect()
@@ -202,11 +225,23 @@ impl Predecessor {
                         "relay ended before admission",
                     ))
                 })?;
-            if let Some(v1::market_stream_item::Item::Admission(admission)) = item.item {
-                answered += 1;
-                if admission.disposition != v1::FeedAdmissionDisposition::Admitted as i32 {
-                    refused.extend(admission.feed_key);
-                }
+            let Some(v1::market_stream_item::Item::Admission(admission)) = item.item else {
+                return Err(RelayOpenError::Refused(tonic::Status::data_loss(
+                    "relay item before admission",
+                )));
+            };
+            if !admission
+                .feed_key
+                .as_ref()
+                .is_some_and(|key| expected.remove(key))
+            {
+                return Err(RelayOpenError::Refused(tonic::Status::data_loss(
+                    "unexpected predecessor admission",
+                )));
+            }
+            answered += 1;
+            if admission.disposition != v1::FeedAdmissionDisposition::Admitted as i32 {
+                refused.extend(admission.feed_key);
             }
         }
         Ok((stream, refused))
@@ -221,8 +256,14 @@ impl Predecessor {
         mut stream: tonic::Streaming<v1::MarketStreamItem>,
         feeds: Vec<v1::FeedKey>,
     ) {
+        let mut committed = self.committed.subscribe();
         let end = loop {
-            match stream.next().await {
+            let next = tokio::select! {
+                biased;
+                _ = committed.wait_for(|done| *done) => return,
+                next = stream.next() => next,
+            };
+            match next {
                 Some(Ok(item)) => {
                     if let Err(error) = hub.relay_item(item) {
                         break format!("relay publication failed: {error}");
@@ -232,6 +273,9 @@ impl Predecessor {
                 None => break "the predecessor ended the stream".to_owned(),
             }
         };
+        if self.strict && hub.relay_lost() {
+            return;
+        }
         self.gone.store(true, Ordering::SeqCst);
         tracing::info!(endpoint = %self.endpoint, feeds = feeds.len(), %end, "predecessor relay ended; handing feeds over");
         if let Err(error) = hand_over(&hub, &demand, &feeds) {
@@ -258,16 +302,19 @@ fn hand_over(
 ) -> Result<(), String> {
     hub.end_relay(feeds).map_err(|error| error.to_string())?;
     for feed in feeds {
-        let joins = venue_market(feed).is_none_or(|(venue, market)| {
-            exi_contract::public_depth_book_joins_across_connections(venue, market)
-        });
-        if feed.family == v1::EventFamily::DepthDelta as i32 && !joins {
+        if feed.family == v1::EventFamily::DepthDelta as i32 && needs_seed(feed) {
             demand
                 .request_feed_resync(feed)
                 .map_err(|error| error.to_string())?;
         }
     }
     Ok(())
+}
+
+pub(crate) fn needs_seed(feed: &v1::FeedKey) -> bool {
+    venue_market(feed).is_some_and(|(venue, market)| {
+        !exi_contract::public_depth_book_joins_across_connections(venue, market)
+    })
 }
 
 /// The outcome of one feed's handover, published by the hub.
@@ -330,6 +377,13 @@ pub(crate) struct FeedHandover {
     relay_ended: bool,
     predecessor: Option<v1::FeedSequenceNamespace>,
     after_feed_sequence: Option<u64>,
+    relay_epoch: Option<u64>,
+    relay_interrupted: bool,
+    last_rule: Option<Rule>,
+    pub(crate) relay_sequence: Option<u64>,
+    trade_group: Option<u64>,
+    trade_without_id: bool,
+    frozen: bool,
     last_relayed_order: Option<u64>,
     /// The own connection reported itself continuous or published an event.
     own_live: bool,
@@ -365,6 +419,13 @@ impl FeedHandover {
             relay_ended: false,
             predecessor: None,
             after_feed_sequence: None,
+            relay_epoch: None,
+            relay_interrupted: false,
+            last_rule: None,
+            relay_sequence: None,
+            trade_group: None,
+            trade_without_id: false,
+            frozen: false,
             last_relayed_order: None,
             own_live: false,
             own_published: false,
@@ -473,11 +534,101 @@ impl FeedHandover {
         }
     }
 
+    pub(crate) fn fail_relay(&mut self) {
+        self.failure = Some("the predecessor relay ended before commit");
+    }
+
+    pub(crate) fn freeze(&mut self, frozen: bool) {
+        self.frozen = frozen;
+        if !frozen && matches!(self.last_rule, Some(Rule::State)) {
+            self.retain_own(|_| false);
+        }
+    }
+
+    pub(crate) fn epochs(&self) -> (Option<u64>, Option<u64>) {
+        (self.relay_epoch, self.own_epoch)
+    }
+
+    pub(crate) fn cursor(&self) -> Option<u64> {
+        self.after_feed_sequence
+    }
+
+    pub(crate) fn pending_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn suffix(&self) -> impl Iterator<Item = &v1::NormalizedMarketEvent> {
+        self.own.iter().map(|(_, draft)| draft.contract())
+    }
+
+    pub(crate) fn snapshot_ready(&self, predecessor: &str) -> bool {
+        self.is_ready()
+            && !self.relay_interrupted
+            && self.predecessor.as_ref().is_none_or(|n| {
+                n.producer
+                    .as_ref()
+                    .is_some_and(|p| p.instance_id == predecessor)
+            })
+    }
+
+    pub(crate) fn can_freeze(&self, predecessor: &str) -> bool {
+        self.is_ready()
+            && !self.relay_interrupted
+            && self.after_feed_sequence.is_some()
+            && self
+                .predecessor
+                .as_ref()
+                .and_then(|n| n.producer.as_ref())
+                .is_some_and(|p| p.instance_id == predecessor)
+            && !self.trade_without_id
+            && match self.last_rule {
+                Some(Rule::Matched) => self.aligned || self.own_continues_relay(),
+                Some(Rule::Independent) => self.last_relayed_order.is_some(),
+                Some(Rule::State) | None => false,
+            }
+    }
+
+    pub(crate) fn at_boundary(&self) -> bool {
+        self.blocker().is_none()
+            && (self.relayed.is_empty() || self.own_continues_relay())
+            && self.trade_group.is_none_or(|group| {
+                self.own
+                    .front()
+                    .is_some_and(|(event, _)| event.sequence.is_some_and(|next| next > group))
+            })
+    }
+
+    /// Compare the retained backup against the candidate suffix without
+    /// advancing the frozen predecessor cursor.
+    pub(crate) fn backup_matches(
+        &self,
+        event: &SequencedMarketEvent,
+        index: usize,
+    ) -> Option<bool> {
+        match Rule::of(event.message(), event.feed_key()) {
+            Rule::Independent => return Some(true),
+            Rule::State => return Some(false),
+            Rule::Matched => {}
+        }
+        let (candidate, _) = self.own.get(index)?;
+        let shares = shares_sequence(event.feed_key());
+        let key = venue_key(event.message(), event.feed_key(), shares);
+        let incoming = Pending::of(event.message(), key, shares, event.encoded_len());
+        Some(candidate.key == incoming.key)
+    }
+
     /// The predecessor now relays this feed. Own events before this point
     /// reached the consumer from the predecessor directly.
     pub(crate) fn relay_admitted(&mut self) {
         self.relay_admitted = true;
         self.retain_own(|_| false);
+    }
+
+    fn observe_relay_epoch(&mut self, epoch: u64) {
+        self.relay_interrupted |= self
+            .relay_epoch
+            .replace(epoch)
+            .is_some_and(|old| old != epoch);
     }
 
     pub(crate) fn relayed_status(
@@ -488,12 +639,16 @@ impl FeedHandover {
         if self.predecessor.get_or_insert_with(|| namespace.clone()) != namespace {
             self.failure = Some("the relay changed producer");
         }
+        if let Some(v1::market_stream_item::Item::Connection(connection)) = item.item.as_ref() {
+            self.observe_relay_epoch(connection.connection_epoch);
+        }
         self.relay_continuous = matches!(
             item.item.as_ref(),
             Some(v1::market_stream_item::Item::Connection(connection))
                 if connection.state == v1::FeedConnectionState::Connected as i32
                     && connection.continuity == v1::FeedContinuityState::Continuous as i32
         );
+        self.relay_interrupted |= !self.relay_continuous;
     }
 
     pub(crate) fn relayed_event(&mut self, event: &SequencedMarketEvent) {
@@ -520,7 +675,21 @@ impl FeedHandover {
             event.encoded_len(),
         );
         self.last_relayed_order = pending.order.max(self.last_relayed_order);
-        match Rule::of(event.message(), event.feed_key()) {
+        self.observe_relay_epoch(event.message().connection_epoch);
+        self.relay_interrupted |= event.message().conflation.is_some();
+        let rule = Rule::of(event.message(), event.feed_key());
+        self.last_rule = Some(rule);
+        self.relay_sequence = event.message().source_sequence_last;
+        if let Some(v1::normalized_event_payload::Payload::Trade(trade)) = event
+            .message()
+            .payload
+            .as_ref()
+            .and_then(|p| p.payload.as_ref())
+        {
+            self.trade_group = pending.sequence;
+            self.trade_without_id |= trade.trade_id.as_deref().is_none_or(str::is_empty);
+        }
+        match rule {
             Rule::State => self.relay_continuous = true,
             Rule::Independent => {
                 let last = self.last_relayed_order;
@@ -569,8 +738,9 @@ impl FeedHandover {
             // A new state is whole, whatever the own stream missed before it.
             Rule::State => {
                 self.own_disrupted = false;
-                if self.relay_ended {
+                if self.relay_ended || self.frozen {
                     self.keep_own(pending, event);
+                    self.bound();
                 }
             }
             Rule::Independent => {
@@ -858,6 +1028,7 @@ impl Pending {
 }
 
 /// How a feed's relayed and own events are joined.
+#[derive(Clone, Copy)]
 enum Rule {
     /// A state the next one replaces: a depth snapshot, whose delta chain
     /// carries the book across the handover, or an unfinished candle, whose
@@ -1053,7 +1224,7 @@ fn relay_demand(demand: &v1::FeedDemand) -> v1::FeedDemand {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::demand::{AdmittedFeed, DemandClass, StreamAdmission};
     use crate::market_hub::{HubSubscription, MarketStreamLimits};
@@ -1174,21 +1345,25 @@ mod tests {
         assert_eq!(own, venue_key(&arrived, &feed_key(), false));
     }
 
-    fn kraken_futures_delta() -> v1::FeedKey {
+    pub(crate) fn kraken_futures_delta() -> v1::FeedKey {
         exi_contract::parse_feed_id(
             "feed://kraken/futures/PFETHUSD/depth_delta?depth_extent=native_full",
         )
         .expect("a canonical Kraken futures delta feed")
     }
 
-    fn binance_spot_delta() -> v1::FeedKey {
+    pub(crate) fn binance_spot_delta() -> v1::FeedKey {
         exi_contract::parse_feed_id("feed://binance/spot/BTCUSDT/depth_delta?depth_levels=1000")
             .expect("a canonical Binance spot delta feed")
     }
 
     /// One depth update of `feed` as a connection reports it: one bid level at
     /// the venue's last price and the connection's own number.
-    fn depth_delta(feed: &v1::FeedKey, seq: u64, quantity: u8) -> v1::NormalizedMarketEvent {
+    pub(crate) fn depth_delta(
+        feed: &v1::FeedKey,
+        seq: u64,
+        quantity: u8,
+    ) -> v1::NormalizedMarketEvent {
         let kraken = feed
             .instrument
             .as_ref()
@@ -1227,7 +1402,7 @@ mod tests {
     }
 
     /// The predecessor's copy of one event, numbered in its own namespace.
-    fn relayed_depth(
+    pub(crate) fn relayed_depth(
         producer: &str,
         feed_sequence: u64,
         mut event: v1::NormalizedMarketEvent,
@@ -1343,6 +1518,18 @@ mod tests {
             });
             event
         };
+        let mut group = FeedHandover::new(4096, true, None);
+        group.relay_admitted();
+        relay(&mut group, 1, trade(Some("41"), 8, 1));
+        own(&mut group, trade(Some("41"), 8, 1));
+        assert!(group.can_freeze("predecessor"));
+        assert!(!group.at_boundary());
+        own(&mut group, trade(Some("42"), 8, 1));
+        own(&mut group, trade(Some("43"), 9, 1));
+        assert!(!group.at_boundary());
+        relay(&mut group, 2, trade(Some("42"), 8, 1));
+        assert!(group.at_boundary());
+
         for (left, right) in [
             (trade(Some("42"), 8, 1), trade(Some("42"), 8, 2)),
             (trade(Some("42"), 8, 1), trade(Some("43"), 9, 1)),
@@ -1494,7 +1681,7 @@ mod tests {
 
     /// A consumer of one depth delta feed, a hub relaying it from the
     /// predecessor, and the demand that owns the stream.
-    fn relaying_consumer(
+    pub(crate) fn relaying_consumer(
         venue: v1::ExiVenue,
         feed: &v1::FeedKey,
     ) -> (MarketStreamHub, Arc<DemandManager>, HubSubscription) {
@@ -1533,7 +1720,7 @@ mod tests {
     }
 
     /// Everything the consumer's stream holds now.
-    fn drain(subscription: &mut HubSubscription) -> Vec<v1::MarketStreamItem> {
+    pub(crate) fn drain(subscription: &mut HubSubscription) -> Vec<v1::MarketStreamItem> {
         use futures_util::Stream;
         use std::pin::Pin;
         use std::task::{Context, Poll};

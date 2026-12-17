@@ -202,6 +202,53 @@ owns that relay and each feed's `FeedHandover`; `MarketStreamHub` keeps the
 handovers under its own lock, so relayed items, own events and own statuses are
 ordered by one mutex.
 
+### Strict handover
+
+The optional [control socket](../operations/configuration.md#rollout-handshake-plan)
+accepts one newline-terminated JSON object per connection and returns one JSON
+object followed by EOF. A process owns one attempt. Send
+`{"action":"status","attempt_id":"transfer-1"}` to read its phase, producer
+IDs (`predecessor` and `successor`), `cursors`, `reason` and `peak_bytes`.
+Use those producer IDs and the same attempt ID on each command. A stale
+attempt receives no reply.
+
+1. Send `prepare` with `feeds`, the sorted canonical IDs of all demanded
+   feeds. While `relaying`, retry after the missing evidence arrives. A
+   quiet subscription needs activity because the relay carries no shared
+   subscription watermark. A readiness log alone cannot authorize retirement.
+2. In `holding`, poll `status`. The hub fixes the last delivered predecessor
+   sequence and both connection epochs per feed, including paired snapshots.
+   An empty snapshot cursor means no snapshot was relayed. Both inputs
+   continue. The hub keeps later predecessor events in delivery order and
+   checks the successor through the fixed boundary and against that backup.
+   A trade needs an ID and matching economics. A shared trade group needs
+   evidence of the next group. A forming candle cannot prove a close.
+3. In `prepared`, save the complete cursor map before sending `commit`.
+   The hub checks the proof and delivery capacity again under the delivery
+   lock. It publishes succession markers and the successor suffix once,
+   with snapshots before deltas. A lost reply calls for `status`. A
+   `committed` result requires the same cursors and a delivery checkpoint
+   from each consumer before the deployment stops the predecessor.
+4. Send `abort` to abandon a hold. A changed subscriber, status, epoch,
+   conflicting suffix, capacity shortfall or three-second hold timeout also
+   aborts. The hub drains the backup in order and continues relaying.
+   `aborted` and `committed` are final decisions. A lost relay can break
+   the attempt. A missing reply, `broken` or `committing` authorizes
+   neither retirement nor switching back.
+
+The combined retained event budget is the subscriber byte limit.
+`peak_bytes` counts encoded event bytes, including pending events at
+prepare. Delivery also needs free queue records and bytes. Only lossless
+subscribers can participate.
+
+Coinbase spot and both Kraken books require a raw snapshot on the same
+successor connection at the matched boundary before any suffix delta.
+The hub does not interrupt acquisition to request one. If no such snapshot
+arrives in time the whole attempt aborts. A snapshot taken after a missed
+update cannot recover that update.
+
+### Relay and handover on stream end
+
 While a feed relays, the hub delivers relayed items unchanged and does not
 retain relayed statuses for later subscribers. A new subscriber's first items
 omit a relayed feed's own statuses. Own events and statuses go to the feed's
@@ -241,7 +288,7 @@ where the contract says the book does not join across
 connections (`public_depth_book_joins_across_connections`): Coinbase spot,
 [Kraken futures](../venues/kraken.md#futures-book-feed), and
 [Kraken spot](../venues/kraken.md#spot-book-checksum), whose book carries no
-sequence. When the relay ends, the successor therefore asks for a fresh snapshot
+sequence. Without strict control, when the relay ends the successor asks for a fresh snapshot
 of each such book (`DemandManager::request_feed_resync`), and acquisition
 subscribes the book again on its connection, as it does to recover a broken book.
 The venue answers with a snapshot numbered no lower than anything the connection

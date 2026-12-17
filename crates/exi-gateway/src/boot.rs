@@ -426,13 +426,17 @@ pub async fn start_exi_serving(plan: ExiBootPlan) -> Result<ExiServing, BootErro
     }
     let (market_data_worker, demand, market_data_hub, books, public_frames) =
         build_market_data_worker(&config, producer, supplement_cache, &market_data_rest)?;
+    let control = rollout_handshake
+        .as_ref()
+        .and_then(|plan| plan.strict.clone());
+    let predecessor = rollout_handshake.map(|plan| {
+        tracing::info!(predecessor = %plan.predecessor_endpoint, "EXI starts as a successor");
+        crate::rollout_handshake::Predecessor::new(plan)
+    });
     handlers = handlers
         .with_market_data(demand, Arc::clone(&market_data_hub))
         .with_books(books)
-        .with_predecessor(rollout_handshake.map(|plan| {
-            tracing::info!(predecessor = %plan.predecessor_endpoint, "EXI starts as a successor");
-            crate::rollout_handshake::Predecessor::new(plan)
-        }));
+        .with_predecessor(predecessor.clone());
     let measured_sources = MeasuredSources {
         market_hub: Some(Arc::clone(&market_data_hub)),
         public_frames: Some(public_frames),
@@ -442,6 +446,13 @@ pub async fn start_exi_serving(plan: ExiBootPlan) -> Result<ExiServing, BootErro
     supervised_workers.push(market_data_worker);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    if let (Some(plan), Some(predecessor)) = (control, predecessor) {
+        plan.serve(
+            Arc::clone(&market_data_hub),
+            predecessor,
+            shutdown_rx.clone(),
+        )?;
+    }
     let endpoint = service.endpoint;
     let bound = endpoint.binding.bind().await?;
     let service_address = bound.local_addr()?;

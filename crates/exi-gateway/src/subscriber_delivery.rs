@@ -165,6 +165,16 @@ impl SubscriberQueue {
         self.counters = Some(counters);
     }
 
+    pub(crate) fn reserve_available(&self, records: usize, bytes: usize) -> bool {
+        !self.terminated
+            && self.items.len().saturating_add(records) <= self.record_limit
+            && self.queued_bytes.saturating_add(bytes) <= self.byte_limit
+    }
+
+    pub(crate) fn lossless(&self) -> bool {
+        self.feeds.values().all(|rule| !rule.conflatable)
+    }
+
     pub(crate) fn route(&self, feed_key: &v1::FeedKey) -> Option<Route> {
         self.feeds.get(feed_key).map(|rule| rule.route)
     }
@@ -479,7 +489,9 @@ fn kline(event: &SequencedMarketEvent) -> Option<&v1::KlinePayload> {
 fn status_replaces(older: &v1::MarketStreamItem, newer: &v1::MarketStreamItem) -> bool {
     use v1::market_stream_item::Item;
     match (older.item.as_ref(), newer.item.as_ref()) {
-        (Some(Item::Connection(_)), Some(Item::Connection(_))) => true,
+        (Some(Item::Connection(old)), Some(Item::Connection(new))) => {
+            old.succession.is_none() && new.succession.is_none()
+        }
         (Some(Item::Gap(older)), Some(Item::Gap(newer))) => {
             older.missing_feed_sequences.is_none()
                 && newer.missing_feed_sequences.is_none()

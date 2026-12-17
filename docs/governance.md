@@ -556,18 +556,21 @@ identity stays native-full wherever a consumer carries it. A finite
 native product and a consumer's bounded book view keep their existing,
 distinct meanings.
 
-**Rollout handshake.** A new EXI can replace a running one without a gap in
-its public feeds. The successor relays each feed its
-consumers demand from the predecessor, unchanged, until the predecessor's
-stream ends, and then publishes its own events under its own producer from a
-handover point proved by venue identity. A `CONTINUOUS` status names the
-predecessor's namespace and the last sequence relayed. Every venue event
-reaches the consumer once: relayed before the handover point, the successor's
-own after it. The depth relay rule above holds across a rollout handshake; the
-successor withholds only its own copy of a venue event it already relayed, and
-never a venue event the consumer has not received. A feed whose two streams
-cannot be joined hands over with a gap. An unplanned EXI restart remains a gap
-like any other.
+**Rollout handshake.** The successor relays the predecessor's events unchanged
+until it takes over. A continuous handover names the predecessor's namespace
+and final relayed sequence. Each venue event crosses the boundary once.
+Independent observations keep their own sampling semantics.
+
+A [strict handover](implementation/streams.md#strict-handover) commits the
+whole admitted set while the predecessor still runs. The deployment waits
+for every consumer to acknowledge the cut and its delivery checkpoint before
+retirement. Silence cannot prove overlap. A missing proof keeps the relay
+serving. A connection-local book requires an uninterrupted seed at the cut.
+An uncertain commit bars both rollback and retirement until resolved. The
+consumer owns durability and crash recovery.
+
+A plan without strict control hands over on relay end and reports a gap for
+each unproved join. An unplanned disconnect remains a gap.
 
 **Naming.** This mechanism is EXI's rollout handshake.
 
@@ -769,7 +772,8 @@ An EMP — an EXI modification proposal — is one GitHub issue in this
 repository, labelled `emp`, and it carries a number in the order the proposal
 was filed. The issue title carries the number, and a number is never reused.
 A new EMP takes the next number above every number in the tracker and in the
-archive index, `emp/README.md`, which also names the numbers assigned before
+[archive index](https://github.com/selcuko/exi-gateway/tree/main/emp),
+which also names the numbers assigned before
 this repository existed.
 
 The issue is where the EMP is written, discussed and ratified. It states:
@@ -797,7 +801,7 @@ label.
 
 An EMP enters the repository only when it is accepted and done: its
 implementation has landed and its evidence has passed. The change that
-completes it adds its row to `emp/README.md` and writes
+completes it adds its row to the archive index and writes
 `emp/emp-NNNN-<slug>.md` from the issue. When the evidence can pass only after
 the merge, the record follows in its own change once it does. Until then the
 issue is the only record. A preserved EMP is never deleted. A superseded EMP
