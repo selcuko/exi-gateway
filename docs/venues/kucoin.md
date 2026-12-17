@@ -19,16 +19,31 @@ It compares every candidate observation with the corresponding suffix of the
 incumbent stream. Trades must agree on native ID, economics, source time and
 sequence, including the number and order of repeats. A depth comparison
 requires a fresh [snapshot](#depth) and a matching sequence of deltas that
-continues past it. A quiet topic, missing seed or unsupported family stays
-unproved. Withdrawing and readmitting a topic ends the comparison so a late
-acknowledgement cannot prove the new subscription.
+continues past it. If the snapshot predates the candidate stream, buffered
+incumbent deltas must cover each sequence up to the shared range. The same
+sequence check applies before and after that boundary. Both sockets must
+report a common delta beyond the seed. A quiet topic, missing seed or
+unsupported family stays unproved. Withdrawing and readmitting a topic ends
+the comparison so a late acknowledgement cannot prove the new subscription.
 
-The trial admits at most 4 MiB of data frames and 8,192 frames across both
-sockets in the overlap. Its report counts input bytes, snapshot attempts,
-decoded seeds and matched topics. A refusal, overflow or connection failure
-ends the comparison without interrupting the incumbent. The candidate uses
-the same token authority and rate pool. The trial adds one token request and
-at most one full snapshot request per active depth topic with candidate data.
+The comparison holds up to 8,192 observations with a combined input size of
+4 MiB across both sockets and all topics. Each pair releases its space as
+soon as it matches. Depth retains the verified sequence. Trades retain one
+charged copy of each distinct ID and its economics so a conflicting repeat
+cannot pass. A missing snapshot or mismatch leaves that topic unproved.
+A refusal, overflow or connection failure ends the trial while the incumbent
+continues serving.
+
+The report separates cumulative input bytes from peak buffered count and
+input size. It records snapshot attempts, decoded seeds, the count of
+incumbent deltas used before the shared range, the first time all current
+topics aligned and how many still match at retirement. It names each
+unproved topic and the reason. Changing demand clears that first match.
+The next one still measures time from launch.
+
+The candidate uses the same token authority and rate pool. The trial adds
+one token request and at most one full snapshot request per active depth
+topic with candidate data.
 
 ## Live candles
 

@@ -1,6 +1,6 @@
 //! Scheduled renewal trials share the public driver and isolate candidate events.
 
-use super::continuity::Boundary;
+use super::continuity::{Boundary, Buffer};
 use super::public_seam::PublicWsRoute;
 use super::public_session::{
     run_session, PublicSessionEvent as Event, SessionFailure, SessionVenue,
@@ -12,9 +12,6 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep_until, Instant};
-
-const MAX_BYTES: usize = 4 * 1024 * 1024;
-const MAX_FRAMES: usize = 8192;
 
 /// Opt in only for routes with attributable acknowledgements, stable trade
 /// IDs and inclusive depth ranges. The adapter retains its token, connection
@@ -39,9 +36,17 @@ pub struct Report {
     pub candidate_epoch: u64,
     pub incumbent_bytes: usize,
     pub candidate_bytes: usize,
+    /// Time from launch to the first complete comparison for current demand.
+    /// Subsequent divergence still prevents a match at retirement.
+    pub first_alignment: Option<Duration>,
+    /// Incumbent updates extending a seed before the first shared delta.
+    pub prefix_deltas: usize,
+    pub peak_buffer_bytes: usize,
+    pub peak_buffer_count: usize,
     pub seed_attempts: usize,
     pub demanded: usize,
     pub matched: usize,
+    pub unproved: Vec<(String, &'static str)>,
     pub seed_completions: usize,
     pub failure: Option<&'static str>,
 }
@@ -183,6 +188,7 @@ type Seed = BoxFuture<'static, (String, Option<u64>)>;
 
 struct Trial<V: ScheduledSession> {
     config: V,
+    started: Instant,
     decoders: [Box<dyn VenueFrameDecoder>; 2],
     deadline: Instant,
     report: Report,
@@ -190,7 +196,7 @@ struct Trial<V: ScheduledSession> {
     feeds: HashMap<String, Boundary>,
     withdrawn: HashSet<String>,
     seeds: FuturesUnordered<Seed>,
-    frames: usize,
+    buffer: Buffer,
 }
 
 impl<V: ScheduledSession> Trial<V> {
@@ -202,6 +208,7 @@ impl<V: ScheduledSession> Trial<V> {
         let route = config.route();
         let adapter = crate::venue_registry::venue(route.venue).expect("registered session venue");
         Self {
+            started: Instant::now(),
             decoders: std::array::from_fn(|_| adapter.decoder(route.market)),
             driver: Driver::new(config.clone()),
             config,
@@ -214,7 +221,7 @@ impl<V: ScheduledSession> Trial<V> {
                 ..Report::default()
             },
             withdrawn: HashSet::new(),
-            frames: 0,
+            buffer: Buffer::default(),
         }
     }
 
@@ -224,6 +231,9 @@ impl<V: ScheduledSession> Trial<V> {
         subscribe: bool,
         keys: Vec<String>,
     ) -> Result<(), &'static str> {
+        if !keys.is_empty() {
+            self.report.first_alignment = None;
+        }
         for key in keys {
             if subscribe {
                 // A late acknowledgement or seed cannot serve a new generation.
@@ -231,7 +241,8 @@ impl<V: ScheduledSession> Trial<V> {
                     return Err("topic readmitted");
                 }
                 self.feeds.entry(key).or_default();
-            } else if self.feeds.remove(&key).is_some() {
+            } else if let Some(mut feed) = self.feeds.remove(&key) {
+                feed.discard(&mut self.buffer);
                 self.withdrawn.insert(key);
             }
         }
@@ -258,8 +269,9 @@ impl<V: ScheduledSession> Trial<V> {
             },
             Some((key, sequence)) = self.seeds.next(), if !self.seeds.is_empty() => {
                 if let Some(feed) = self.feeds.get_mut(&key) {
-                    feed.seed = sequence;
+                    feed.seeded(sequence, &mut self.buffer);
                     self.report.seed_completions += usize::from(sequence.is_some());
+                    self.check_alignment();
                 }
             }
             _ = &mut self.driver.run => return Err(Some("candidate stopped")),
@@ -267,11 +279,29 @@ impl<V: ScheduledSession> Trial<V> {
         Ok(())
     }
 
+    fn check_alignment(&mut self) {
+        if self.report.first_alignment.is_none()
+            && !self.feeds.is_empty()
+            && self.feeds.values().all(Boundary::matches)
+        {
+            self.report.first_alignment = Some(self.started.elapsed());
+        }
+    }
+
     fn finish(mut self, reports: &mpsc::Sender<Report>, failure: Option<&'static str>) {
+        self.report.peak_buffer_bytes = self.buffer.peak_bytes;
+        self.report.peak_buffer_count = self.buffer.peak_count;
         self.report.failure = failure;
         self.report.demanded = self.feeds.len();
         if failure.is_none() {
-            self.report.matched = self.feeds.values().filter(|b| b.matches()).count();
+            for (key, boundary) in self.feeds {
+                self.report.prefix_deltas += boundary.prefix_deltas;
+                if let Some(reason) = boundary.unproved() {
+                    self.report.unproved.push((key, reason));
+                } else {
+                    self.report.matched += 1;
+                }
+            }
         }
         let _ = reports.try_send(self.report);
     }
@@ -296,10 +326,7 @@ impl<V: ScheduledSession> Trial<V> {
             &mut self.report.incumbent_bytes
         };
         *bytes += payload.len();
-        self.frames += 1;
-        if self.frames > MAX_FRAMES
-            || self.report.incumbent_bytes + self.report.candidate_bytes > MAX_BYTES
-        {
+        if payload.len() > Buffer::MAX_BYTES {
             return Err("comparison overflow");
         }
         let route = self.config.route();
@@ -330,19 +357,17 @@ impl<V: ScheduledSession> Trial<V> {
             if !incumbent.map_or(boundary.acknowledged, |keys| keys.contains(&key)) {
                 continue;
             }
-            if candidate {
-                if boundary.candidate.is_empty()
-                    && feed.family == v1::EventFamily::DepthDelta as i32
-                {
-                    self.report.seed_attempts += 1;
-                    let read = self.config.snapshot(feed.clone());
-                    self.seeds.push(Box::pin(async move { (key, read.await) }));
-                }
-                boundary.candidate.push(event);
-            } else {
-                boundary.incumbent.push(event);
+            if candidate
+                && feed.family == v1::EventFamily::DepthDelta as i32
+                && boundary.request_seed()
+            {
+                self.report.seed_attempts += 1;
+                let read = self.config.snapshot(feed.clone());
+                self.seeds.push(Box::pin(async move { (key, read.await) }));
             }
+            boundary.observe(event, candidate, payload.len(), &mut self.buffer)?;
         }
+        self.check_alignment();
         Ok(())
     }
 }
