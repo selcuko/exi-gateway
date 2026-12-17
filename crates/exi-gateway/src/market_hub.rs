@@ -627,10 +627,11 @@ impl MarketStreamHub {
                 let Some(handover) = state.handovers.get_mut(&key) else {
                     continue;
                 };
-                if handover.relaying() && !handover.is_ready() {
+                if handover.relaying() && !handover.is_ready() && !handover.is_quiet() {
                     tracing::warn!(
                         feed_key = ?key,
-                        "the predecessor stopped before this feed's own stream was live"
+                        cause = handover.readiness_blocker(),
+                        "the predecessor stopped before this feed was ready"
                     );
                 }
                 if let Some(outcome) = handover.end_relay(&key, producer.as_ref()) {

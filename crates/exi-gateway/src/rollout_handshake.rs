@@ -306,14 +306,16 @@ pub(crate) struct GapReason {
 
 struct Pending {
     key: Vec<u8>,
+    /// A native identifier locates a candidate. Its payload must agree too.
+    identity_len: usize,
     order: Option<u64>,
     /// The venue sequence this event's chain names as the one before it.
     follows: Option<u64>,
     /// The last venue sequence this event carries.
     sequence: Option<u64>,
     bytes: usize,
-    /// Relayed before the own connection came up: the own stream never
-    /// carries it, and the consumer already has it.
+    /// Observed before the current own connection. Old copies can still
+    /// cancel each other but cannot establish a new overlap.
     before_own_live: bool,
 }
 
@@ -336,9 +338,13 @@ pub(crate) struct FeedHandover {
     relayed: VecDeque<Pending>,
     /// Own events not yet seen in the relay, after the last match.
     own: VecDeque<(Pending, UnsequencedMarketEvent)>,
+    aligned: bool,
+    /// Own events missing from the relay inside a proved overlap. Retain
+    /// them for a forced reset under the same byte limit as the pending tail.
+    skipped: Vec<UnsequencedMarketEvent>,
     bytes: usize,
     byte_limit: usize,
-    overflowed: bool,
+    failure: Option<&'static str>,
     /// The own connection reported a gap since the last match.
     own_disrupted: bool,
     own_epoch: Option<u64>,
@@ -364,9 +370,11 @@ impl FeedHandover {
             own_published: false,
             relayed: VecDeque::new(),
             own: VecDeque::new(),
+            aligned: false,
+            skipped: Vec::new(),
             bytes: 0,
             byte_limit,
-            overflowed: false,
+            failure: None,
             own_disrupted: false,
             own_epoch: None,
             own_status: None,
@@ -377,16 +385,49 @@ impl FeedHandover {
         !self.relay_ended
     }
 
+    fn blocker(&self) -> Option<&'static str> {
+        if !self.relay_admitted {
+            Some("the predecessor has not admitted the relay")
+        } else if self.failure.is_some() {
+            self.failure
+        } else if self.own_epoch.is_none() {
+            Some("the own connection has not reported")
+        } else if self.own_down() {
+            Some("the own connection is down")
+        } else if self.own_disrupted || self.own.front().is_some_and(|(own, _)| own.before_own_live)
+        {
+            Some("the own stream has not recovered from a gap")
+        } else {
+            None
+        }
+    }
+
+    /// A match proves overlap even if the relay is temporarily ahead.
+    /// The final cut still has to account for the exact tail.
+    fn awaiting_overlap(&self) -> bool {
+        (!self.aligned || !self.own.is_empty())
+            && self.unmatched().is_some()
+            && !self.own_continues_relay()
+    }
+
+    fn unmatched(&self) -> Option<&Pending> {
+        self.relayed.back().filter(|event| !event.before_own_live)
+    }
+
+    fn own_continues_relay(&self) -> bool {
+        matches!(
+            (self.own.front().and_then(|(own, _)| own.follows), self.unmatched().and_then(|event| event.sequence)),
+            (Some(follows), Some(last)) if follows == last
+        )
+    }
+
     /// Current acquisition, not proof that the feed can join without a gap.
     pub(crate) fn is_ready(&self) -> bool {
-        self.relay_admitted
-            && self.own_live
-            && !self.own_down()
-            && (self.own_published || self.relayed.iter().all(|relayed| relayed.before_own_live))
+        self.own_published && self.blocker().is_none() && !self.awaiting_overlap()
     }
 
     pub(crate) fn relay_is_continuous(&self) -> bool {
-        self.relay_admitted && self.relaying() && self.relay_continuous
+        self.relay_admitted && self.relaying() && self.relay_continuous && self.failure.is_none()
     }
 
     pub(crate) fn own_connection_is_continuous(&self) -> bool {
@@ -402,23 +443,18 @@ impl FeedHandover {
     /// A quiet feed has a live own connection but has not published an event.
     /// A pending connection or observed disruption blocks predecessor retirement.
     pub(crate) fn is_quiet(&self) -> bool {
-        self.relay_admitted
-            && !self.own_published
-            && !self.own_disrupted
-            && !self.own_down()
+        !self.own_published
+            && self.blocker().is_none()
             && self.own_live
+            && self.unmatched().is_none()
     }
 
     /// Explain a demanded feed that prevented predecessor retirement.
     pub(crate) fn readiness_blocker(&self) -> &'static str {
-        if !self.relay_admitted {
-            "the predecessor has not admitted the relay"
-        } else if self.own_epoch.is_none() {
-            "the own connection has not reported"
-        } else if self.own_down() {
-            "the own connection is down"
-        } else if self.own_disrupted {
-            "the own stream has not recovered from a gap"
+        if let Some(reason) = self.blocker() {
+            reason
+        } else if self.awaiting_overlap() {
+            "the own stream has not established overlap with the relay"
         } else {
             "the own stream has not become live"
         }
@@ -449,7 +485,9 @@ impl FeedHandover {
         namespace: &v1::FeedSequenceNamespace,
         item: &v1::MarketStreamItem,
     ) {
-        self.predecessor.get_or_insert_with(|| namespace.clone());
+        if self.predecessor.get_or_insert_with(|| namespace.clone()) != namespace {
+            self.failure = Some("the relay changed producer");
+        }
         self.relay_continuous = matches!(
             item.item.as_ref(),
             Some(v1::market_stream_item::Item::Connection(connection))
@@ -459,16 +497,25 @@ impl FeedHandover {
     }
 
     pub(crate) fn relayed_event(&mut self, event: &SequencedMarketEvent) {
-        self.predecessor
+        let namespace = self
+            .predecessor
             .get_or_insert_with(|| v1::FeedSequenceNamespace {
                 producer: Some(event.producer().clone()),
                 feed_key: Some(event.feed_key().clone()),
             });
+        if namespace.producer.as_ref() != Some(event.producer()) {
+            self.failure = Some("the relay changed producer");
+        } else if self
+            .after_feed_sequence
+            .is_some_and(|last| last.checked_add(1) != Some(event.feed_sequence()))
+        {
+            self.failure = Some("the relay feed sequence is not contiguous");
+        }
         self.after_feed_sequence = Some(event.feed_sequence());
         let shares = shares_sequence(event.feed_key());
         let pending = Pending::of(
             event.message(),
-            venue_key(event.message(), shares),
+            venue_key(event.message(), event.feed_key(), shares),
             shares,
             event.encoded_len(),
         );
@@ -480,23 +527,16 @@ impl FeedHandover {
                 self.retain_own(|own| own.order.is_some_and(|order| Some(order) > last));
             }
             Rule::Matched => {
-                if let Some(position) = self.own.iter().position(|(own, _)| own.key == pending.key)
-                {
-                    // Own events before the match are ones the relay skipped.
-                    for (own, _) in self.own.drain(..=position) {
-                        self.bytes -= own.bytes;
-                    }
-                    // Relayed events before it precede a point both streams
-                    // share, and the consumer already has them.
-                    for relayed in self.relayed.drain(..) {
-                        self.bytes -= relayed.bytes;
-                    }
-                    self.own_disrupted = false;
-                } else {
-                    self.bytes += pending.bytes;
-                    self.relayed.push_back(pending);
-                    self.bound();
+                let position = self
+                    .own
+                    .iter()
+                    .position(|(own, _)| own.same_identity(&pending));
+                self.bytes += pending.bytes;
+                self.relayed.push_back(pending);
+                if let Some(position) = position {
+                    self.matched(position, self.relayed.len() - 1);
                 }
+                self.bound();
             }
         }
     }
@@ -504,7 +544,7 @@ impl FeedHandover {
     pub(crate) fn own_event(&mut self, draft: UnsequencedMarketEvent) -> Option<Handover> {
         let mut event = draft.into_contract();
         let bytes = event.encoded_len();
-        self.own_epoch = Some(event.connection_epoch);
+        self.observe_epoch(event.connection_epoch);
         self.own_live = true;
         self.own_published = true;
         if !self.relay_admitted {
@@ -543,24 +583,48 @@ impl FeedHandover {
                 }
             }
             Rule::Matched => {
-                if let Some(position) = self
+                let position = self
                     .relayed
                     .iter()
-                    .position(|relayed| relayed.key == pending.key)
-                {
-                    for relayed in self.relayed.drain(..=position) {
-                        self.bytes -= relayed.bytes;
-                    }
-                    // Own events before this one are ones the relay skipped.
-                    self.retain_own(|_| false);
-                    self.own_disrupted = false;
-                } else {
-                    self.keep_own(pending, event);
-                    self.bound();
+                    .position(|relayed| relayed.same_identity(&pending));
+                self.keep_own(pending, event);
+                if let Some(position) = position {
+                    self.matched(self.own.len() - 1, position);
                 }
+                self.bound();
             }
         }
         self.finish()
+    }
+
+    /// Before the first shared point the two subscriptions can start at
+    /// different offsets. Inside the overlap a skipped own event is evidence
+    /// against succession, even when the next pair agrees.
+    fn matched(&mut self, own_position: usize, relay_position: usize) {
+        for delivered in self.relayed.drain(..relay_position) {
+            self.bytes -= delivered.bytes;
+        }
+        let relayed = self.relayed.pop_front().expect("matched relay event");
+        self.bytes -= relayed.bytes;
+        for (own, draft) in self.own.drain(..own_position) {
+            if self.aligned {
+                self.failure = Some("the relay skipped an own event");
+                self.skipped.push(draft);
+            } else {
+                self.bytes -= own.bytes;
+            }
+        }
+        let (own, draft) = self.own.pop_front().expect("matched own event");
+        if own.key == relayed.key {
+            self.bytes -= own.bytes;
+            if !own.before_own_live && !relayed.before_own_live {
+                self.aligned = true;
+                self.own_disrupted = false;
+            }
+        } else {
+            self.failure = Some("one venue identity carried different payloads");
+            self.skipped.push(draft);
+        }
     }
 
     /// Keep one own event until the relay reaches or ends before it.
@@ -572,31 +636,50 @@ impl FeedHandover {
         ));
     }
 
+    fn interrupt(&mut self) {
+        self.own_disrupted = true;
+        self.own_live = false;
+        self.own_published = false;
+        self.aligned = false;
+        for (own, _) in &mut self.own {
+            own.before_own_live = true;
+        }
+        for relayed in &mut self.relayed {
+            relayed.before_own_live = true;
+        }
+    }
+
+    fn observe_epoch(&mut self, epoch: u64) {
+        if self
+            .own_epoch
+            .replace(epoch)
+            .is_some_and(|old| old != epoch)
+        {
+            self.interrupt();
+        }
+    }
+
     /// Record an own status the consumer does not see before the handover.
     pub(crate) fn own_status(&mut self, item: &v1::MarketStreamItem) -> Option<Handover> {
         match item.item.as_ref() {
             Some(v1::market_stream_item::Item::Connection(connection)) => {
-                self.own_epoch = Some(connection.connection_epoch);
-                if connection.continuity == v1::FeedContinuityState::Continuous as i32 {
+                self.observe_epoch(connection.connection_epoch);
+                if connection.state == v1::FeedConnectionState::Connected as i32
+                    && connection.continuity == v1::FeedContinuityState::Continuous as i32
+                {
                     self.own_came_up();
                 } else {
-                    self.own_disrupted = true;
-                    self.own_live = false;
-                    self.own_published = false;
+                    self.interrupt();
                 }
                 self.own_status = Some(item.clone());
             }
             Some(v1::market_stream_item::Item::Gap(gap)) => {
                 self.own_epoch = gap.connection_epoch.or(self.own_epoch);
-                self.own_disrupted = true;
-                self.own_live = false;
-                self.own_published = false;
+                self.interrupt();
             }
             Some(v1::market_stream_item::Item::Reset(reset)) => {
                 self.own_epoch = Some(reset.connection_epoch);
-                self.own_disrupted = true;
-                self.own_live = false;
-                self.own_published = false;
+                self.interrupt();
             }
             _ => {}
         }
@@ -631,26 +714,16 @@ impl FeedHandover {
             });
         };
         // Events relayed before the own connection came up need no copy.
-        let unmatched = self
-            .relayed
-            .back()
-            .filter(|relayed| !relayed.before_own_live);
+        let unmatched = self.unmatched();
         let own_passed_relay = matches!(
             (self.own.back().and_then(|(own, _)| own.order), unmatched.and_then(|relayed| relayed.order)),
             (Some(own), Some(relayed)) if own > relayed
         );
-        // The venue's sequence runs straight from the last relayed event to
-        // the first own one: the own stream began just after it.
-        let own_continues_relay = matches!(
-            (self.own.front().and_then(|(own, _)| own.follows), unmatched.and_then(|relayed| relayed.sequence)),
-            (Some(follows), Some(last)) if follows == last
-        );
         let own_down = self.own_down();
         if let Some(connection_epoch) = self.own_epoch {
-            if (unmatched.is_none() || own_continues_relay)
-                && !self.is_quiet()
-                && !self.overflowed
-                && !self.own_disrupted
+            if (unmatched.is_none() || self.own_continues_relay())
+                && self.own_published
+                && self.blocker().is_none()
             {
                 return Some(Handover::Continuous {
                     rollout_handshake: v1::FeedSuccession {
@@ -668,14 +741,8 @@ impl FeedHandover {
             .filter(|relayed| !relayed.before_own_live)
             .count();
         let reason = GapReason {
-            cause: if self.own_epoch.is_none() {
-                "own connection has not reported"
-            } else if self.overflowed {
-                "buffers passed the subscriber byte limit"
-            } else if own_down {
-                "own connection is down"
-            } else if self.own_disrupted {
-                "own stream reported a gap after its last match"
+            cause: if let Some(reason) = self.blocker() {
+                reason
             } else if own_passed_relay {
                 "own stream passed the last relayed event without matching it"
             } else {
@@ -719,9 +786,10 @@ impl FeedHandover {
     /// over with a reset and keeps only the facts a handover needs.
     fn bound(&mut self) {
         if self.bytes > self.byte_limit {
-            self.overflowed = true;
+            self.failure = Some("buffers passed the subscriber byte limit");
             self.relayed.clear();
             self.own.clear();
+            self.skipped.clear();
             self.bytes = 0;
         }
     }
@@ -729,17 +797,32 @@ impl FeedHandover {
     fn take_own(&mut self) -> Vec<UnsequencedMarketEvent> {
         self.bytes = 0;
         self.relayed.clear();
-        self.own.drain(..).map(|(_, draft)| draft).collect()
+        let mut drafts = std::mem::take(&mut self.skipped);
+        drafts.extend(self.own.drain(..).map(|(_, draft)| draft));
+        drafts
     }
 }
 
 impl Pending {
-    fn of(event: &v1::NormalizedMarketEvent, key: Vec<u8>, shares: bool, bytes: usize) -> Self {
+    fn same_identity(&self, other: &Self) -> bool {
+        self.key[..self.identity_len] == other.key[..other.identity_len]
+    }
+
+    fn of(event: &v1::NormalizedMarketEvent, mut key: Vec<u8>, shares: bool, bytes: usize) -> Self {
+        let identity_len = key.len();
+        if matches!(key.first(), Some(b't' | b's' | b'k')) {
+            if let Some(payload) = &event.payload {
+                payload
+                    .encode(&mut key)
+                    .expect("encoding into a Vec cannot fail");
+            }
+        }
         if let Some((open, close)) = candle_times(event) {
             // A candle is placed by its open, not by the trade ids it carries,
             // and the next candle opens a millisecond after it closes.
             return Self {
                 key,
+                identity_len,
                 order: Some(open),
                 follows: open.checked_sub(NANOS_PER_MILLI),
                 sequence: close,
@@ -749,7 +832,10 @@ impl Pending {
         }
         Self {
             key,
+            identity_len,
             order: venue_order(event, shares),
+            // Several trades can share a sequence. Its successor cannot
+            // prove the last trade of the preceding group was delivered.
             follows: event
                 .source_sequence_previous
                 .or_else(|| {
@@ -757,7 +843,13 @@ impl Pending {
                         .source_sequence_first
                         .and_then(|first| first.checked_sub(1))
                 })
-                .filter(|_| shares),
+                .filter(|_| {
+                    shares
+                        && !matches!(
+                            event.payload.as_ref().and_then(|p| p.payload.as_ref()),
+                            Some(v1::normalized_event_payload::Payload::Trade(_))
+                        )
+                }),
             sequence: event.source_sequence_last.filter(|_| shares),
             bytes,
             before_own_live: false,
@@ -803,21 +895,29 @@ impl Rule {
 /// The content branch's key: a marker byte and the event's message. One
 /// handover compares one feed's events, so the feed key stays out of the
 /// comparison bytes and the publish path clones no key to build it.
-fn encode_content(event: &v1::NormalizedMarketEvent) -> Vec<u8> {
+fn encode_content(event: &mut v1::NormalizedMarketEvent, feed: &v1::FeedKey) -> Vec<u8> {
+    let separate = venue_market(feed)
+        .and_then(|(venue, _)| exi_venues::venue_registry::venue(venue))
+        .is_some_and(|adapter| adapter.separate_send_time(event));
+    let sent = separate.then(|| event.source_timestamps.remove(0));
     let mut key = Vec::with_capacity(1 + event.encoded_len());
-    key.push(b'c');
+    // A send time alone cannot match another frame's engine time.
+    key.push(if separate { b'e' } else { b'c' });
     event
         .encode(&mut key)
         .expect("encoding into a Vec cannot fail");
+    if let Some(time) = sent {
+        event.source_timestamps.insert(0, time);
+    }
     key
 }
 
 /// The venue key of an event another EXI published.
-fn venue_key(event: &v1::NormalizedMarketEvent, shares: bool) -> Vec<u8> {
+fn venue_key(event: &v1::NormalizedMarketEvent, feed: &v1::FeedKey, shares: bool) -> Vec<u8> {
     if let Some(key) = venue_key_prefix(event, shares) {
         return key;
     }
-    let content = v1::NormalizedMarketEvent {
+    let mut content = v1::NormalizedMarketEvent {
         source_kind: event.source_kind,
         source_channel: event.source_channel,
         source_sequence_first: shares.then_some(event.source_sequence_first).flatten(),
@@ -827,7 +927,7 @@ fn venue_key(event: &v1::NormalizedMarketEvent, shares: bool) -> Vec<u8> {
         payload: event.payload.clone(),
         ..v1::NormalizedMarketEvent::default()
     };
-    encode_content(&content)
+    encode_content(&mut content, feed)
 }
 
 /// The fields the content comparison drops. An own event is restored from
@@ -861,7 +961,7 @@ fn venue_key_own(event: &mut v1::NormalizedMarketEvent, shares: bool) -> Vec<u8>
         event.source_sequence_last = None;
         event.source_sequence_previous = None;
     }
-    let key = encode_content(event);
+    let key = encode_content(event, saved.feed_key.as_ref().expect("validated own feed"));
     event.feed_key = saved.feed_key;
     event.connection_epoch = saved.connection_epoch;
     event.receive_timestamp = saved.receive_timestamp;
@@ -1046,7 +1146,7 @@ mod tests {
             assert_eq!(event, arrived, "an own draft is restored after its key");
             assert_eq!(
                 own,
-                venue_key(&arrived, shares_sequence),
+                venue_key(&arrived, &feed_key(), shares_sequence),
                 "both sides build one comparison key"
             );
         }
@@ -1071,7 +1171,7 @@ mod tests {
         let own = venue_key_own(&mut event, false);
         assert_eq!(event, arrived, "an own draft is restored after its key");
         assert_eq!(own.first(), Some(&b't'));
-        assert_eq!(own, venue_key(&arrived, false));
+        assert_eq!(own, venue_key(&arrived, &feed_key(), false));
     }
 
     fn kraken_futures_delta() -> v1::FeedKey {
@@ -1140,6 +1240,255 @@ mod tests {
         });
         v1::MarketStreamItem {
             item: Some(v1::market_stream_item::Item::Event(Box::new(event))),
+        }
+    }
+
+    fn relay(handover: &mut FeedHandover, seq: u64, event: v1::NormalizedMarketEvent) {
+        let Some(v1::market_stream_item::Item::Event(event)) =
+            relayed_depth("predecessor", seq, event).item
+        else {
+            unreachable!()
+        };
+        handover.relayed_event(&SequencedMarketEvent::relayed(*event).unwrap());
+    }
+
+    fn own(handover: &mut FeedHandover, event: v1::NormalizedMarketEvent) {
+        assert!(handover
+            .own_event(UnsequencedMarketEvent::new(event).unwrap())
+            .is_none());
+    }
+
+    #[test]
+    fn a_later_match_cannot_erase_a_missing_or_conflicting_update() {
+        let feed = binance_spot_delta();
+        for relay_first in [true, false] {
+            for conflict in [true, false] {
+                let mut h = FeedHandover::new(4096, true, None);
+                h.relay_admitted();
+                relay(&mut h, 1, depth_delta(&feed, 7, 1));
+                own(&mut h, depth_delta(&feed, 7, 1));
+                assert!(h.is_ready());
+                if relay_first {
+                    if conflict {
+                        relay(&mut h, 2, depth_delta(&feed, 8, 3));
+                    }
+                    relay(&mut h, 2 + u64::from(conflict), depth_delta(&feed, 9, 4));
+                }
+                own(&mut h, depth_delta(&feed, 8, 2));
+                own(&mut h, depth_delta(&feed, 9, 4));
+                if !relay_first {
+                    if conflict {
+                        relay(&mut h, 2, depth_delta(&feed, 8, 3));
+                    }
+                    relay(&mut h, 2 + u64::from(conflict), depth_delta(&feed, 9, 4));
+                }
+                assert!(!h.is_ready(), "a contradiction must block retirement");
+                let Some(Handover::Reset { drafts, .. }) = h.end_relay(&feed, None) else {
+                    panic!("a forced retirement must report the gap");
+                };
+                assert_eq!(drafts.len(), 1);
+                assert_eq!(drafts[0].contract(), &depth_delta(&feed, 8, 2));
+            }
+        }
+    }
+
+    #[test]
+    fn every_ordered_interleaving_releases_only_the_new_tail() {
+        let feed = binance_spot_delta();
+        // Four predecessor and five successor events, preserving each
+        // connection's order. The successor's fifth event is always new.
+        for schedule in (0_u16..512).filter(|bits| bits.count_ones() == 4) {
+            let mut h = FeedHandover::new(4096, true, None);
+            h.relay_admitted();
+            let (mut left, mut right) = (1, 1);
+            for bit in 0..9 {
+                if schedule & (1 << bit) != 0 {
+                    relay(&mut h, left, depth_delta(&feed, left + 10, 1));
+                    left += 1;
+                } else {
+                    own(&mut h, depth_delta(&feed, right + 10, 1));
+                    right += 1;
+                }
+            }
+            assert!(h.is_ready());
+            let Some(Handover::Continuous {
+                drafts,
+                rollout_handshake,
+                ..
+            }) = h.end_relay(&feed, None)
+            else {
+                panic!("ordered overlap must join for {schedule:b}");
+            };
+            assert_eq!(rollout_handshake.after_feed_sequence, Some(4));
+            assert_eq!(drafts.len(), 1);
+            assert_eq!(drafts[0].contract(), &depth_delta(&feed, 15, 1));
+            assert_eq!(h.bytes, 0);
+        }
+    }
+
+    #[test]
+    fn trade_identity_requires_equal_economics_and_cannot_bridge_by_sequence() {
+        let feed = exi_contract::parse_feed_id("feed://binance/spot/BTCUSDT/trade").unwrap();
+        let trade = |id: Option<&str>, seq, quantity| {
+            let mut event = depth_delta(&feed, seq, 1);
+            event.payload = Some(v1::NormalizedEventPayload {
+                payload: Some(v1::normalized_event_payload::Payload::Trade(
+                    v1::TradePayload {
+                        trade_id: id.map(str::to_owned),
+                        price: Some(decimal(2)),
+                        quantity: Some(decimal(quantity)),
+                        side: v1::MarketSide::Buy as i32,
+                    },
+                )),
+            });
+            event
+        };
+        for (left, right) in [
+            (trade(Some("42"), 8, 1), trade(Some("42"), 8, 2)),
+            (trade(Some("42"), 8, 1), trade(Some("43"), 9, 1)),
+            (trade(None, 8, 1), trade(None, 8, 2)),
+        ] {
+            let mut h = FeedHandover::new(4096, true, None);
+            h.relay_admitted();
+            relay(&mut h, 19, left);
+            own(&mut h, right.clone());
+            assert!(!h.is_ready());
+            let Some(Handover::Reset { drafts, .. }) = h.end_relay(&feed, None) else {
+                panic!("unproved trade overlap");
+            };
+            assert_eq!(drafts.len(), 1);
+            assert_eq!(drafts[0].contract(), &right);
+        }
+    }
+
+    #[test]
+    fn stale_copies_do_not_repair_an_interrupted_stream() {
+        let feed = binance_spot_delta();
+        let mut h = FeedHandover::new(4096, true, None);
+        h.relay_admitted();
+        own(&mut h, depth_delta(&feed, 7, 1));
+        h.own_status(&v1::MarketStreamItem {
+            item: Some(v1::market_stream_item::Item::Gap(v1::FeedGap::default())),
+        });
+        relay(&mut h, 19, depth_delta(&feed, 7, 1));
+        own(&mut h, depth_delta(&feed, 8, 2));
+        assert!(!h.is_ready());
+        relay(&mut h, 20, depth_delta(&feed, 8, 2));
+        assert!(h.is_ready());
+        assert!(matches!(
+            h.end_relay(&feed, None),
+            Some(Handover::Continuous { .. })
+        ));
+    }
+
+    #[test]
+    fn a_busy_relay_requires_overlap_and_dense_delivery() {
+        let feed = binance_spot_delta();
+        for next in [18, 19, 20, 21] {
+            let mut h = FeedHandover::new(4096, true, None);
+            h.relay_admitted();
+            h.own_status(&v1::MarketStreamItem {
+                item: Some(v1::market_stream_item::Item::Connection(
+                    v1::FeedConnectionStatus {
+                        connection_epoch: 1,
+                        continuity: v1::FeedContinuityState::Continuous as i32,
+                        state: v1::FeedConnectionState::Connected as i32,
+                        ..Default::default()
+                    },
+                )),
+            });
+            assert!(h.is_quiet());
+            relay(&mut h, 19, depth_delta(&feed, 7, 1));
+            assert!(!h.is_quiet());
+            assert!(!h.is_ready());
+            own(&mut h, depth_delta(&feed, 7, 1));
+            assert!(h.is_ready());
+            relay(&mut h, next, depth_delta(&feed, 8, 2));
+            own(&mut h, depth_delta(&feed, 8, 2));
+            assert_eq!(h.is_ready(), next == 20);
+            assert_eq!(
+                matches!(h.end_relay(&feed, None), Some(Handover::Continuous { .. })),
+                next == 20
+            );
+        }
+    }
+
+    #[test]
+    fn a_down_connection_cannot_claim_a_continuous_cut() {
+        let feed = binance_spot_delta();
+        let mut h = FeedHandover::new(4096, true, None);
+        h.relay_admitted();
+        relay(&mut h, 1, depth_delta(&feed, 7, 1));
+        own(&mut h, depth_delta(&feed, 7, 1));
+        h.own_status(&v1::MarketStreamItem {
+            item: Some(v1::market_stream_item::Item::Connection(
+                v1::FeedConnectionStatus {
+                    connection_epoch: 1,
+                    continuity: v1::FeedContinuityState::Continuous as i32,
+                    state: v1::FeedConnectionState::Disconnected as i32,
+                    ..Default::default()
+                },
+            )),
+        });
+        assert!(!h.is_ready() && !h.is_quiet());
+        assert!(matches!(
+            h.end_relay(&feed, None),
+            Some(Handover::Reset {
+                status: Some(_),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn overflow_blocks_retirement() {
+        let feed = binance_spot_delta();
+        let mut h = FeedHandover::new(1, true, None);
+        h.relay_admitted();
+        own(&mut h, depth_delta(&feed, 7, 1));
+        assert!(!h.is_ready());
+        assert!(!h.is_quiet());
+    }
+
+    #[test]
+    fn level2_matches_engine_time_and_changes_across_envelopes() {
+        let feed = exi_contract::parse_feed_id(
+            "feed://coinbase/spot/BTCUSD/depth_delta?depth_extent=native_full",
+        )
+        .unwrap();
+        let update = |seq, sent, engine, quantity| {
+            let mut event = depth_delta(&feed, seq, quantity);
+            event.source_channel = Some(v1::SourceChannel::CoinbaseLevel2 as i32);
+            event.source_sequence_previous = None;
+            event.source_timestamps = vec![timestamp(sent), timestamp(engine)];
+            event
+        };
+        for (engine, quantity, joins) in [(10, 2, true), (9, 2, false), (10, 3, false)] {
+            let mut h = FeedHandover::new(4096, true, None);
+            h.relay_admitted();
+            relay(&mut h, 71, update(8, 12, 10, 2));
+            own(&mut h, update(52, 14, engine, quantity));
+            assert_eq!(h.is_ready(), joins);
+            let next = update(60, 19, 17, 4);
+            own(&mut h, next.clone());
+            if joins {
+                let Some(Handover::Continuous {
+                    drafts,
+                    rollout_handshake,
+                    ..
+                }) = h.end_relay(&feed, None)
+                else {
+                    panic!("the same update joins");
+                };
+                assert_eq!(rollout_handshake.after_feed_sequence, Some(71));
+                assert_eq!(drafts.len(), 1);
+                assert_eq!(drafts[0].contract(), &next);
+            } else {
+                assert!(matches!(
+                    h.end_relay(&feed, None),
+                    Some(Handover::Reset { .. })
+                ));
+            }
         }
     }
 

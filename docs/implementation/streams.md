@@ -215,9 +215,21 @@ sequence here. Coinbase spot (`ConnectionOrdered`) and
 [Kraken futures](../venues/kraken.md#futures-book-feed)
 (`ConnectionInstrumentSequence`) number each connection's messages on their
 own, so another connection can number the same event differently, and the
-handover ignores the number for identity and order. On a match both sides
-drop everything up to it, so each side holds only what the other has not yet
-delivered. REST-polled values, and pushed BBO, mark, index, funding,
+handover ignores the number for identity and order. A
+[Coinbase spot level2 update](../venues/coinbase.md) with distinct engine
+times also excludes the envelope's send time.
+
+A matching native identifier requires equal payloads. Trades without an ID
+use the full content comparison because several can share a sequence.
+Before the first match the two subscriptions may start at different points.
+After that match, an own event skipped by the relay or different payloads
+under one identifier block retirement. A later match cannot clear that
+failure. If the relay ends anyway, EXI reports a gap and releases the
+unpaired own events before the remaining tail, subject to the same buffer
+limit. A change of predecessor or a break in the relay's feed sequence also
+precludes continuous succession.
+
+REST-polled values, and pushed BBO, mark, index, funding,
 open-interest and ticker values without a venue sequence, are compared by venue
 time instead: each process observes them at its own moments, so the two
 streams need not carry the same value. Own depth
@@ -248,10 +260,16 @@ publishes an event. Events relayed before that need no own copy: the own
 stream never carries them and the consumer already has them. The same holds
 when the own connection reports `CONTINUOUS` again after a disruption, as when
 a new snapshot anchors its book; that report also clears the disruption, and so
-does a new own snapshot or candle state. A feed is ready once its own stream
-published, or is live and has matched everything relayed since; its last own
-connection status must not be down. A live quiet connection also permits
-retirement, with an unproved join reported as a gap.
+does a new own snapshot or candle state. Copies from a disrupted own
+connection cannot establish overlap for its replacement.
+
+A live connection alone permits retirement only while there is no unmatched
+traffic since it came up. When both streams must carry the same events,
+the first match or a continuing sequence establishes overlap. The relay
+can then lead temporarily. If both sides have pending events, readiness
+waits for them to match or prove a continuing sequence. An overflow,
+contradiction, disconnected own stream or unresolved disruption blocks
+readiness. Retirement of a quiet feed still reports an unproved join as a gap.
 
 Readiness judges the feeds the consumer explicitly demanded. The snapshot
 paired with a delta feed remains in the relay and handover, but is not a second
@@ -281,12 +299,13 @@ case above requires both relay continuity and the delta's own recovered
 connection. Warnings do not reject a successor that passes readiness and
 handover. At rollback
 shutdown, the successor names each demanded feed still blocking readiness and
-whether its connection never reported, is down, or has not recovered from a gap.
+the reason the feed is blocked.
 
 When the relay stream ends, each feed hands over immediately. It can continue
 if nothing relayed since its own stream came up is unmatched, or if its first
 own event follows the last relayed event's venue sequence (its stated previous
-sequence, or its first sequence less one, is that event's last). Candles are
+sequence, or its first sequence less one, is that event's last). Trade sequences
+cannot establish this boundary because a group can contain several trades. Candles are
 placed by their open time, not the trade ids they carry, and an own candle that opens one
 millisecond after the last relayed candle closed continues it. The hub publishes the
 `CONTINUOUS` status with
