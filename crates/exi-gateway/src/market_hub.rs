@@ -497,10 +497,28 @@ impl MarketStreamHub {
         &self,
         feeds: &[v1::FeedKey],
     ) -> Result<Vec<v1::FeedKey>, MarketStreamHubError> {
+        self.begin_relay_checked(feeds, false)
+    }
+
+    pub(crate) fn begin_relay_checked(
+        &self,
+        feeds: &[v1::FeedKey],
+        strict: bool,
+    ) -> Result<Vec<v1::FeedKey>, MarketStreamHubError> {
         let byte_limit = self.inner.limits.subscriber_queue_bytes;
         let mut state = self.lock()?;
         if state.holding() {
             self.abort_hold(&mut state, "demand changed", &producer_timestamp_now()?)?;
+        }
+        // A failed or concurrent open can leave a handover without a pump.
+        // A feed already publishing locally also cannot be moved onto a relay.
+        if strict
+            && feeds.iter().flat_map(with_paired_snapshot).any(|key| {
+                state.published_sequences.contains_key(&key)
+                    || state.handovers.get(&key).is_some_and(|h| !h.relay_admitted)
+            })
+        {
+            return Err(MarketStreamHubError::UnprovedCut);
         }
         let mut begun = Vec::new();
         for feed in feeds {

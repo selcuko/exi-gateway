@@ -647,6 +647,23 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_or_failed_open_is_not_an_admitted_relay() {
+        let feed = binance_spot_delta();
+        let hub = MarketStreamHub::new(
+            v1::ProducerIdentity {
+                instance_id: "successor".into(),
+            },
+            MarketStreamLimits::new(256, 1 << 20),
+        )
+        .unwrap();
+        let feeds = std::slice::from_ref(&feed);
+        assert_eq!(hub.begin_relay_checked(feeds, true).unwrap(), feeds);
+        assert!(hub.begin_relay_checked(feeds, true).is_err());
+        hub.relay_admitted(feeds).unwrap();
+        assert!(hub.begin_relay_checked(feeds, true).unwrap().is_empty());
+    }
+
+    #[test]
     fn late_copy_and_exact_suffix_survive_commit_and_retry() {
         let feed = binance_spot_delta();
         let (hub, mut reader) = overlap(&feed);

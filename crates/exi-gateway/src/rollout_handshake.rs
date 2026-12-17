@@ -122,7 +122,7 @@ impl Predecessor {
             .filter_map(|demand| demand.feed_key.clone())
             .collect::<Vec<_>>();
         let feeds = hub
-            .begin_relay(&demanded)
+            .begin_relay_checked(&demanded, self.strict)
             .map_err(|error| tonic::Status::internal(error.to_string()))?;
         if feeds.is_empty() {
             return Ok(None);
@@ -372,7 +372,7 @@ pub(crate) struct FeedHandover {
     pub(crate) demanded: bool,
     /// A snapshot whose key has no cadence can rely on this demanded delta.
     pub(crate) anchor_delta: Option<v1::FeedKey>,
-    relay_admitted: bool,
+    pub(crate) relay_admitted: bool,
     relay_continuous: bool,
     relay_ended: bool,
     predecessor: Option<v1::FeedSequenceNamespace>,
