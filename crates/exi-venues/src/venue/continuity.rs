@@ -4,8 +4,7 @@ use exi_contract::v1::{self, normalized_event_payload::Payload};
 use prost::Message;
 use std::collections::{HashMap, VecDeque};
 
-/// The comparison key's cheap form: a trade's id, a final candle's open time,
-/// or a shared venue sequence. `None` means the whole content must be encoded.
+/// A venue-native comparison key. `None` requires full content comparison.
 #[must_use]
 pub fn venue_key_prefix(event: &v1::NormalizedMarketEvent, shares: bool) -> Option<Vec<u8>> {
     match event
@@ -14,8 +13,8 @@ pub fn venue_key_prefix(event: &v1::NormalizedMarketEvent, shares: bool) -> Opti
         .and_then(|payload| payload.payload.as_ref())
     {
         // A trade's id first: one venue sequence can carry several trades.
-        Some(Payload::Trade(trade)) if trade.trade_id.is_some() => {
-            let id = trade.trade_id.as_deref().unwrap_or_default();
+        Some(Payload::Trade(trade)) => {
+            let id = trade.trade_id.as_deref().filter(|id| !id.is_empty())?;
             let mut key = Vec::with_capacity(1 + id.len());
             key.push(b't');
             key.extend(id.as_bytes());

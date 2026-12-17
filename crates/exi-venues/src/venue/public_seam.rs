@@ -335,6 +335,12 @@ pub trait RiskTierVenue: Send + Sync {
 }
 
 pub trait PublicVenue: Send + Sync {
+    /// Whether the first timestamp records only the envelope's send time
+    /// and the remaining timestamps identify the changes inside it.
+    fn separate_send_time(&self, _event: &v1::NormalizedMarketEvent) -> bool {
+        false
+    }
+
     fn native_rate_limit_published(
         &self,
         _market: v1::MarketType,

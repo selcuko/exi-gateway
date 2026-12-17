@@ -56,7 +56,7 @@
 //! Run with the same profile as the production service:
 //!
 //! ```text
-//! cd native && EXI_CORPORA="$PWD/../corpora" cargo test --release -p exi-gateway \
+//! EXI_CORPORA=/path/to/captures cargo test --release -p exi-gateway \
 //!     --features corpora --test publish_allocations -- --nocapture
 //! ```
 //!
@@ -645,7 +645,7 @@ fn conflatable_draft(
         source_sequence_last: Some(source_sequence),
         source_sequence_previous: None,
         source_timestamps: Vec::new(),
-        receive_timestamp: Some(received.clone()),
+        receive_timestamp: Some(*received),
         payload: Some(v1::NormalizedEventPayload {
             payload: Some(v1::normalized_event_payload::Payload::Bbo(v1::BboPayload {
                 bid_price: Some(decimal(1)),
@@ -868,7 +868,7 @@ fn run_capture(root: &Path, name: &str, pass: Pass) -> Result<CaptureResult, Str
     let bodies: Vec<&[u8]> = corpus.catalogs.iter().map(Vec::as_slice).collect();
     if let (Some(observed_at), false) = (&corpus.catalog_time, bodies.is_empty()) {
         venue
-            .decode_catalog(corpus.market, &bodies, observed_at.clone())
+            .decode_catalog(corpus.market, &bodies, *observed_at)
             .map_err(|error| format!("{name} catalog: {error}"))?;
     }
     // Older Kraken futures captures hold a native full book while the
@@ -1432,5 +1432,172 @@ fn publish_path_allocations_on_retained_captures() {
             handover.flush_events, EXPECTED_FLUSH_EVENTS,
             "the handover release must deliver {EXPECTED_FLUSH_EVENTS} events"
         );
+    }
+}
+
+/// Replay two copies of the same decoded book around a fixed cut. A
+/// connection-local book without a new seed must keep the original producer.
+#[test]
+fn strict_book_rollout() {
+    use exi_gateway::market_hub::strict::replay_control;
+    use std::time::Instant;
+    for name in [
+        CAPTURES[0],
+        CAPTURES[1],
+        CAPTURES[2],
+        CAPTURES[7],
+        "kraken/spot-20261008",
+    ] {
+        let corpus = evidence::read(&exi_test::corpora::root().join(name)).unwrap();
+        let venue = venue_registry::venue(corpus.venue).unwrap();
+        if let Some(observed) = corpus.catalog_time {
+            let bodies = corpus
+                .catalogs
+                .iter()
+                .map(Vec::as_slice)
+                .collect::<Vec<_>>();
+            if !bodies.is_empty() {
+                venue
+                    .decode_catalog(corpus.market, &bodies, observed)
+                    .unwrap();
+            }
+        }
+        let mut decoder = venue.decoder(corpus.market);
+        let mut demand = corpus.recorded_demand.unwrap();
+        if corpus.venue == v1::ExiVenue::Kraken && corpus.market == v1::MarketType::Futures {
+            for key in &mut demand {
+                if matches!(
+                    v1::EventFamily::try_from(key.family),
+                    Ok(v1::EventFamily::DepthDelta | v1::EventFamily::DepthSnapshot)
+                ) {
+                    key.parameters = Some(v1::FeedParameters {
+                        depth_extent: Some(v1::DepthExtent::NativeFull as i32),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        decoder.retain_feeds(&demand);
+        let feed = demand
+            .iter()
+            .find(|k| k.family == v1::EventFamily::DepthDelta as i32)
+            .unwrap();
+        let paired = paired_snapshot_key(feed).unwrap();
+        let mut seed = None;
+        let mut events = Vec::new();
+        for frame in &corpus.frames {
+            let raw = RawVenueFrame::new(
+                corpus.venue,
+                corpus.market,
+                frame.connection.1,
+                &frame.receive,
+                &frame.payload,
+            )
+            .unwrap();
+            for draft in decoder.decode(raw).unwrap() {
+                if draft.contract().feed_key.as_ref() == Some(&paired) {
+                    seed = Some(draft.into_contract());
+                    events.clear();
+                } else if draft.contract().feed_key.as_ref() == Some(feed) {
+                    events.push(draft.into_contract());
+                }
+            }
+            if events.len() >= 32 {
+                break;
+            }
+        }
+        assert!(events.len() >= 32, "{name} needs a changing book");
+        if name == CAPTURES[1] {
+            assert!(seed.is_some(), "shared book must exercise commit");
+        }
+        let predecessor = v1::ProducerIdentity {
+            instance_id: PREDECESSOR_INSTANCE.into(),
+        };
+        for action in ["ordinary", "abort", "commit"] {
+            let hub = MarketStreamHub::new(
+                v1::ProducerIdentity {
+                    instance_id: PRODUCER_INSTANCE.into(),
+                },
+                MarketStreamLimits::new(256, 8 << 20),
+            )
+            .unwrap();
+            let feeds = std::slice::from_ref(feed);
+            let (admission, interest) = consumer_admission(corpus.venue, feeds).unwrap();
+            let mut sub = subscribe_probe(&hub, admission, interest).unwrap();
+            hub.begin_relay(feeds).unwrap();
+            hub.relay_admitted(feeds).unwrap();
+            let mut sequences = HashMap::new();
+            if let Some(snapshot) = &seed {
+                hub.publish(UnsequencedMarketEvent::new(snapshot.clone()).unwrap())
+                    .unwrap();
+            }
+            let send = |event: &v1::NormalizedMarketEvent,
+                        sequences: &mut HashMap<Vec<u8>, u64>| {
+                hub.relay_item(predecessor_item(event, &predecessor, sequences).unwrap())
+                    .unwrap();
+                hub.publish(UnsequencedMarketEvent::new(event.clone()).unwrap())
+                    .unwrap();
+            };
+            send(&events[0], &mut sequences);
+            let control = |command| {
+                replay_control(&hub,&serde_json::to_vec(&serde_json::json!({
+                "action":command,"attempt_id":"measure","predecessor":PREDECESSOR_INSTANCE,
+                "successor":PRODUCER_INSTANCE,"feeds":[exi_contract::format_feed_id(feed).unwrap()]
+            })).unwrap())
+            };
+            let prepare = if action != "ordinary" {
+                control("prepare")
+            } else {
+                serde_json::Value::Null
+            };
+            let start = Instant::now();
+            let (_, alloc) = measure(&KeyCatalog::default(), || {
+                for event in &events[1..] {
+                    send(event, &mut sequences);
+                }
+            });
+            let elapsed = start.elapsed();
+            let start = Instant::now();
+            let (result, finish) = measure(&KeyCatalog::default(), || {
+                if action != "ordinary" {
+                    control(action)
+                } else {
+                    serde_json::Value::Null
+                }
+            });
+            let released = start.elapsed();
+            let committed = result["phase"] == "committed";
+            let joins = exi_contract::public_depth_book_joins_across_connections(
+                corpus.venue,
+                corpus.market,
+            );
+            assert_eq!(
+                committed,
+                action == "commit" && joins && seed.is_some(),
+                "{name} {prepare} {result}"
+            );
+            let mut actual = Vec::new();
+            let waker = noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            while let Poll::Ready(Some(item)) = Pin::new(&mut sub).poll_next(&mut cx) {
+                match item.unwrap().into_owned_item().item {
+                    Some(v1::market_stream_item::Item::Event(mut event)) => {
+                        let id = event.identity.take().unwrap();
+                        let expected = if committed && !actual.is_empty() {
+                            PRODUCER_INSTANCE
+                        } else {
+                            PREDECESSOR_INSTANCE
+                        };
+                        assert_eq!(id.producer.unwrap().instance_id, expected);
+                        actual.push(*event);
+                    }
+                    Some(v1::market_stream_item::Item::Gap(_)) => panic!("planned relay gapped"),
+                    _ => {}
+                }
+            }
+            assert_eq!(actual.len(), events.len(), "unexpected delivery count");
+            assert_eq!(actual, events);
+            println!("strict-replay {name} {action} count={} phase={} peak={} allocations={} release_allocations={} delivery_us={} release_us={}", events.len(),result["phase"],result["peak_bytes"],alloc.allocations,finish.allocations,elapsed.as_micros(),released.as_micros());
+        }
     }
 }
