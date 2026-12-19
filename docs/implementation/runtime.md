@@ -354,3 +354,10 @@ fresh root trace when a request omits `traceparent`.
 
 These numbers describe this implementation, not the wire contract. Consumers
 see their effects through gaps, resets, rate-limit results, and typed status.
+A venue adapter can request another read of one scope after a failed read
+or a published observation. Discovery schedules it a minute later unless
+the venue specifies a retry time. A new observation replaces the schedule
+for that scope. The [Coinbase spot adapter](../venues/coinbase.md) uses this
+to detect reopening. EXI logs the venue, market, state, observation time and
+counts of instruments, trading instruments, halted instruments and rejections
+for each published scope.

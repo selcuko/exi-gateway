@@ -561,3 +561,4 @@ backoff with a new epoch.
 Shutdown ends every public stream with `UNAVAILABLE` before draining the hub
 and signals private workers through the shared shutdown watch. Nothing is
 replayed; a consumer opens new streams on the replacement process.
+| A Coinbase spot frame for a subscribed product absent from the catalog | The session's feeds receive a decoder gap. EXI requests a [catalog read](runtime.md) and replaces the session to obtain fresh snapshots |

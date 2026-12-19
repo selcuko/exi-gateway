@@ -23,10 +23,37 @@ impl VenueFrameDecoder for Decoder {
         &mut self,
         frame: RawVenueFrame<'_>,
     ) -> Result<Vec<UnsequencedMarketEvent>, VenueDecodeError> {
-        self.decode_frame(&frame).map_err(|error| {
-            tracing::warn!(%error, "Coinbase public frame rejected");
-            VenueDecodeError::MalformedFrame("Coinbase public payload")
-        })
+        let malformed = VenueDecodeError::MalformedFrame("Coinbase public payload");
+        let envelope: RawFields<'_> = protocol::decode(frame.payload())
+            .map_err(|_| VenueDecodeError::MalformedFrame("Coinbase public payload"))?;
+        let result = match frame.market_type() {
+            v1::MarketType::Spot => self.spot(&frame, &envelope),
+            v1::MarketType::Futures => self.global(&frame, &envelope),
+            v1::MarketType::Unspecified => return Err(malformed),
+        };
+        match result {
+            Err(ProtocolError::UnknownInstrument(native))
+                if frame.market_type() == v1::MarketType::Spot =>
+            {
+                let mut channel: String =
+                    protocol::read(&envelope, "channel").map_err(|_| malformed)?;
+                if channel == "l2_data" {
+                    self.spot_books.remove(&native);
+                    channel = "level2".to_owned();
+                }
+                let topic = super::session::Topic { native, channel };
+                Err(VenueDecodeError::CatalogSubscriptionMissing(
+                    topic.subscription_id(v1::MarketType::Spot),
+                ))
+            }
+            Err(ProtocolError::Missing(field)) => Err(VenueDecodeError::MissingField(field)),
+            Err(ProtocolError::Malformed(reason)) => Err(VenueDecodeError::MalformedFrame(reason)),
+            Err(error) => {
+                tracing::debug!(%error, "Coinbase public frame rejected");
+                Err(malformed)
+            }
+            Ok(events) => Ok(events),
+        }
     }
 }
 
@@ -58,18 +85,6 @@ fn book_bbo(book: &OrderBook<WireDecimal, WireDecimal>) -> Option<v1::BboPayload
 }
 
 impl Decoder {
-    fn decode_frame(
-        &mut self,
-        frame: &RawVenueFrame<'_>,
-    ) -> Result<Vec<UnsequencedMarketEvent>, ProtocolError> {
-        let envelope: RawFields<'_> = protocol::decode(frame.payload())?;
-        match frame.market_type() {
-            v1::MarketType::Spot => self.spot(frame, &envelope),
-            v1::MarketType::Futures => self.global(frame, &envelope),
-            v1::MarketType::Unspecified => Err(ProtocolError::Malformed("market")),
-        }
-    }
-
     fn spot(
         &mut self,
         frame: &RawVenueFrame<'_>,

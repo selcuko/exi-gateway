@@ -151,3 +151,9 @@ Then stop EXI, copy the file aside, remove the entry from `entries`, and start
 EXI. The source no longer reads the instrument for those facts and its problem
 clears; a fact that read did not record stays unrecorded, and nothing in EXI
 reports it.
+A completed frame can be a rejected frame or a control message. To see
+decoder refusals, read `exi_venue_inputs_total` with `surface="public"`
+and `outcome="refused"`, grouped by venue and market. An unidentifiable
+family has `item="unknown"`. Decoded counts measure events by family.
+One frame can produce several events, so dividing these counts by completed
+frames does not give a success rate.

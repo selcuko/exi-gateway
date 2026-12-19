@@ -82,6 +82,22 @@ impl PublicVenue for Adapter {
         })
     }
 
+    // Maintenance can leave only disabled products in a successful spot
+    // response. Publish the venue's facts and check for reopening promptly.
+    fn recheck_catalog(
+        &self,
+        market: v1::MarketType,
+        snapshot: Option<&v1::CatalogSnapshot>,
+    ) -> bool {
+        market == v1::MarketType::Spot
+            && !snapshot.is_some_and(|snapshot| {
+                snapshot
+                    .instruments
+                    .iter()
+                    .any(|row| row.status == Some(v1::InstrumentStatus::Trading as i32))
+            })
+    }
+
     fn decode_catalog(
         &self,
         market: v1::MarketType,

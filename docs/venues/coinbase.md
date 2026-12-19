@@ -278,3 +278,14 @@ A caller's orders belong to its namespace through the prefixes it registers for
 Coinbase. The wire's 36-byte client-ID bound is local. The [global schema](https://docs.cdp.coinbase.com/api-reference/coinbase-deribit-app-api/adv-starbase-openapi.json) limits labels to 64 characters. Global
 labels are nonunique and cannot select exactly one order or justify a
 placement retry.
+During maintenance a spot catalog can contain only halted products. EXI
+publishes what Coinbase reports, including halts and removals. It
+[checks again](../implementation/runtime.md) when no spot instrument is
+trading or the read fails, including at startup.
+
+A spot frame can also name a subscribed product missing from a partially
+populated catalog. The acquisition lane requests a spot read and subscribes
+the session again in a new connection epoch. A lookup miss on a live topic
+can request one read per minute. The first restart waits a second. Repeated
+misses wait until the next read is due. EXI discards queued frames from the
+retired session. Depth consumers need a fresh snapshot after the gap.
