@@ -634,11 +634,12 @@ async fn serve_catalog_discovery(
                 () = wait_for_runtime_shutdown(shutdown.clone()) => return Ok(SERVICE_CATALOG_DISCOVERY),
             }
         }
+        sweep = false;
         let next_scheduled = scheduled.values().map(|(due, _)| *due).min();
-        let (scope, completed, demanded) = tokio::select! {
+        let (scope, completed) = tokio::select! {
             () = wait_for_runtime_shutdown(shutdown.clone()) => return Ok(SERVICE_CATALOG_DISCOVERY),
             demanded = demand.recv() => match demanded {
-                Some((scope, completed)) => (scope, completed, true),
+                Some(request) => request,
                 None => return Ok(SERVICE_CATALOG_DISCOVERY),
             },
             () = tokio::time::sleep_until(next_sweep) => {
@@ -652,7 +653,10 @@ async fn serve_catalog_discovery(
                     .map(|(key, _)| *key)
                     .expect("a scope is due");
                 let (_, scope) = scheduled.remove(&key).expect("the due scope is scheduled");
-                (scope, None, false)
+                if !demand.begin_scheduled(&scope) {
+                    continue;
+                }
+                (scope, None)
             }
         };
         // A lookup miss, an expired refusal or a venue recheck. The
@@ -685,10 +689,9 @@ async fn serve_catalog_discovery(
         }
         if let Some(completed) = completed {
             let _ = completed.send(success);
-        } else if demanded {
+        } else {
             demand.complete(&scope);
         }
-        sweep = false;
     }
 }
 
@@ -1031,6 +1034,37 @@ mod tests {
         })
         .expect("a named divisor configures the capture share");
         assert_eq!(share.ip_share_divisor.get(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scheduled_read_shares_demand_and_respects_the_venue_delay() {
+        use futures_util::FutureExt;
+        let spot = scope(v1::ExiVenue::Coinbase, v1::MarketType::Spot);
+        let mut scheduled = ScheduledScopes::new();
+        let problem = v1::Problem {
+            retry_after: Some(Box::new(v1::Duration {
+                duration_value: 120,
+                unit: v1::TimeUnit::Seconds as i32,
+            })),
+            ..Default::default()
+        };
+        schedule_catalog_read(&mut scheduled, &spot, Err(&problem));
+        assert_eq!(
+            scheduled[&(spot.venue, spot.market_type)].0,
+            tokio::time::Instant::now() + Duration::from_secs(120)
+        );
+
+        let (refresh, mut demand) = crate::catalog_demand_channel();
+        refresh.request(&spot);
+        assert!(!demand.begin_scheduled(&spot));
+        assert_eq!(demand.recv().await.unwrap().0, spot);
+        demand.complete(&spot);
+        assert!(demand.begin_scheduled(&spot));
+        refresh.request(&spot);
+        assert!(demand.recv().now_or_never().is_none());
+        demand.complete(&spot);
+        refresh.request(&spot);
+        assert_eq!(demand.recv().await.unwrap().0, spot);
     }
 
     #[tokio::test(start_paused = true)]

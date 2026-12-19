@@ -31,11 +31,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
 use tokio::task::{AbortHandle, Id as TokioTaskId, JoinHandle, JoinSet};
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Instant, MissedTickBehavior};
 
 const PUBLIC_WS_UNAVAILABLE_ERROR_ID: u32 = 7_630;
 // 7_631 named closed-Kline confirmation and is retired, never reused.
@@ -49,6 +49,9 @@ const PENDING_CATALOG_RETRY_CEILING: Duration = Duration::from_secs(64);
 // the next connection.
 const SESSION_RESTART_FLOOR: Duration = Duration::from_secs(1);
 const SESSION_RESTART_CEILING: Duration = Duration::from_secs(60);
+// A slow catalog read can outlast the first reconnect. Pace repeated
+// resubscriptions independently of the much longer REST throttle.
+const CATALOG_MISS_RESTART_DELAY: Duration = Duration::from_secs(5);
 // A depth chain's snapshot read is tried five times a second apart, then at
 // 30s doubling to 600s with per-feed jitter, until one is published.
 const DEPTH_SEED_RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -805,7 +808,7 @@ impl VenueAcquisitionLane {
                 let reconcile_wait = async move {
                     match reconcile_deadline {
                         Some(deadline) => {
-                            tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                            tokio::time::sleep_until(deadline).await;
                         }
                         None => std::future::pending::<()>().await,
                     }
@@ -1816,9 +1819,9 @@ impl VenueAcquisitionLane {
                         market_type: route.market_type() as i32,
                     });
                     *next = now + crate::catalog::CATALOG_RECHECK_INTERVAL;
-                    now + PENDING_CATALOG_RETRY_FLOOR
+                    now + SESSION_RESTART_FLOOR
                 } else {
-                    *next
+                    now + CATALOG_MISS_RESTART_DELAY
                 };
                 // A refresh cannot replace a missed snapshot or delta.
                 // Discard the session suffix and subscribe in a new epoch.
@@ -3136,7 +3139,7 @@ mod tests {
         (lane, hub, inputs)
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_catalog_miss_on_a_live_topic_requires_a_fresh_subscription() {
         use exi_venues::venue_registry::coinbase::catalog;
         let _guard = crate::catalog::COINBASE_CATALOG_TEST.lock().await;
@@ -3273,22 +3276,29 @@ mod tests {
             (scope.venue, scope.market_type),
             (venue as i32, market as i32)
         );
-        reads.complete(&scope);
-
-        // A queued suffix and another socket seeing the same halt must not
-        // generate a second REST read, even if the first already finished.
+        // The read outlasts the first restart. A queued suffix cannot reach
+        // the decoder, but the replacement session still sees the old catalog.
         lane.apply_event(update(1)).await.unwrap();
-        lane.pending_sessions.clear();
+        assert!(!lane.pending_session_due());
+        let first_retry = Instant::now() + Duration::from_secs(1);
+        assert_eq!(lane.next_reconcile_deadline().unwrap(), Some(first_retry));
+        tokio::time::sleep_until(first_retry).await;
+        assert!(lane.pending_session_due());
+        assert_eq!(
+            lane.pending_sessions.pop_front().unwrap().topics,
+            vec![topic.clone()]
+        );
         connect(&mut lane, 2);
         lane.apply_event(update(2)).await.unwrap();
         assert!(reads.recv().now_or_never().is_none());
-        assert_eq!(
-            lane.pending_sessions[0].not_before,
-            lane.next_live_catalog_read[&market]
-        );
-        assert_eq!(lane.pending_sessions[0].topics, vec![topic.clone()]);
+        let retry = Instant::now() + Duration::from_secs(5);
+        assert_eq!(lane.next_reconcile_deadline().unwrap(), Some(retry));
+        assert!(retry < lane.next_live_catalog_read[&market]);
 
+        tokio::time::advance(Duration::from_secs(3)).await;
         publish("open");
+        reads.complete(&scope);
+        assert!(!lane.pending_session_due());
         assert!(catalog::by_canonical(market, "ABCUSD").is_ok());
         assert!(catalog::by_native(market, "ABC-USD").is_ok());
         lane.apply_event(update(2)).await.unwrap();
@@ -3305,10 +3315,47 @@ mod tests {
             "only the active sessions reach the decoder"
         );
         assert_eq!(missing[Outcome::Decoded as usize], 0);
-        lane.pending_sessions.clear();
+        tokio::time::sleep_until(retry).await;
+        assert!(lane.pending_session_due());
+        assert_eq!(
+            lane.pending_sessions.pop_front().unwrap().topics,
+            vec![topic.clone()]
+        );
         connect(&mut lane, 3);
         lane.apply_event(snapshot(3)).await.unwrap();
         assert!(drain().iter().any(is_snapshot));
+
+        // A fresh miss during the throttle backs off only the socket;
+        // a miss after expiry can request another catalog observation.
+        publish("halted");
+        lane.apply_event(update(3)).await.unwrap();
+        assert!(reads.recv().now_or_never().is_none());
+        tokio::time::sleep_until(lane.next_live_catalog_read[&market]).await;
+        assert!(lane.pending_session_due());
+        lane.pending_sessions.pop_front().unwrap();
+        connect(&mut lane, 4);
+        lane.apply_event(update(4)).await.unwrap();
+        assert_eq!(reads.recv().now_or_never().flatten().unwrap().0, scope);
+        reads.complete(&scope);
+
+        // An unrequested product cannot spend a read or retire this socket.
+        tokio::time::sleep_until(lane.next_live_catalog_read[&market]).await;
+        lane.pending_sessions.pop_front().unwrap();
+        connect(&mut lane, 5);
+        let mut unsolicited = update(5);
+        if let AcquisitionEvent::Frame { payload, .. } = &mut unsolicited {
+            *payload = fixture["update"]
+                .to_string()
+                .replace("ABC-USD", "OTHER-USD")
+                .into_bytes();
+        }
+        lane.apply_event(unsolicited).await.unwrap();
+        assert!(reads.recv().now_or_never().is_none());
+        assert!(lane.pending_sessions.is_empty());
+        assert_eq!(lane.sessions[0].id, 5);
+
+        // A reported halt remains resolvable under its own native symbol.
+        assert!(catalog::by_native(market, "XYZ-USD").is_ok());
     }
 
     #[tokio::test]

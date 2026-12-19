@@ -248,6 +248,14 @@ impl CatalogDemandRefreshReceiver {
         }
     }
 
+    /// Share one read with lookup misses. A queued demand for a due scope
+    /// already owns the read. Otherwise a miss during this read joins it.
+    pub(crate) fn begin_scheduled(&self, scope: &v1::CatalogScope) -> bool {
+        self.in_flight
+            .lock()
+            .map_or(true, |mut scopes| scopes.insert(scope_key(scope)))
+    }
+
     /// Release a scope's debounce mark once its refresh completes so a later miss
     /// can demand it again.
     pub fn complete(&self, scope: &v1::CatalogScope) {

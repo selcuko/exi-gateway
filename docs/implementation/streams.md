@@ -159,6 +159,7 @@ A lane charges each failure to the feed or session it belongs to:
 | A subscription or REST poll for a feed its venue adapter looks up in a catalog that is still loading | Nothing: the feed stays pending and no problem is reported. The subscription is tried again after 1 second doubling to 64, the REST poll each second |
 | An event EXI cannot sequence or publish | That event's feed |
 | A frame the decoder refuses | The feeds its envelope names, else its session's feeds; on Kraken a refused snapshot re-subscribes only the named topics |
+| A Coinbase spot frame for a subscribed product absent from the catalog | The session's feeds receive a decoder gap. EXI requests a [catalog read](runtime.md) and replaces the session to obtain fresh snapshots |
 | A Kraken update its ladder cannot take | That delta feed: a gap, the update relayed, and its topic subscribed again |
 | A subscription refusal naming no known topic | That session's feeds |
 | A session that exits | That session, started again after 1 second doubling to 60 |
@@ -561,4 +562,3 @@ backoff with a new epoch.
 Shutdown ends every public stream with `UNAVAILABLE` before draining the hub
 and signals private workers through the shared shutdown watch. Nothing is
 replayed; a consumer opens new streams on the replacement process.
-| A Coinbase spot frame for a subscribed product absent from the catalog | The session's feeds receive a decoder gap. EXI requests a [catalog read](runtime.md) and replaces the session to obtain fresh snapshots |

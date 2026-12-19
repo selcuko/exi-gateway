@@ -3,7 +3,7 @@ provenance = "deterministic synthetic assurance fixtures; not captured venue or 
 capture_source = "hand-authored from Coinbase Advanced Trade, Coinbase Global Derivatives and Deribit standard-margin documentation for repeatable decoder and cross-check tests"
 contains_production_facts = false
 markets = ["spot", "futures"]
-families = ["catalog", "margin-terms", "depth_snapshot", "depth_delta"]
+families = ["catalog", "margin-terms", "depth-snapshot", "depth-delta"]
 
 [files."spot-reopen.json"]
 bytes = 1422
