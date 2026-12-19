@@ -20,6 +20,20 @@ aliased feed as the requested instrument. Catalog paging follows the venue's
 are retained in catalog filters and execution constraints. The send-time check
 uses the tick for the requested price region.
 
+During maintenance a spot catalog can contain only halted products. EXI
+publishes what Coinbase reports, including halts and removals. It
+[checks again](../implementation/runtime.md) when no spot instrument is
+trading or the read fails, including at startup.
+
+A spot frame can also name a subscribed product missing from a partially
+populated catalog. The acquisition lane requests a spot read and subscribes
+the session again in a new connection epoch. A lookup miss on a live topic
+can request one read per minute. The first restart waits a second. Further
+misses within that minute delay each resubscription by five seconds so that
+a slow read can finish without holding the socket until the next read.
+EXI discards queued frames from the retired session. Depth consumers need
+a fresh snapshot after the gap.
+
 Rejected catalog rows carry no symbol. Feed admission cannot match an
 instrument to that metadata rejection, so an instrument still absent after a
 successful scoped refresh receives the generic catalog problem 7619. See

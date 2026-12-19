@@ -60,6 +60,10 @@ unpublished 28.1.0 train.
   gateway reads it there. Coinbase futures keeps `NONUNIQUE_LABEL`; the
   older `exi-contract::placement_identity_semantics` helper is deprecated in
   favor of the declaration.
+- EXI rechecks Coinbase spot after a failed catalog read or a listing with
+  no trading products. If the listing omits a product on an active stream,
+  a matching frame prompts a scoped read and a new session. The consumer
+  receives a decoder gap and resumes depth from a fresh snapshot.
 
 This release publishes:
 

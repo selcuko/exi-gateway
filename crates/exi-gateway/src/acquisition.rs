@@ -31,11 +31,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
 use tokio::task::{AbortHandle, Id as TokioTaskId, JoinHandle, JoinSet};
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Instant, MissedTickBehavior};
 
 const PUBLIC_WS_UNAVAILABLE_ERROR_ID: u32 = 7_630;
 // 7_631 named closed-Kline confirmation and is retired, never reused.
@@ -49,6 +49,9 @@ const PENDING_CATALOG_RETRY_CEILING: Duration = Duration::from_secs(64);
 // the next connection.
 const SESSION_RESTART_FLOOR: Duration = Duration::from_secs(1);
 const SESSION_RESTART_CEILING: Duration = Duration::from_secs(60);
+// A slow catalog read can outlast the first reconnect. Pace repeated
+// resubscriptions independently of the much longer REST throttle.
+const CATALOG_MISS_RESTART_DELAY: Duration = Duration::from_secs(5);
 // A depth chain's snapshot read is tried five times a second apart, then at
 // 30s doubling to 600s with per-feed jitter, until one is published.
 const DEPTH_SEED_RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -707,6 +710,8 @@ pub struct VenueAcquisitionLane {
     // venue catalog. A catalog that never resolves must not be polled at
     // a fixed floor forever.
     pending_catalog_retry_attempts: u32,
+    catalog_refresh: crate::CatalogDemandRefresh,
+    next_live_catalog_read: HashMap<v1::MarketType, Instant>,
     connected_sessions: HashMap<u64, (PublicWsRoute, u64)>,
     route_epochs: Vec<(PublicWsRoute, u64)>,
     refused_feeds: HashSet<Vec<u8>>,
@@ -717,6 +722,7 @@ pub struct VenueAcquisitionLane {
 
 impl VenueAcquisitionLane {
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         config: ExiConfig,
         venue: v1::ExiVenue,
@@ -725,6 +731,7 @@ impl VenueAcquisitionLane {
         commands: mpsc::Receiver<LaneQueueItem<PhysicalTopicCommand>>,
         pipeline: Arc<PublicFramePipeline>,
         supplement: Arc<PublicSupplementPoller>,
+        catalog_refresh: crate::CatalogDemandRefresh,
     ) -> Self {
         let subscriptions =
             PhysicalSubscriptionManager::for_venue(Arc::clone(&demand), Arc::clone(&driver), venue);
@@ -752,6 +759,8 @@ impl VenueAcquisitionLane {
             supplement_task: None,
             subscription_retry_at: None,
             pending_catalog_retry_attempts: 0,
+            catalog_refresh,
+            next_live_catalog_read: HashMap::new(),
             connected_sessions: HashMap::new(),
             route_epochs: Vec::new(),
             refused_feeds: HashSet::new(),
@@ -799,7 +808,7 @@ impl VenueAcquisitionLane {
                 let reconcile_wait = async move {
                     match reconcile_deadline {
                         Some(deadline) => {
-                            tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                            tokio::time::sleep_until(deadline).await;
                         }
                         None => std::future::pending::<()>().await,
                     }
@@ -1201,6 +1210,24 @@ impl VenueAcquisitionLane {
         index: usize,
         topics: Vec<PhysicalTopic>,
     ) -> Result<(), PublicAcquisitionError> {
+        self.replace_session_at(
+            index,
+            topics,
+            Instant::now(),
+            v1::FeedGapCause::ConnectionReplaced,
+            public_ws_problem("public subscription session is being replaced".to_owned()),
+        )
+        .await
+    }
+
+    async fn replace_session_at(
+        &mut self,
+        index: usize,
+        topics: Vec<PhysicalTopic>,
+        not_before: Instant,
+        cause: v1::FeedGapCause,
+        problem: v1::Problem,
+    ) -> Result<(), PublicAcquisitionError> {
         let feeds = self.session_feeds(&self.sessions[index])?;
         let mut session = self.sessions.remove(index);
         for topic in &session.topics {
@@ -1212,23 +1239,17 @@ impl VenueAcquisitionLane {
             .connected_sessions
             .remove(&session.id)
             .map_or(1, |(_, epoch)| epoch);
-        session.close(
-            &self.facts,
-            Some(public_ws_problem(
-                "public subscription session is being replaced".to_owned(),
-            )),
-        );
+        session.close(&self.facts, Some(problem.clone()));
         self.report_feed_problem(
             &feeds,
             epoch,
             v1::FeedConnectionState::Reconnecting,
-            Some(v1::FeedGapCause::ConnectionReplaced),
-            public_ws_problem("public subscription session is being replaced".to_owned()),
+            Some(cause),
+            problem,
         )?;
-        let now = Instant::now();
         for topic in topics {
             let class = self.driver.topic_class(&topic)?;
-            queue_pending_topic(&mut self.pending_sessions, topic, class, now)?;
+            queue_pending_topic(&mut self.pending_sessions, topic, class, not_before)?;
         }
         Ok(())
     }
@@ -1776,6 +1797,45 @@ impl VenueAcquisitionLane {
                 detail = %error,
                 "EXI refused a venue frame"
             );
+        }
+        if let VenueDecodeError::CatalogSubscriptionMissing(subscription) = error {
+            // Only an admitted topic contradicts this catalog. An unsolicited
+            // product cannot trigger REST work or interrupt other sessions.
+            if let Some(index) = self.sessions.iter().position(|session| {
+                session.id == session_id
+                    && session
+                        .topics
+                        .iter()
+                        .any(|topic| topic.subscription_id() == *subscription)
+            }) {
+                let now = Instant::now();
+                let next = self
+                    .next_live_catalog_read
+                    .entry(route.market_type())
+                    .or_insert(now);
+                let not_before = if *next <= now {
+                    self.catalog_refresh.request(&v1::CatalogScope {
+                        venue: route.venue() as i32,
+                        market_type: route.market_type() as i32,
+                    });
+                    *next = now + crate::catalog::CATALOG_RECHECK_INTERVAL;
+                    now + SESSION_RESTART_FLOOR
+                } else {
+                    now + CATALOG_MISS_RESTART_DELAY
+                };
+                // A refresh cannot replace a missed snapshot or delta.
+                // Discard the session suffix and subscribe in a new epoch.
+                let topics = self.sessions[index].topics.iter().cloned().collect();
+                return self
+                    .replace_session_at(
+                        index,
+                        topics,
+                        not_before,
+                        v1::FeedGapCause::DecoderRejection,
+                        public_ws_problem(error.to_string()),
+                    )
+                    .await;
+            }
         }
         let subjects = self.pipeline.refused_frame_subjects(
             route.venue(),
@@ -3019,10 +3079,16 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn resync_while_depth_seed_is_in_flight_stays_pending_until_seed_finishes() {
+    fn acquisition_lane(
+        venue: v1::ExiVenue,
+        refresh: crate::CatalogDemandRefresh,
+    ) -> (
+        VenueAcquisitionLane,
+        Arc<MarketStreamHub>,
+        Arc<exi_venues::venue_inputs::VenueInputs>,
+    ) {
         let config = ExiConfig::public().expect("public config builds");
-        let demand = Arc::new(DemandManager::new([v1::ExiVenue::Kucoin]));
+        let demand = Arc::new(DemandManager::new([venue]));
         let hub = Arc::new(
             MarketStreamHub::new(
                 v1::ProducerIdentity {
@@ -3033,10 +3099,11 @@ mod tests {
             .expect("hub builds"),
         );
         let cache = Arc::new(PublicSupplementCache::new());
-        let pipeline = Arc::new(PublicFramePipeline::new(
-            hub.as_ref().clone(),
-            Arc::clone(&cache),
-        ));
+        let inputs = Arc::default();
+        let pipeline = Arc::new(
+            PublicFramePipeline::new(hub.as_ref().clone(), Arc::clone(&cache))
+                .with_inputs(Arc::clone(&inputs)),
+        );
         let authority = RestAuthority::new(
             &config.venues,
             IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -3047,7 +3114,7 @@ mod tests {
         let supplement = Arc::new(
             PublicSupplementPoller::for_venue(
                 &config,
-                v1::ExiVenue::Kucoin,
+                venue,
                 Arc::clone(&demand),
                 Arc::clone(&hub),
                 Arc::clone(&cache),
@@ -3057,17 +3124,245 @@ mod tests {
             .expect("supplement builds"),
         );
         let (driver, commands) =
-            VenueSubscriptionDriver::for_venue(v1::ExiVenue::Kucoin, NonZeroU32::new(1).unwrap());
+            VenueSubscriptionDriver::for_venue(venue, NonZeroU32::new(1).unwrap());
         let driver = Arc::new(driver);
-        let mut lane = VenueAcquisitionLane::new(
+        let lane = VenueAcquisitionLane::new(
             config,
-            v1::ExiVenue::Kucoin,
+            venue,
             Arc::clone(&demand),
             Arc::clone(&driver),
             commands,
             pipeline,
             supplement,
+            refresh,
         );
+        (lane, hub, inputs)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_catalog_miss_on_a_live_topic_requires_a_fresh_subscription() {
+        use exi_venues::venue_registry::coinbase::catalog;
+        let _guard = crate::catalog::COINBASE_CATALOG_TEST.lock().await;
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../corpora/coinbase/deterministic/spot-reopen.json"
+        ))
+        .unwrap();
+        let venue = v1::ExiVenue::Coinbase;
+        let market = v1::MarketType::Spot;
+        let observed = v1::Timestamp {
+            epoch_value: 1_800_000_000_000,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Receive as i32,
+        };
+        let publish = |key: &str| {
+            catalog::decode_catalog(market, &[fixture[key].to_string().as_bytes()], observed)
+                .unwrap()
+        };
+        let instrument = publish("open").instruments[0].instrument.clone().unwrap();
+        let (refresh, mut reads) = crate::catalog_demand_channel();
+        let (mut lane, hub, inputs) = acquisition_lane(venue, refresh);
+        use crate::demand::{AdmittedFeed, StreamAdmission};
+        use exi_venues::venue_inputs::Outcome;
+        use v1::market_stream_item::Item;
+        let feed = v1::FeedKey {
+            instrument: Some(instrument),
+            family: v1::EventFamily::DepthDelta as i32,
+            parameters: Some(v1::FeedParameters {
+                depth_extent: Some(v1::DepthExtent::NativeFull as i32),
+                ..Default::default()
+            }),
+        };
+        let feeds = vec![AdmittedFeed {
+            feed_key: feed.clone(),
+            conflatable: false,
+            refresh_interval: None,
+            open_span_candle: false,
+        }];
+        let interest = lane
+            .demand
+            .open_stream(DemandClass::Trading, &feeds)
+            .unwrap();
+        let mut subscriber = hub
+            .subscribe(
+                "depth".to_owned(),
+                StreamAdmission {
+                    results: Vec::new(),
+                    feeds,
+                },
+                interest,
+            )
+            .unwrap();
+        let mut drain = || {
+            std::iter::from_fn(|| {
+                subscriber
+                    .next()
+                    .now_or_never()
+                    .flatten()
+                    .map(|record| record.unwrap().into_owned_item().item.unwrap())
+            })
+            .collect::<Vec<_>>()
+        };
+        lane.subscriptions.reconcile().unwrap();
+        let topic = lane.feed_topic(&feed).expect("admitted level2 topic");
+        let route = topic.route();
+        let connect = |lane: &mut VenueAcquisitionLane, id| {
+            lane.sessions.push(SessionHandle {
+                id,
+                route,
+                class: watch::channel(DemandClass::Trading).0,
+                topics: HashSet::from([topic.clone()]),
+                commands: Arc::new(NoopSessionCommands),
+                task: tokio::spawn(std::future::pending()),
+                connection_epoch: id,
+                state: v1::PublicSessionState::Connected,
+                problem: None,
+            });
+            lane.connected_sessions.insert(id, (route, id));
+        };
+        let update = |id| AcquisitionEvent::Frame {
+            session_id: id,
+            route,
+            connection_epoch: id,
+            receive_timestamp: observed,
+            payload: fixture["update"].to_string().into_bytes(),
+        };
+        let snapshot = |id| AcquisitionEvent::Frame {
+            session_id: id,
+            route,
+            connection_epoch: id,
+            receive_timestamp: observed,
+            payload: fixture["snapshot"].to_string().into_bytes(),
+        };
+        let is_snapshot = |item: &Item| {
+            let Item::Event(event) = item else {
+                return false;
+            };
+            event
+                .feed_key
+                .as_ref()
+                .is_some_and(|key| key.family == v1::EventFamily::DepthSnapshot as i32)
+        };
+        connect(&mut lane, 1);
+        lane.apply_event(snapshot(1)).await.unwrap();
+        assert!(drain().iter().any(is_snapshot));
+        publish("halted");
+        assert!(catalog::by_native(market, "ABC-USD").is_err());
+        lane.apply_event(update(1)).await.unwrap();
+        assert!(lane.sessions.is_empty());
+        assert_eq!(lane.pending_sessions.len(), 1);
+        let statuses = drain();
+        assert!(statuses.iter().any(|item| {
+            let Item::Gap(gap) = item else { return false };
+            gap.cause == v1::FeedGapCause::DecoderRejection as i32
+                && gap.recovery == v1::FeedGapRecovery::ResetFromSnapshot as i32
+                && gap.connection_epoch == Some(1)
+        }));
+        assert!(statuses.iter().any(|item| {
+            let Item::Connection(status) = item else {
+                return false;
+            };
+            status.state == v1::FeedConnectionState::Reconnecting as i32
+                && status
+                    .problem
+                    .as_ref()
+                    .is_some_and(|p| p.detail.contains("level2:ABC-USD"))
+        }));
+        let (scope, _) = reads
+            .recv()
+            .now_or_never()
+            .flatten()
+            .expect("scoped recheck");
+        assert_eq!(
+            (scope.venue, scope.market_type),
+            (venue as i32, market as i32)
+        );
+        // The read outlasts the first restart. A queued suffix cannot reach
+        // the decoder, but the replacement session still sees the old catalog.
+        lane.apply_event(update(1)).await.unwrap();
+        assert!(!lane.pending_session_due());
+        let first_retry = Instant::now() + Duration::from_secs(1);
+        assert_eq!(lane.next_reconcile_deadline().unwrap(), Some(first_retry));
+        tokio::time::sleep_until(first_retry).await;
+        assert!(lane.pending_session_due());
+        assert_eq!(
+            lane.pending_sessions.pop_front().unwrap().topics,
+            vec![topic.clone()]
+        );
+        connect(&mut lane, 2);
+        lane.apply_event(update(2)).await.unwrap();
+        assert!(reads.recv().now_or_never().is_none());
+        let retry = Instant::now() + Duration::from_secs(5);
+        assert_eq!(lane.next_reconcile_deadline().unwrap(), Some(retry));
+        assert!(retry < lane.next_live_catalog_read[&market]);
+
+        tokio::time::advance(Duration::from_secs(3)).await;
+        publish("open");
+        reads.complete(&scope);
+        assert!(!lane.pending_session_due());
+        assert!(catalog::by_canonical(market, "ABCUSD").is_ok());
+        assert!(catalog::by_native(market, "ABC-USD").is_ok());
+        lane.apply_event(update(2)).await.unwrap();
+        assert!(!drain().iter().any(|item| matches!(item, Item::Event(_))));
+        let counts = inputs.snapshot();
+        let missing = counts
+            .iter()
+            .find(|(cell, _)| cell.surface == "public" && cell.item == "unknown")
+            .unwrap()
+            .1;
+        assert_eq!(
+            missing[Outcome::Refused as usize],
+            2,
+            "only the active sessions reach the decoder"
+        );
+        assert_eq!(missing[Outcome::Decoded as usize], 0);
+        tokio::time::sleep_until(retry).await;
+        assert!(lane.pending_session_due());
+        assert_eq!(
+            lane.pending_sessions.pop_front().unwrap().topics,
+            vec![topic.clone()]
+        );
+        connect(&mut lane, 3);
+        lane.apply_event(snapshot(3)).await.unwrap();
+        assert!(drain().iter().any(is_snapshot));
+
+        // A fresh miss during the throttle backs off only the socket;
+        // a miss after expiry can request another catalog observation.
+        publish("halted");
+        lane.apply_event(update(3)).await.unwrap();
+        assert!(reads.recv().now_or_never().is_none());
+        tokio::time::sleep_until(lane.next_live_catalog_read[&market]).await;
+        assert!(lane.pending_session_due());
+        lane.pending_sessions.pop_front().unwrap();
+        connect(&mut lane, 4);
+        lane.apply_event(update(4)).await.unwrap();
+        assert_eq!(reads.recv().now_or_never().flatten().unwrap().0, scope);
+        reads.complete(&scope);
+
+        // An unrequested product cannot spend a read or retire this socket.
+        tokio::time::sleep_until(lane.next_live_catalog_read[&market]).await;
+        lane.pending_sessions.pop_front().unwrap();
+        connect(&mut lane, 5);
+        let mut unsolicited = update(5);
+        if let AcquisitionEvent::Frame { payload, .. } = &mut unsolicited {
+            *payload = fixture["update"]
+                .to_string()
+                .replace("ABC-USD", "OTHER-USD")
+                .into_bytes();
+        }
+        lane.apply_event(unsolicited).await.unwrap();
+        assert!(reads.recv().now_or_never().is_none());
+        assert!(lane.pending_sessions.is_empty());
+        assert_eq!(lane.sessions[0].id, 5);
+
+        // A reported halt remains resolvable under its own native symbol.
+        assert!(catalog::by_native(market, "XYZ-USD").is_ok());
+    }
+
+    #[tokio::test]
+    async fn resync_while_depth_seed_is_in_flight_stays_pending_until_seed_finishes() {
+        let (mut lane, _, _) =
+            acquisition_lane(v1::ExiVenue::Kucoin, crate::catalog_demand_channel().0);
+        let demand = Arc::clone(&lane.demand);
 
         let catalog = include_bytes!("../../../corpora/kucoin/deterministic/spot-catalog.json");
         exi_venues::venue_registry::kucoin::decode_catalog(

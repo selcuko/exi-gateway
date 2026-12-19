@@ -1,9 +1,15 @@
 venue = "coinbase"
 provenance = "deterministic synthetic assurance fixtures; not captured venue or production private data"
-capture_source = "hand-authored from Coinbase Global Derivatives and Deribit standard-margin documentation for repeatable decoder and cross-check tests"
+capture_source = "hand-authored from Coinbase Advanced Trade, Coinbase Global Derivatives and Deribit standard-margin documentation for repeatable decoder and cross-check tests"
 contains_production_facts = false
-markets = ["futures"]
-families = ["catalog", "margin-terms"]
+markets = ["spot", "futures"]
+families = ["catalog", "margin-terms", "depth-snapshot", "depth-delta"]
+
+[files."spot-reopen.json"]
+bytes = 1422
+sha256 = "71cc3a49695f317f2671a37a353edf2c745b46b24ab4b3add165c4446f0c4fc1"
+capture_source = "Synthetic spot catalog answers and Level 2 messages across a trading halt"
+documentation_url = "https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/public/list-public-products"
 
 [files."standard_margin_terms.json"]
 bytes = 1984
