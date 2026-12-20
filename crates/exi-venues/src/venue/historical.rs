@@ -38,6 +38,8 @@ pub enum HistoricalVenueError {
     NativeInstrument(String),
     #[error("the venue catalog for this market has not been read yet")]
     CatalogNotRead,
+    #[error("{0}")]
+    CatalogUnavailable(String),
     #[error("historical-kline window opens before the oldest candle the venue serves: {detail}")]
     OutsideVenueRetention {
         oldest_retained_time: Option<v1::Timestamp>,

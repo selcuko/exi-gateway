@@ -64,6 +64,8 @@ unpublished 28.1.0 train.
   no trading products. If the listing omits a product on an active stream,
   a matching frame prompts a scoped read and a new session. The consumer
   receives a decoder gap and resumes depth from a fresh snapshot.
+  A missing spot symbol during a halt of all products now returns a
+  retryable dependency problem for candle history.
 
 This release publishes:
 

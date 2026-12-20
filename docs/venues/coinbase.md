@@ -25,6 +25,12 @@ publishes what Coinbase reports, including halts and removals. It
 [checks again](../implementation/runtime.md) when no spot instrument is
 trading or the read fails, including at startup.
 
+A candle request can still name a listed product while trading is halted.
+If a spot symbol is missing while no spot product is trading, EXI
+[reports a retryable dependency failure](../implementation/runtime.md).
+Once a spot product is trading, a missing spot symbol is a terminal
+refusal. An unsupported interval or an alias-only product remains terminal.
+
 A spot frame can also name a subscribed product missing from a partially
 populated catalog. The acquisition lane requests a spot read and subscribes
 the session again in a new connection epoch. A lookup miss on a live topic

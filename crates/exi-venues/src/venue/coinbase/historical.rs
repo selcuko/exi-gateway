@@ -17,14 +17,21 @@ pub fn kline_request(
     request: &KlinePageRequest<'_>,
 ) -> Result<(), HistoricalVenueError> {
     let symbol = &request.instrument.venue_symbol;
-    let unresolved =
-        |error: ProtocolError| HistoricalVenueError::NativeInstrument(error.to_string());
-    let metadata = catalog::lookup_canonical(request.market, symbol)
-        .map_err(unresolved)?
-        .resolve(
-            || HistoricalVenueError::CatalogNotRead,
-            || unresolved(ProtocolError::UnknownInstrument(symbol.clone())),
-        )?;
+    let (lookup, rechecking) = catalog::lookup_with_state(request.market, symbol)
+        .map_err(|error| HistoricalVenueError::CatalogUnavailable(error.to_string()))?;
+    let metadata = lookup.resolve(
+        || HistoricalVenueError::CatalogNotRead,
+        || {
+            let missing = ProtocolError::UnknownInstrument(symbol.clone());
+            if rechecking {
+                HistoricalVenueError::CatalogUnavailable(format!(
+                    "{missing} while no spot product is trading"
+                ))
+            } else {
+                HistoricalVenueError::NativeInstrument(missing.to_string())
+            }
+        },
+    )?;
     if metadata.alias.is_some() {
         return Err(HistoricalVenueError::NativeInstrument(
             "Coinbase product publishes only alias market data".to_owned(),

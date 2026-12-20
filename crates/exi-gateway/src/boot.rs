@@ -1069,13 +1069,28 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_halted_spot_catalog_is_rechecked_until_trading_resumes() {
+        use exi_venues::venue::historical::{HistoricalInterval, KlinePageRequest};
         let _guard = crate::catalog::COINBASE_CATALOG_TEST.lock().await;
         let clock = hold_clock();
         let reads = Arc::new(AtomicU16::new(0));
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../../../corpora/coinbase/deterministic/spot-reopen.json"
         ))
         .unwrap();
+        fixture["halted"]["products"]
+            .as_array_mut()
+            .expect("the halted fixture lists products")
+            .push(serde_json::json!({
+                "product_type": "SPOT",
+                "product_venue": "CBE",
+                "product_id": "ALIAS-USD",
+                "base_currency_id": "ALIAS",
+                "quote_currency_id": "USD",
+                "price_increment": "0.01",
+                "base_increment": "0.001",
+                "status": "offline",
+                "alias": "ALIAS-USDT"
+            }));
         let answers = axum::Router::new().fallback({
             let reads = Arc::clone(&reads);
             move |uri: axum::http::Uri| {
@@ -1102,10 +1117,123 @@ mod tests {
             }
             _ => None,
         };
+        let coinbase = exi_venues::venue_registry::venue(v1::ExiVenue::Coinbase)
+            .expect("Coinbase is registered");
+        let interval = |market_type: v1::MarketType, token: &str| {
+            crate::historical::historical_interval_for_test(
+                v1::ExiVenue::Coinbase,
+                market_type,
+                token,
+            )
+        };
+        let spot_interval = interval(v1::MarketType::Spot, "5m")
+            .expect("Coinbase spot supports five-minute candles");
+        let futures_interval = interval(v1::MarketType::Futures, "5m")
+            .expect("Coinbase futures supports five-minute candles");
+        let candle_url = |market_type: v1::MarketType,
+                          interval: HistoricalInterval,
+                          symbol: &str| {
+            let instrument = v1::InstrumentIdentity {
+                instrument_id: exi_contract::format_instrument_id(
+                    v1::ExiVenue::Coinbase,
+                    market_type,
+                    symbol,
+                ),
+                venue: v1::ExiVenue::Coinbase as i32,
+                market_type: market_type as i32,
+                venue_symbol: symbol.to_owned(),
+            };
+            let request =
+                KlinePageRequest::open_span(&instrument, market_type, interval, 1_800_000_000_000)
+                    .expect("the candle request plans");
+            let mut url = url::Url::parse("https://example.invalid").expect("a build-only origin");
+            coinbase.kline_request(&mut url, &request).map(|()| url)
+        };
+        let refusal = |market_type: v1::MarketType, interval: HistoricalInterval, symbol: &str| {
+            let error = candle_url(market_type, interval, symbol)
+                .expect_err("the candle request is refused");
+            crate::historical::problem(&error.into())
+        };
+        let assert_catalog_unavailable = |symbol: &str| {
+            let problem = refusal(v1::MarketType::Spot, spot_interval, symbol);
+            assert_eq!(problem.error_id, 7_644, "{symbol}: {problem:?}");
+            assert_eq!(
+                problem.category,
+                v1::ProblemCategory::Dependency as i32,
+                "{symbol}: {problem:?}"
+            );
+            assert_eq!(
+                problem.retry_disposition,
+                v1::RetryDisposition::Retryable as i32,
+                "{symbol}: {problem:?}"
+            );
+            assert!(
+                problem.field_violations.is_empty(),
+                "{symbol} must not answer with an interval violation: {problem:?}"
+            );
+        };
+        let assert_terminal = |label: &str, problem: &v1::Problem| {
+            assert_eq!(problem.error_id, 7_642, "{label}: {problem:?}");
+            assert_eq!(
+                problem.category,
+                v1::ProblemCategory::Capability as i32,
+                "{label}: {problem:?}"
+            );
+            assert_eq!(
+                problem.retry_disposition,
+                v1::RetryDisposition::Terminal as i32,
+                "{label}: {problem:?}"
+            );
+        };
         assert!(
             settled(|| status() == Some(v1::InstrumentStatus::Halted as i32)
                 && reports(&registry, &futures, "HTTP 404"))
             .await
+        );
+        // A spot catalog with no trading instruments cannot establish that a
+        // symbol is absent; a halted product it lists still resolves by name.
+        assert_catalog_unavailable("ABCUSD");
+        let halted = candle_url(v1::MarketType::Spot, spot_interval, "XYZUSD")
+            .expect("the halted product resolves by name");
+        assert_eq!(
+            halted.path(),
+            "/api/v3/brokerage/market/products/XYZ-USD/candles"
+        );
+        // A listed alias-only product and an unsupported interval stay terminal
+        // during the halt.
+        let alias_only = refusal(v1::MarketType::Spot, spot_interval, "ALIASUSD");
+        assert_terminal("listed alias-only product", &alias_only);
+        assert!(
+            alias_only.detail.contains("alias"),
+            "the refusal names the alias: {alias_only:?}"
+        );
+        let unsupported = crate::historical::problem(
+            &interval(v1::MarketType::Spot, "3m")
+                .expect_err("Coinbase spot does not support three-minute candles"),
+        );
+        assert_terminal("unsupported spot candle interval", &unsupported);
+        assert!(
+            unsupported.detail.contains("interval"),
+            "the refusal names the interval: {unsupported:?}"
+        );
+        // The spot halt does not make a missing futures symbol retryable.
+        exi_venues::venue_registry::coinbase::catalog::decode_catalog(
+            v1::MarketType::Futures,
+            &[
+                include_str!("../../../corpora/coinbase/deterministic/global_catalog_sample.json")
+                    .as_bytes(),
+            ],
+            v1::Timestamp {
+                epoch_value: 1_800_000_000_000,
+                unit: v1::TimeUnit::Milliseconds as i32,
+                kind: v1::TimestampKind::Receive as i32,
+            },
+        )
+        .expect("the synthetic Coinbase futures catalog decodes");
+        let missing_futures = refusal(v1::MarketType::Futures, futures_interval, "ZZZUSDCPERP");
+        assert_terminal(
+            "missing futures symbol during a spot halt",
+            &missing_futures,
         );
         tokio::task::yield_now().await;
         assert!(scope_problem(&registry, &spot).is_none());
@@ -1120,9 +1248,20 @@ mod tests {
         );
         tokio::task::yield_now().await;
         assert_eq!(status(), Some(v1::InstrumentStatus::Halted as i32));
+        // The failed recheck leaves that catalog answer in force.
+        assert_catalog_unavailable("ABCUSD");
         tokio::time::advance(Duration::from_secs(60)).await;
         assert!(settled(|| status() == Some(v1::InstrumentStatus::Trading as i32)).await);
         assert!(scope_problem(&registry, &spot).is_none());
+        // The open catalog lists ABCUSD; a symbol it lacks is unsupported.
+        let open = candle_url(v1::MarketType::Spot, spot_interval, "ABCUSD")
+            .expect("the open catalog forms the native request");
+        assert_eq!(
+            open.path(),
+            "/api/v3/brokerage/market/products/ABC-USD/candles"
+        );
+        let absent = refusal(v1::MarketType::Spot, spot_interval, "ZZZUSD");
+        assert_terminal("missing spot symbol in an open catalog", &absent);
         tokio::time::advance(Duration::from_secs(180)).await;
         tokio::task::yield_now().await;
         assert_eq!(reads.load(Ordering::SeqCst), 3);
