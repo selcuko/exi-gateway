@@ -246,6 +246,8 @@ pub enum HistoricalKlineServiceError {
     NativeInstrument(String),
     #[error("the venue catalog for this market has not been read yet")]
     CatalogNotRead,
+    #[error("{0}")]
+    CatalogUnavailable(String),
     #[error("historical-kline response is malformed: {0}")]
     MalformedResponse(&'static str),
     #[error("historical-kline upstream reports failure code {code}: {message}")]
@@ -331,6 +333,7 @@ impl From<HistoricalVenueError> for HistoricalKlineServiceError {
             HistoricalVenueError::UnsupportedInterval => Self::UnsupportedInterval,
             HistoricalVenueError::NativeInstrument(detail) => Self::NativeInstrument(detail),
             HistoricalVenueError::CatalogNotRead => Self::CatalogNotRead,
+            HistoricalVenueError::CatalogUnavailable(detail) => Self::CatalogUnavailable(detail),
             HistoricalVenueError::OutsideVenueRetention {
                 oldest_retained_time,
                 detail,
@@ -1818,7 +1821,7 @@ fn wall_epoch_ms(authority: &RestAuthority) -> Result<i64, HistoricalKlineServic
         .map_err(|_| HistoricalKlineServiceError::TimestampOutOfRange)
 }
 
-fn historical_interval(
+pub(crate) fn historical_interval(
     venue: v1::ExiVenue,
     market_type: v1::MarketType,
     interval: &str,
@@ -2157,7 +2160,8 @@ pub(crate) fn problem(error: &HistoricalKlineServiceError) -> v1::Problem {
                 v1::FieldViolationCode::ResourceLimit,
             )],
         ),
-        HistoricalKlineServiceError::Request(_) => (
+        HistoricalKlineServiceError::Request(_)
+        | HistoricalKlineServiceError::CatalogUnavailable(_) => (
             HISTORICAL_REQUEST_ERROR_ID,
             v1::ProblemCategory::Dependency,
             v1::RetryDisposition::Retryable,

@@ -1069,6 +1069,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_halted_spot_catalog_is_rechecked_until_trading_resumes() {
+        use exi_venues::venue::historical::KlinePageRequest;
         let _guard = crate::catalog::COINBASE_CATALOG_TEST.lock().await;
         let clock = hold_clock();
         let reads = Arc::new(AtomicU16::new(0));
@@ -1102,10 +1103,69 @@ mod tests {
             }
             _ => None,
         };
+        let coinbase = exi_venues::venue_registry::venue(v1::ExiVenue::Coinbase)
+            .expect("Coinbase is registered");
+        let interval = crate::historical::historical_interval(
+            v1::ExiVenue::Coinbase,
+            v1::MarketType::Spot,
+            "5m",
+        )
+        .unwrap();
+        let candle_url = |symbol: &str| {
+            let instrument = v1::InstrumentIdentity {
+                instrument_id: exi_contract::format_instrument_id(
+                    v1::ExiVenue::Coinbase,
+                    v1::MarketType::Spot,
+                    symbol,
+                ),
+                venue: v1::ExiVenue::Coinbase as i32,
+                market_type: v1::MarketType::Spot as i32,
+                venue_symbol: symbol.to_owned(),
+            };
+            let request = KlinePageRequest::open_span(
+                &instrument,
+                v1::MarketType::Spot,
+                interval,
+                1_800_000_000_000,
+            )
+            .expect("the candle request plans");
+            let mut url = url::Url::parse("https://example.invalid").expect("a build-only origin");
+            coinbase.kline_request(&mut url, &request).map(|()| url)
+        };
+        let refusal = |symbol: &str| {
+            let error = candle_url(symbol).expect_err("missing spot product");
+            crate::historical::problem(&error.into())
+        };
+        let assert_catalog_unavailable = |symbol: &str| {
+            let problem = refusal(symbol);
+            assert_eq!(problem.error_id, 7_644, "{symbol}: {problem:?}");
+            assert_eq!(
+                problem.category,
+                v1::ProblemCategory::Dependency as i32,
+                "{symbol}: {problem:?}"
+            );
+            assert_eq!(
+                problem.retry_disposition,
+                v1::RetryDisposition::Retryable as i32,
+                "{symbol}: {problem:?}"
+            );
+            assert!(
+                problem.field_violations.is_empty(),
+                "{symbol} must not answer with an interval violation: {problem:?}"
+            );
+        };
         assert!(
             settled(|| status() == Some(v1::InstrumentStatus::Halted as i32)
                 && reports(&registry, &futures, "HTTP 404"))
             .await
+        );
+        // A spot catalog with no trading instruments cannot establish that a
+        // symbol is absent; a halted product it lists still resolves by name.
+        assert_catalog_unavailable("ABCUSD");
+        let halted = candle_url("XYZUSD").expect("the halted product resolves by name");
+        assert_eq!(
+            halted.path(),
+            "/api/v3/brokerage/market/products/XYZ-USD/candles"
         );
         tokio::task::yield_now().await;
         assert!(scope_problem(&registry, &spot).is_none());
@@ -1120,9 +1180,28 @@ mod tests {
         );
         tokio::task::yield_now().await;
         assert_eq!(status(), Some(v1::InstrumentStatus::Halted as i32));
+        // The failed recheck leaves that catalog answer in force.
+        assert_catalog_unavailable("ABCUSD");
         tokio::time::advance(Duration::from_secs(60)).await;
         assert!(settled(|| status() == Some(v1::InstrumentStatus::Trading as i32)).await);
         assert!(scope_problem(&registry, &spot).is_none());
+        // The open catalog lists ABCUSD; a symbol it lacks is unsupported.
+        let open = candle_url("ABCUSD").expect("the open catalog forms the native request");
+        assert_eq!(
+            open.path(),
+            "/api/v3/brokerage/market/products/ABC-USD/candles"
+        );
+        let absent = refusal("ZZZUSD");
+        assert_eq!(
+            absent.category,
+            v1::ProblemCategory::Capability as i32,
+            "{absent:?}"
+        );
+        assert_eq!(
+            absent.retry_disposition,
+            v1::RetryDisposition::Terminal as i32,
+            "{absent:?}"
+        );
         tokio::time::advance(Duration::from_secs(180)).await;
         tokio::task::yield_now().await;
         assert_eq!(reads.load(Ordering::SeqCst), 3);

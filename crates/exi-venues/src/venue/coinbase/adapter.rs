@@ -90,12 +90,7 @@ impl PublicVenue for Adapter {
         snapshot: Option<&v1::CatalogSnapshot>,
     ) -> bool {
         market == v1::MarketType::Spot
-            && !snapshot.is_some_and(|snapshot| {
-                snapshot
-                    .instruments
-                    .iter()
-                    .any(|row| row.status == Some(v1::InstrumentStatus::Trading as i32))
-            })
+            && !snapshot.is_some_and(super::catalog::has_trading_instrument)
     }
 
     fn decode_catalog(
