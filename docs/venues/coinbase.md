@@ -86,6 +86,14 @@ native ladder uses `depth_extent=native_full`, without a finite level cap.
 A product subscribed again on the same connection answers with a fresh `level2`
 snapshot. `sequence_num` counts every message of the connection, so that
 snapshot is numbered above everything the connection carried before it.
+For rollout comparison of level2 updates, the
+[AsyncAPI schema](https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/advanced-trade-asyncapi.json)
+distinguishes the envelope's server send time from each change's trading
+engine time. When the normalized update carries separate engine times, EXI
+compares those times and the ordered changes, leaving out the send time.
+Otherwise EXI compares all timestamps. The published update retains every
+timestamp in either case.
+
 Historical candle intervals come from the separate REST declaration.
 [Coinbase's channel reference](https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-channels) describes these channels.
 

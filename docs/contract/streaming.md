@@ -178,16 +178,22 @@ statuses unchanged, with the predecessor's producer, sequences and connection
 epochs. A consumer that reads both EXIs during the move drops the overlap by
 `(producer, feed, feed_sequence)`, as for any repeated delivery.
 
-A feed hands over when the predecessor's stream ends, usually because the
-deployment stopped the predecessor. The successor then publishes a
+With [strict control](../implementation/streams.md#strict-handover), the
+deployment commits a proved set while both processes run. It checks each
+consumer's exact delivery checkpoint before stopping the predecessor.
+Without strict control each feed hands over on relay end.
+
+For a continuous handover the successor publishes a
 `FeedConnectionStatus` on its own namespace with continuity `CONTINUOUS` and
 `succession` set: the predecessor's namespace and the last predecessor sequence
 it relayed. Every later event is the successor's own. No venue event is missing
 or repeated across the two namespaces. The handover point comes from venue
 identity: a trade's id, a final candle's open time, a depth event's venue
 sequence where every connection shares it, or else the event's whole normalized
-content. Coinbase spot and [Kraken futures](../venues/kraken.md#futures-book-feed)
-number each connection on its own, so their depth events join by content. Once
+content. An identifier alone cannot join conflicting payloads.
+[Coinbase spot](../venues/coinbase.md) and [Kraken futures](../venues/kraken.md#futures-book-feed)
+number each connection on its own, so their depth events join by content.
+Strict control requires an uninterrupted seed at the cut. In ordinary mode, once
 the delta feed of a book a consumer cannot carry across connections by its venue
 sequence hands over, the successor subscribes the book again on its own
 connection: the successor's snapshot follows the handover, then its deltas
@@ -198,7 +204,8 @@ successor's book from that snapshot; a consumer that follows the `CONTINUOUS`
 succession keeps its book and applies the snapshot
 ([rollout handshake](../implementation/streams.md#rollout-handshake)).
 A shared venue sequence that runs straight on from the last relayed event to the
-successor's first own one also joins the two streams. REST-polled values, and
+successor's first own one also joins the two streams, except for trades where
+several events can share a sequence. REST-polled values, and
 pushed BBO, mark, index, funding, open-interest and ticker values without a
 venue sequence, continue from the first one newer than the last relayed one.
 

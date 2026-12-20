@@ -335,6 +335,12 @@ pub trait RiskTierVenue: Send + Sync {
 }
 
 pub trait PublicVenue: Send + Sync {
+    /// Whether the first timestamp records only the envelope's send time
+    /// and the remaining timestamps identify the changes inside it.
+    fn separate_send_time(&self, _event: &v1::NormalizedMarketEvent) -> bool {
+        false
+    }
+
     /// A catalog observation that needs another scoped read before the
     /// ordinary sweep. A failed acquisition supplies no snapshot.
     fn recheck_catalog(

@@ -1,3 +1,4 @@
+pub mod strict;
 use crate::clock::producer_timestamp_now;
 use crate::demand::{StreamAdmission, StreamInterest};
 use crate::measurements::StreamCounters;
@@ -61,6 +62,8 @@ pub enum MarketStreamHubError {
     ShuttingDown,
     #[error("the predecessor EXI is this process; nothing can be relayed from it")]
     SelfRelay,
+    #[error("a prepared feed lost its handover proof")]
+    UnprovedCut,
 }
 
 #[derive(Clone)]
@@ -101,6 +104,7 @@ struct HubState {
     rollout_ready: Option<(u64, bool, usize, usize)>,
     /// Handover outcomes, reported once no relayed feed is left.
     handed_over: HandedOver,
+    strict: Option<strict::Attempt>,
 }
 
 #[derive(Default)]
@@ -275,6 +279,9 @@ impl MarketStreamHub {
             .as_ref()
             .expect("unsequenced event always has a validated feed key");
         if state.handovers.contains_key(feed_key) {
+            if state.holding() {
+                self.check_candidate(&mut state, feed_key, draft.contract(), &observed_at)?;
+            }
             // The handover map already owns this feed's shared key, so the
             // relay path takes a reference to it instead of cloning the key.
             let feed_key = Arc::clone(
@@ -420,6 +427,7 @@ impl MarketStreamHub {
         let observed_at = producer_timestamp_now()?;
         let mut state = self.lock()?;
         if state.handovers.contains_key(&feed_key) {
+            self.abort_hold(&mut state, "own status changed", &observed_at)?;
             // Until the handover the consumer reads the predecessor's statuses.
             let outcome = state
                 .handovers
@@ -489,8 +497,29 @@ impl MarketStreamHub {
         &self,
         feeds: &[v1::FeedKey],
     ) -> Result<Vec<v1::FeedKey>, MarketStreamHubError> {
+        self.begin_relay_checked(feeds, false)
+    }
+
+    pub(crate) fn begin_relay_checked(
+        &self,
+        feeds: &[v1::FeedKey],
+        strict: bool,
+    ) -> Result<Vec<v1::FeedKey>, MarketStreamHubError> {
         let byte_limit = self.inner.limits.subscriber_queue_bytes;
         let mut state = self.lock()?;
+        if state.holding() {
+            self.abort_hold(&mut state, "demand changed", &producer_timestamp_now()?)?;
+        }
+        // A failed or concurrent open can leave a handover without a pump.
+        // A feed already publishing locally also cannot be moved onto a relay.
+        if strict
+            && feeds.iter().flat_map(with_paired_snapshot).any(|key| {
+                state.published_sequences.contains_key(&key)
+                    || state.handovers.get(&key).is_some_and(|h| !h.relay_admitted)
+            })
+        {
+            return Err(MarketStreamHubError::UnprovedCut);
+        }
         let mut begun = Vec::new();
         for feed in feeds {
             if let Some(handover) = state.handovers.get_mut(feed) {
@@ -568,6 +597,9 @@ impl MarketStreamHub {
                 {
                     return Ok(());
                 }
+                if state.holding() && self.hold_backup(&mut state, &event, &observed_at)? {
+                    return Ok(());
+                }
                 state
                     .predecessor_producer
                     .get_or_insert_with(|| event.producer().clone());
@@ -592,14 +624,21 @@ impl MarketStreamHub {
                     .clone()
                     .expect("validated namespace has a feed key");
                 let mut state = self.lock()?;
-                let Some(handover) = state
+                if !state
                     .handovers
-                    .get_mut(&feed_key)
-                    .filter(|handover| handover.relaying())
-                else {
+                    .get(&feed_key)
+                    .is_some_and(FeedHandover::relaying)
+                {
                     return Ok(());
                 };
-                handover.relayed_status(&namespace, &item);
+                if state.holding() {
+                    self.abort_hold(&mut state, "predecessor status changed", &observed_at)?;
+                }
+                state
+                    .handovers
+                    .get_mut(&feed_key)
+                    .expect("relaying")
+                    .relayed_status(&namespace, &item);
                 state.report_live();
                 self.deliver_status(&mut state, item, &feed_key, &observed_at)
             }
@@ -627,10 +666,11 @@ impl MarketStreamHub {
                 let Some(handover) = state.handovers.get_mut(&key) else {
                     continue;
                 };
-                if handover.relaying() && !handover.is_ready() {
+                if handover.relaying() && !handover.is_ready() && !handover.is_quiet() {
                     tracing::warn!(
                         feed_key = ?key,
-                        "the predecessor stopped before this feed's own stream was live"
+                        cause = handover.readiness_blocker(),
+                        "the predecessor stopped before this feed was ready"
                     );
                 }
                 if let Some(outcome) = handover.end_relay(&key, producer.as_ref()) {
@@ -642,6 +682,32 @@ impl MarketStreamHub {
         state.report_live();
         state.report_handed_over();
         Ok(())
+    }
+
+    fn succession_status(
+        &self,
+        feed_key: &v1::FeedKey,
+        connection_epoch: u64,
+        rollout_handshake: v1::FeedSuccession,
+        observed_at: &v1::Timestamp,
+    ) -> v1::MarketStreamItem {
+        let namespace = v1::FeedSequenceNamespace {
+            producer: Some(self.inner.producer.clone()),
+            feed_key: Some(feed_key.clone()),
+        };
+        v1::MarketStreamItem {
+            item: Some(v1::market_stream_item::Item::Connection(
+                v1::FeedConnectionStatus {
+                    namespace: Some(namespace),
+                    connection_epoch,
+                    state: v1::FeedConnectionState::Connected as i32,
+                    continuity: v1::FeedContinuityState::Continuous as i32,
+                    observed_at: Some(*observed_at),
+                    problem: None,
+                    succession: Some(Box::new(rollout_handshake)),
+                },
+            )),
+        }
     }
 
     /// Publish one feed's handover status and the own events after it.
@@ -670,19 +736,12 @@ impl MarketStreamHub {
                     after_feed_sequence = ?rollout_handshake.after_feed_sequence,
                     "feed handed over from the predecessor EXI without a gap"
                 );
-                let item = v1::MarketStreamItem {
-                    item: Some(v1::market_stream_item::Item::Connection(
-                        v1::FeedConnectionStatus {
-                            namespace: Some(namespace),
-                            connection_epoch,
-                            state: v1::FeedConnectionState::Connected as i32,
-                            continuity: v1::FeedContinuityState::Continuous as i32,
-                            observed_at: Some(*observed_at),
-                            problem: None,
-                            succession: Some(Box::new(rollout_handshake)),
-                        },
-                    )),
-                };
+                let item = self.succession_status(
+                    feed_key,
+                    connection_epoch,
+                    rollout_handshake,
+                    observed_at,
+                );
                 item.validate_contract()?;
                 self.publish_status_locked(state, item, feed_key, observed_at)?;
                 drafts
@@ -798,6 +857,9 @@ impl MarketStreamHub {
             return Err(MarketStreamHubError::ShuttingDown);
         }
         let mut state = self.lock()?;
+        if state.holding() {
+            self.abort_hold(&mut state, "subscriber changed", &producer_timestamp_now()?)?;
+        }
         let subscriber_id = state.next_subscriber_id;
         state.next_subscriber_id = subscriber_id
             .checked_add(1)

@@ -36,6 +36,15 @@ const GLOBAL_ROUTE: PublicWsRoute = PublicWsRoute {
 };
 
 impl PublicVenue for Adapter {
+    fn separate_send_time(&self, event: &v1::NormalizedMarketEvent) -> bool {
+        event.source_channel == Some(v1::SourceChannel::CoinbaseLevel2 as i32)
+            && event.source_timestamps.len() > 1
+            && matches!(
+                event.payload.as_ref().and_then(|p| p.payload.as_ref()),
+                Some(v1::normalized_event_payload::Payload::DepthDelta(_))
+            )
+    }
+
     fn history<'a>(
         &'a self,
         call: &'a crate::venue::history_acquisition::PublicHistoryCall,

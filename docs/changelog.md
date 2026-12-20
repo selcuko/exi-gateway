@@ -8,14 +8,20 @@ it is not a substitute for the compatibility and migration facts below.
 Every release carries one version for all of its packages. See
 [versioning](versioning.md).
 
-## 29.0.0
+## 29.1.0
 
 Compatibility: major release from `28.0.1`. The wire contract adds optional
 fields and enum values; every existing field, value and meaning is unchanged.
 `exi-contract`'s generated Rust API moves to tonic 0.13 and prost 0.13: its
 generated traits and message types use those dependency versions, so Rust
 consumers rebuild against `exi-contract` 29. This release supersedes the
-unpublished 28.1.0 train.
+unpublished 28.1.0 and 29.0.0 trains.
+
+- An optional [strict handover](implementation/streams.md#strict-handover)
+  control socket lets a deployment prove and commit a planned switch while
+  the predecessor still serves. Consumers opting in check succession cursors
+  and their delivery checkpoint before retirement. The stream wire format
+  for succession and plans with only a predecessor endpoint stay compatible.
 
 - `RowRefusal` gains `instrument`: the instrument the venue row states, where
   the decoder could read it before refusing. A refused open-order row makes
@@ -69,7 +75,7 @@ unpublished 28.1.0 train.
 
 This release publishes:
 
-- the `exi.v1` contract at version 29.0.0: the Protobuf sources, the
+- the `exi.v1` contract at version 29.1.0: the Protobuf sources, the
   descriptor `exi_v1_descriptor.bin` and its SHA-256 digests;
 - the `exi-contract` and `exi-syntax` crates on crates.io;
 - the `exi` Python SDK on PyPI, whose modules import as `exi` and `exi.v1`;
