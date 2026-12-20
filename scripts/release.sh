@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The release steps, run by a maintainer through `make release-*`:
 #
+#   release.sh check          validate the version, tag state and changelog
+#                             without writing a tag
 #   release.sh tag            tag the workspace version on main's head
 #   release.sh archive        build this host's archive into dist/ from the tag
 #   release.sh archive-linux  build the Linux x86-64 archive with `archive` in
@@ -102,6 +104,27 @@ step_tag() {
         git -C "$ROOT" tag --annotate "$tag" --file "$notes"
     fi
     git -C "$ROOT" push origin "refs/tags/$tag"
+}
+
+# Validate what the tag step needs without writing or pushing a tag. The
+# release workflow runs it before a dry run and before the real tag.
+step_check() {
+    require_clean
+    git -C "$ROOT" fetch --quiet origin main
+    local head main
+    head="$(git -C "$ROOT" rev-parse HEAD)"
+    main="$(git -C "$ROOT" rev-parse origin/main)"
+    [ "$head" = "$main" ] || fail "HEAD is $head; origin/main is $main"
+    require_versions
+    if git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$tag" > /dev/null; then
+        [ "$(git -C "$ROOT" rev-list -n 1 "$tag")" = "$head" ] || fail "$tag names another commit"
+    fi
+    awk -v heading="## $version" '
+        $0 == heading || index($0, heading " ") == 1 { inside = 1; next }
+        inside && /^## / { exit }
+        inside { print }
+    ' "$ROOT/docs/changelog.md" | grep -q . || fail "docs/changelog.md has no section for $version"
+    echo "$tag is ready to tag at $head"
 }
 
 # The highest version of a symbol family the binaries need, such as GLIBC_.
@@ -243,6 +266,19 @@ keychain_token() {
     security find-generic-password -s "$1" -w 2> /dev/null || fail "the login keychain has no item $1"
 }
 
+# The token for a registry: the environment variable when the workflow or a
+# caller provides one, else the login keychain item when it exists. Empty means
+# the caller runs without a token; PyPI's trusted publishing exchanges the
+# job's OIDC identity for one instead.
+registry_token() {
+    local name="$1" variable="$2"
+    if [ -n "${!variable:-}" ]; then
+        printf '%s' "${!variable}"
+    elif security find-generic-password -s "$name" > /dev/null 2>&1; then
+        security find-generic-password -s "$name" -w
+    fi
+}
+
 step_publish() {
     require_clean
     git -C "$ROOT" fetch --quiet --tags origin main
@@ -296,24 +332,32 @@ step_publish() {
         case "$status" in
             200) echo "$crate $version is on crates.io" ;;
             404)
-                [ -n "$token" ] || token="$(keychain_token exi-crates-io-token)"
+                [ -n "$token" ] || token="$(registry_token exi-crates-io-token CARGO_REGISTRY_TOKEN)"
+                [ -n "$token" ] || fail "no crates.io token in the environment or the login keychain"
                 (cd "$ROOT" && CARGO_REGISTRY_TOKEN="$token" cargo publish --locked -p "$crate")
                 ;;
             *) fail "crates.io answered $status for $crate $version" ;;
         esac
     done
     # --check-url skips a file PyPI already has with the same bytes and refuses
-    # one it has with other bytes.
-    token="$(keychain_token exi-pypi-token)"
-    (cd "$DIST" && UV_PUBLISH_TOKEN="$token" uv publish \
-        --check-url https://pypi.org/simple/ "exi_gateway-$version-py3-none-any.whl" "exi_gateway-$version.tar.gz")
+    # one it has with other bytes. With no token uv exchanges the job's OIDC
+    # identity for a short-lived one under trusted publishing.
+    token="$(registry_token exi-pypi-token UV_PUBLISH_TOKEN)"
+    if [ -n "$token" ]; then
+        (cd "$DIST" && UV_PUBLISH_TOKEN="$token" uv publish \
+            --check-url https://pypi.org/simple/ "exi_gateway-$version-py3-none-any.whl" "exi_gateway-$version.tar.gz")
+    else
+        (cd "$DIST" && uv publish \
+            --check-url https://pypi.org/simple/ "exi_gateway-$version-py3-none-any.whl" "exi_gateway-$version.tar.gz")
+    fi
 }
 
 case "${1:-}" in
+    check) step_check ;;
     tag) step_tag ;;
     archive) step_archive ;;
     archive-linux) step_archive_linux ;;
     sdk) step_sdk ;;
     publish) step_publish ;;
-    *) echo "usage: release.sh tag|archive|archive-linux|sdk|publish" >&2; exit 2 ;;
+    *) echo "usage: release.sh check|tag|archive|archive-linux|sdk|publish" >&2; exit 2 ;;
 esac
