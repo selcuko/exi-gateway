@@ -1821,7 +1821,7 @@ fn wall_epoch_ms(authority: &RestAuthority) -> Result<i64, HistoricalKlineServic
         .map_err(|_| HistoricalKlineServiceError::TimestampOutOfRange)
 }
 
-pub(crate) fn historical_interval(
+fn historical_interval(
     venue: v1::ExiVenue,
     market_type: v1::MarketType,
     interval: &str,
@@ -1846,6 +1846,15 @@ pub(crate) fn historical_interval(
         calendar_week_anchor,
         wire,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn historical_interval_for_test(
+    venue: v1::ExiVenue,
+    market_type: v1::MarketType,
+    interval: &str,
+) -> Result<HistoricalInterval, HistoricalKlineServiceError> {
+    historical_interval(venue, market_type, interval)
 }
 
 fn historical_cache_key(instrument: &v1::InstrumentIdentity, interval: &str) -> String {

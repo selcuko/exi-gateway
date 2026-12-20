@@ -26,10 +26,10 @@ publishes what Coinbase reports, including halts and removals. It
 trading or the read fails, including at startup.
 
 A candle request can still name a listed product while trading is halted.
-If the requested symbol is missing and no spot product is trading, EXI
-reports a retryable dependency failure. A spot listing with a trading
-product makes a missing symbol a terminal refusal. An unsupported interval
-or a product that publishes only an alias remains terminal.
+If a spot symbol is missing while no spot product is trading, EXI
+[reports a retryable dependency failure](../implementation/runtime.md).
+Once a spot product is trading, a missing spot symbol is a terminal
+refusal. An unsupported interval or an alias-only product remains terminal.
 
 A spot frame can also name a subscribed product missing from a partially
 populated catalog. The acquisition lane requests a spot read and subscribes
