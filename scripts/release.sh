@@ -111,19 +111,23 @@ step_tag() {
 step_check() {
     require_clean
     git -C "$ROOT" fetch --quiet origin main
-    local head main
+    local head main notes
     head="$(git -C "$ROOT" rev-parse HEAD)"
     main="$(git -C "$ROOT" rev-parse origin/main)"
     [ "$head" = "$main" ] || fail "HEAD is $head; origin/main is $main"
     require_versions
-    if git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$tag" > /dev/null; then
-        [ "$(git -C "$ROOT" rev-list -n 1 "$tag")" = "$head" ] || fail "$tag names another commit"
-    fi
+    notes="$WORK/check-notes"
     awk -v heading="## $version" '
         $0 == heading || index($0, heading " ") == 1 { inside = 1; next }
         inside && /^## / { exit }
         inside { print }
-    ' "$ROOT/docs/changelog.md" | grep -q . || fail "docs/changelog.md has no section for $version"
+    ' "$ROOT/docs/changelog.md" > "$notes"
+    [ -s "$notes" ] || fail "docs/changelog.md has no section for $version"
+    if git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$tag" > /dev/null; then
+        [ "$(git -C "$ROOT" rev-list -n 1 "$tag")" = "$head" ] || fail "$tag names another commit"
+    else
+        (cd "$ROOT" && make --no-print-directory contract-check)
+    fi
     echo "$tag is ready to tag at $head"
 }
 
@@ -312,7 +316,8 @@ step_publish() {
         # shellcheck disable=SC2086
         (cd "$DIST" && gh release create "$tag" --verify-tag --title "$tag" --notes-file "$notes" $expected)
     else
-        gh release download "$tag" --dir "$attached"
+        # A draft left by an interrupted first attempt may hold no assets yet.
+        gh release download "$tag" --dir "$attached" || [ -z "$(ls -A "$attached")" ]
         for asset in $expected; do
             if [ ! -e "$attached/$asset" ]; then
                 gh release upload "$tag" "$DIST/$asset"
@@ -320,6 +325,9 @@ step_publish() {
                 fail "$asset is already attached to $tag with other bytes"
             fi
         done
+        if [ "$(gh release view "$tag" --json isDraft --jq '.isDraft')" = "true" ]; then
+            gh release edit "$tag" --draft=false
+        fi
     fi
 
     # Both crates are published at every release, changed or not, so they
