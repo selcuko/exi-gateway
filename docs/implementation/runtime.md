@@ -90,12 +90,15 @@ up in a catalog EXI has not read yet is answered with the retryable problem
 7614, `Catalog discovery has not completed`. A command refused this way is not
 sent. A venue answer that names an instrument of such a catalog refuses the
 read with 7614, or only that row where the read refuses rows one by one; an
-answer to a command already sent stays ambiguous. When the catalog was read and
-lacks the instrument, the read is refused before any venue request: the candle,
-mark-price and funding paths answer the unsupported-scope problem 7642, and the
-risk-tier path reports its reader's unresolved instrument as 7646. A request
-whose path reads no catalog, such as an account read answered from the picture,
-is answered whether or not its catalog has been read.
+answer to a command already sent stays ambiguous.
+
+When a loaded catalog lacks an instrument, EXI refuses the read before sending
+a venue request. Candles, mark prices and funding normally report unsupported
+scope (7642). For [Coinbase spot candles](../venues/coinbase.md), a missing
+symbol while no spot product is trading reports a retryable dependency
+failure (7644). The risk-tier reader reports an unresolved instrument as
+7646. A request whose path reads no catalog, such as an account read answered
+from the picture, is independent of catalog discovery.
 
 The durable fact store keeps a small connection pool, one connection per
 private source an account can run plus one for commands and reads, and
@@ -350,7 +353,15 @@ fresh root trace when a request omits `traceparent`.
 | gRPC HTTP/2 stream window | 8 MiB |
 | gRPC HTTP/2 connection window | 16 MiB |
 | Per-subscriber queue | 16,384 records / 16 MiB |
-| Catalog refresh | 6 hours, plus demand-triggered refresh |
+| Catalog refresh | 6 hours, plus demand-triggered reads and scheduled rechecks |
 
 These numbers describe this implementation, not the wire contract. Consumers
 see their effects through gaps, resets, rate-limit results, and typed status.
+
+A venue adapter can request another read of one scope after a failed read
+or a published observation. Discovery schedules it a minute later unless
+the venue specifies a retry time. A new observation replaces the schedule
+for that scope. The [Coinbase spot adapter](../venues/coinbase.md) uses this
+to detect reopening. EXI logs the venue, market, state, observation time and
+counts of instruments, trading instruments, halted instruments and rejections
+for each published scope.

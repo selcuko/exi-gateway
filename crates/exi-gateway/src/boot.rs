@@ -415,7 +415,7 @@ pub async fn start_exi_serving(plan: ExiBootPlan) -> Result<ExiServing, BootErro
         market_data_rest.clone(),
     )?);
     let (catalog_refresh, catalog_refresh_rx) = catalog_demand_channel();
-    handlers = handlers.with_catalog_refresh(catalog_refresh);
+    handlers = handlers.with_catalog_refresh(catalog_refresh.clone());
     let supervisor_policy = SupervisorPolicy::default();
     let mut supervised_workers = private_account_workers(&execution, &producer, supervisor_policy);
     if stored_keys_pending {
@@ -425,7 +425,13 @@ pub async fn start_exi_serving(plan: ExiBootPlan) -> Result<ExiServing, BootErro
         ));
     }
     let (market_data_worker, demand, market_data_hub, books, public_frames) =
-        build_market_data_worker(&config, producer, supplement_cache, &market_data_rest)?;
+        build_market_data_worker(
+            &config,
+            producer,
+            supplement_cache,
+            &market_data_rest,
+            &catalog_refresh,
+        )?;
     let control = rollout_handshake
         .as_ref()
         .and_then(|plan| plan.strict.clone());
@@ -620,7 +626,7 @@ async fn serve_catalog_discovery(
     // longer than a read waits is read again when the refusal ends.
     let mut sweep = true;
     let mut next_sweep = tokio::time::Instant::now();
-    let mut refused = RefusedScopes::new();
+    let mut scheduled = ScheduledScopes::new();
     loop {
         if sweep {
             next_sweep = tokio::time::Instant::now() + sweep_interval;
@@ -629,51 +635,60 @@ async fn serve_catalog_discovery(
                     log_catalog_refresh(&report);
                     for snapshot in &report.snapshots {
                         if let Some(scope) = &snapshot.scope {
-                            reschedule_refused(&mut refused, scope, None);
+                            schedule_catalog_read(&mut scheduled, scope, Ok(snapshot));
                         }
                     }
                     for failure in &report.failures {
-                        reschedule_refused(&mut refused, &failure.scope, Some(&failure.problem));
+                        schedule_catalog_read(&mut scheduled, &failure.scope, Err(&failure.problem));
                     }
                 },
                 () = wait_for_runtime_shutdown(shutdown.clone()) => return Ok(SERVICE_CATALOG_DISCOVERY),
             }
         }
-        let next_refused = refused.values().map(|(due, _)| *due).min();
-        let (scope, completed, demanded) = tokio::select! {
+        sweep = false;
+        let next_scheduled = scheduled.values().map(|(due, _)| *due).min();
+        let (scope, completed) = tokio::select! {
             () = wait_for_runtime_shutdown(shutdown.clone()) => return Ok(SERVICE_CATALOG_DISCOVERY),
             demanded = demand.recv() => match demanded {
-                Some((scope, completed)) => (scope, completed, true),
+                Some(request) => request,
                 None => return Ok(SERVICE_CATALOG_DISCOVERY),
             },
             () = tokio::time::sleep_until(next_sweep) => {
                 sweep = true;
                 continue;
             }
-            () = tokio::time::sleep_until(next_refused.unwrap_or(next_sweep)), if next_refused.is_some() => {
-                let key = refused
+            () = tokio::time::sleep_until(next_scheduled.unwrap_or(next_sweep)), if next_scheduled.is_some() => {
+                let key = scheduled
                     .iter()
                     .min_by_key(|(_, (due, _))| *due)
                     .map(|(key, _)| *key)
-                    .expect("a refused scope is scheduled");
-                let (_, scope) = refused.remove(&key).expect("a refused scope is scheduled");
-                (scope, None, false)
+                    .expect("a scope is due");
+                let (_, scope) = scheduled.remove(&key).expect("the due scope is scheduled");
+                if !demand.begin_scheduled(&scope) {
+                    continue;
+                }
+                (scope, None)
             }
         };
-        // A lookup miss, or a refused scope whose refusal has ended. The
+        // A lookup miss, an expired refusal or a venue recheck. The
         // periodic sweep still bounds the full-catalog cadence.
         let refreshed = tokio::select! {
             refreshed = catalog_discovery.refresh_isolated(&scope, completed.is_none()) => refreshed,
             () = wait_for_runtime_shutdown(shutdown.clone()) => return Ok(SERVICE_CATALOG_DISCOVERY),
         };
-        let failure = match refreshed {
-            Ok(snapshot) => {
-                log_catalog_refresh(&CatalogRefreshReport {
-                    snapshots: vec![snapshot],
-                    failures: Vec::new(),
-                });
-                None
-            }
+        // An admission probe that cannot obtain the budget leaves the
+        // existing schedule alone. A published observation always updates it.
+        if completed.is_none()
+            || !matches!(&refreshed, Err(problem) if problem.retry_after.is_some())
+        {
+            schedule_catalog_read(&mut scheduled, &scope, refreshed.as_ref());
+        }
+        let success = refreshed.is_ok();
+        match refreshed {
+            Ok(snapshot) => log_catalog_refresh(&CatalogRefreshReport {
+                snapshots: vec![snapshot],
+                failures: Vec::new(),
+            }),
             Err(problem) => {
                 tracing::warn!(
                     venue = scope.venue,
@@ -681,46 +696,47 @@ async fn serve_catalog_discovery(
                     detail = %problem.detail,
                     "EXI on-demand catalog scope refresh failed"
                 );
-                Some(problem)
-            }
-        };
-        if let Some(completed) = completed {
-            // An admission refresh records nothing on the scope.
-            let _ = completed.send(failure.is_none());
-        } else {
-            reschedule_refused(&mut refused, &scope, failure.as_ref());
-            if demanded {
-                demand.complete(&scope);
             }
         }
-        sweep = false;
+        if let Some(completed) = completed {
+            let _ = completed.send(success);
+        } else {
+            demand.complete(&scope);
+        }
     }
 }
 
-/// Scopes whose last read a venue ban or deferral, or EXI's own estimate,
-/// refused, each with the time the refusal ends.
-type RefusedScopes =
+/// One next read per scope. A venue's refusal takes precedence over any
+/// earlier recheck. Neither kind of retry moves the periodic sweep.
+type ScheduledScopes =
     std::collections::BTreeMap<(i32, i32), (tokio::time::Instant, v1::CatalogScope)>;
 
-/// After a read that waited for its budget, schedule the scope's next read for
-/// the end of the refusal that failed it, or clear the schedule. The read is
-/// due when the refusal recorded on the scope ends, so it neither contacts the
-/// venue earlier nor waits inside the read.
-fn reschedule_refused(
-    refused: &mut RefusedScopes,
+fn schedule_catalog_read(
+    scheduled: &mut ScheduledScopes,
     scope: &v1::CatalogScope,
-    failure: Option<&v1::Problem>,
+    result: Result<&v1::CatalogSnapshot, &v1::Problem>,
 ) {
     let key = (scope.venue, scope.market_type);
-    match failure.and_then(|problem| problem.retry_after.as_deref()) {
-        Some(retry_after) => {
-            let due =
-                tokio::time::Instant::now() + crate::demand::duration_from_contract(retry_after);
-            refused.insert(key, (due, *scope));
+    let refusal = result
+        .err()
+        .and_then(|problem| problem.retry_after.as_deref())
+        .map(crate::demand::duration_from_contract);
+    let recheck = exi_venues::venue_registry::venue(scope.venue())
+        .is_some_and(|adapter| adapter.recheck_catalog(scope.market_type(), result.ok()));
+    if let Some(delay) =
+        refusal.or_else(|| recheck.then_some(crate::catalog::CATALOG_RECHECK_INTERVAL))
+    {
+        if recheck && result.is_ok() {
+            tracing::warn!(
+                venue = scope.venue().as_str_name(),
+                market_type = scope.market_type().as_str_name(),
+                delay_seconds = delay.as_secs(),
+                "EXI will recheck a catalog with no trading instruments"
+            );
         }
-        None => {
-            refused.remove(&key);
-        }
+        scheduled.insert(key, (tokio::time::Instant::now() + delay, *scope));
+    } else {
+        scheduled.remove(&key);
     }
 }
 
@@ -736,6 +752,29 @@ fn log_catalog_refresh(report: &crate::CatalogRefreshReport) {
         failed_scopes = report.failures.len(),
         "EXI public catalog refresh completed"
     );
+    for snapshot in &report.snapshots {
+        let Some(scope) = snapshot.scope else {
+            continue;
+        };
+        let count = |status: v1::InstrumentStatus| {
+            snapshot
+                .instruments
+                .iter()
+                .filter(|row| row.status == Some(status as i32))
+                .count()
+        };
+        tracing::info!(
+            venue = scope.venue().as_str_name(),
+            market_type = scope.market_type().as_str_name(),
+            state = snapshot.state().as_str_name(),
+            observed_at = ?snapshot.observed_at,
+            instruments = snapshot.instruments.len(),
+            trading = count(v1::InstrumentStatus::Trading),
+            halted = count(v1::InstrumentStatus::Halted),
+            rejections = snapshot.rejections.len(),
+            "EXI published a public catalog scope"
+        );
+    }
     for failure in &report.failures {
         tracing::warn!(
             venue = failure.scope.venue,
@@ -782,6 +821,7 @@ fn build_market_data_worker(
     producer: v1::ProducerIdentity,
     supplement_cache: Arc<PublicSupplementCache>,
     rest_authority: &RestAuthority,
+    catalog_refresh: &crate::CatalogDemandRefresh,
 ) -> Result<MarketDataWorker, BootError> {
     let limits = MarketStreamLimits::new(SUBSCRIBER_QUEUE_RECORDS, SUBSCRIBER_QUEUE_BYTES);
     let hub = Arc::new(MarketStreamHub::new(producer, limits)?);
@@ -824,6 +864,7 @@ fn build_market_data_worker(
             commands,
             Arc::clone(&pipeline),
             supplement,
+            catalog_refresh.clone(),
         ));
     }
     let worker = WorkerSpec::new(
@@ -1004,6 +1045,241 @@ mod tests {
         })
         .expect("a named divisor configures the capture share");
         assert_eq!(share.ip_share_divisor.get(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scheduled_read_shares_demand_and_respects_the_venue_delay() {
+        use futures_util::FutureExt;
+        let spot = scope(v1::ExiVenue::Coinbase, v1::MarketType::Spot);
+        let mut scheduled = ScheduledScopes::new();
+        let problem = v1::Problem {
+            retry_after: Some(Box::new(v1::Duration {
+                duration_value: 120,
+                unit: v1::TimeUnit::Seconds as i32,
+            })),
+            ..Default::default()
+        };
+        schedule_catalog_read(&mut scheduled, &spot, Err(&problem));
+        assert_eq!(
+            scheduled[&(spot.venue, spot.market_type)].0,
+            tokio::time::Instant::now() + Duration::from_secs(120)
+        );
+
+        let (refresh, mut demand) = crate::catalog_demand_channel();
+        refresh.request(&spot);
+        assert!(!demand.begin_scheduled(&spot));
+        assert_eq!(demand.recv().await.unwrap().0, spot);
+        demand.complete(&spot);
+        assert!(demand.begin_scheduled(&spot));
+        refresh.request(&spot);
+        assert!(demand.recv().now_or_never().is_none());
+        demand.complete(&spot);
+        refresh.request(&spot);
+        assert_eq!(demand.recv().await.unwrap().0, spot);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_halted_spot_catalog_is_rechecked_until_trading_resumes() {
+        use exi_venues::venue::historical::{HistoricalInterval, KlinePageRequest};
+        let _guard = crate::catalog::COINBASE_CATALOG_TEST.lock().await;
+        let clock = hold_clock();
+        let reads = Arc::new(AtomicU16::new(0));
+        let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../corpora/coinbase/deterministic/spot-reopen.json"
+        ))
+        .unwrap();
+        fixture["halted"]["products"]
+            .as_array_mut()
+            .expect("the halted fixture lists products")
+            .push(serde_json::json!({
+                "product_type": "SPOT",
+                "product_venue": "CBE",
+                "product_id": "ALIAS-USD",
+                "base_currency_id": "ALIAS",
+                "quote_currency_id": "USD",
+                "price_increment": "0.01",
+                "base_increment": "0.001",
+                "status": "offline",
+                "alias": "ALIAS-USDT"
+            }));
+        let answers = axum::Router::new().fallback({
+            let reads = Arc::clone(&reads);
+            move |uri: axum::http::Uri| {
+                let answer = if uri.path() != "/api/v3/brokerage/market/products" {
+                    axum::http::StatusCode::NOT_FOUND.into_response()
+                } else {
+                    match reads.fetch_add(1, Ordering::SeqCst) {
+                        0 => fixture["halted"].to_string().into_response(),
+                        1 => axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        _ => fixture["open"].to_string().into_response(),
+                    }
+                };
+                async move { answer }
+            }
+        });
+        let (registry, discovery, server) =
+            discovery_against(v1::ExiVenue::Coinbase, answers).await;
+        let spot = scope(v1::ExiVenue::Coinbase, v1::MarketType::Spot);
+        let futures = scope(v1::ExiVenue::Coinbase, v1::MarketType::Futures);
+        let (_refresh, stop, worker) = run_discovery(discovery, Duration::from_secs(600));
+        let status = || match lookup(&registry, &spot).outcome {
+            Some(v1::list_catalog_result::Outcome::Snapshot(snapshot)) => {
+                snapshot.instruments.first().and_then(|row| row.status)
+            }
+            _ => None,
+        };
+        let coinbase = exi_venues::venue_registry::venue(v1::ExiVenue::Coinbase)
+            .expect("Coinbase is registered");
+        let interval = |market_type: v1::MarketType, token: &str| {
+            crate::historical::historical_interval_for_test(
+                v1::ExiVenue::Coinbase,
+                market_type,
+                token,
+            )
+        };
+        let spot_interval = interval(v1::MarketType::Spot, "5m")
+            .expect("Coinbase spot supports five-minute candles");
+        let futures_interval = interval(v1::MarketType::Futures, "5m")
+            .expect("Coinbase futures supports five-minute candles");
+        let candle_url = |market_type: v1::MarketType,
+                          interval: HistoricalInterval,
+                          symbol: &str| {
+            let instrument = v1::InstrumentIdentity {
+                instrument_id: exi_contract::format_instrument_id(
+                    v1::ExiVenue::Coinbase,
+                    market_type,
+                    symbol,
+                ),
+                venue: v1::ExiVenue::Coinbase as i32,
+                market_type: market_type as i32,
+                venue_symbol: symbol.to_owned(),
+            };
+            let request =
+                KlinePageRequest::open_span(&instrument, market_type, interval, 1_800_000_000_000)
+                    .expect("the candle request plans");
+            let mut url = url::Url::parse("https://example.invalid").expect("a build-only origin");
+            coinbase.kline_request(&mut url, &request).map(|()| url)
+        };
+        let refusal = |market_type: v1::MarketType, interval: HistoricalInterval, symbol: &str| {
+            let error = candle_url(market_type, interval, symbol)
+                .expect_err("the candle request is refused");
+            crate::historical::problem(&error.into())
+        };
+        let assert_catalog_unavailable = |symbol: &str| {
+            let problem = refusal(v1::MarketType::Spot, spot_interval, symbol);
+            assert_eq!(problem.error_id, 7_644, "{symbol}: {problem:?}");
+            assert_eq!(
+                problem.category,
+                v1::ProblemCategory::Dependency as i32,
+                "{symbol}: {problem:?}"
+            );
+            assert_eq!(
+                problem.retry_disposition,
+                v1::RetryDisposition::Retryable as i32,
+                "{symbol}: {problem:?}"
+            );
+            assert!(
+                problem.field_violations.is_empty(),
+                "{symbol} must not answer with an interval violation: {problem:?}"
+            );
+        };
+        let assert_terminal = |label: &str, problem: &v1::Problem| {
+            assert_eq!(problem.error_id, 7_642, "{label}: {problem:?}");
+            assert_eq!(
+                problem.category,
+                v1::ProblemCategory::Capability as i32,
+                "{label}: {problem:?}"
+            );
+            assert_eq!(
+                problem.retry_disposition,
+                v1::RetryDisposition::Terminal as i32,
+                "{label}: {problem:?}"
+            );
+        };
+        assert!(
+            settled(|| status() == Some(v1::InstrumentStatus::Halted as i32)
+                && reports(&registry, &futures, "HTTP 404"))
+            .await
+        );
+        // A spot catalog with no trading instruments cannot establish that a
+        // symbol is absent; a halted product it lists still resolves by name.
+        assert_catalog_unavailable("ABCUSD");
+        let halted = candle_url(v1::MarketType::Spot, spot_interval, "XYZUSD")
+            .expect("the halted product resolves by name");
+        assert_eq!(
+            halted.path(),
+            "/api/v3/brokerage/market/products/XYZ-USD/candles"
+        );
+        // A listed alias-only product and an unsupported interval stay terminal
+        // during the halt.
+        let alias_only = refusal(v1::MarketType::Spot, spot_interval, "ALIASUSD");
+        assert_terminal("listed alias-only product", &alias_only);
+        assert!(
+            alias_only.detail.contains("alias"),
+            "the refusal names the alias: {alias_only:?}"
+        );
+        let unsupported = crate::historical::problem(
+            &interval(v1::MarketType::Spot, "3m")
+                .expect_err("Coinbase spot does not support three-minute candles"),
+        );
+        assert_terminal("unsupported spot candle interval", &unsupported);
+        assert!(
+            unsupported.detail.contains("interval"),
+            "the refusal names the interval: {unsupported:?}"
+        );
+        // The spot halt does not make a missing futures symbol retryable.
+        exi_venues::venue_registry::coinbase::catalog::decode_catalog(
+            v1::MarketType::Futures,
+            &[
+                include_str!("../../../corpora/coinbase/deterministic/global_catalog_sample.json")
+                    .as_bytes(),
+            ],
+            v1::Timestamp {
+                epoch_value: 1_800_000_000_000,
+                unit: v1::TimeUnit::Milliseconds as i32,
+                kind: v1::TimestampKind::Receive as i32,
+            },
+        )
+        .expect("the synthetic Coinbase futures catalog decodes");
+        let missing_futures = refusal(v1::MarketType::Futures, futures_interval, "ZZZUSDCPERP");
+        assert_terminal(
+            "missing futures symbol during a spot halt",
+            &missing_futures,
+        );
+        tokio::task::yield_now().await;
+        assert!(scope_problem(&registry, &spot).is_none());
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(
+            settled(|| reports(&registry, &spot, "HTTP 503")).await,
+            "{} reads, {:?}",
+            reads.load(Ordering::SeqCst),
+            scope_problem(&registry, &spot)
+        );
+        tokio::task::yield_now().await;
+        assert_eq!(status(), Some(v1::InstrumentStatus::Halted as i32));
+        // The failed recheck leaves that catalog answer in force.
+        assert_catalog_unavailable("ABCUSD");
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(settled(|| status() == Some(v1::InstrumentStatus::Trading as i32)).await);
+        assert!(scope_problem(&registry, &spot).is_none());
+        // The open catalog lists ABCUSD; a symbol it lacks is unsupported.
+        let open = candle_url(v1::MarketType::Spot, spot_interval, "ABCUSD")
+            .expect("the open catalog forms the native request");
+        assert_eq!(
+            open.path(),
+            "/api/v3/brokerage/market/products/ABC-USD/candles"
+        );
+        let absent = refusal(v1::MarketType::Spot, spot_interval, "ZZZUSD");
+        assert_terminal("missing spot symbol in an open catalog", &absent);
+        tokio::time::advance(Duration::from_secs(180)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        stop.send(true).unwrap();
+        worker.await.unwrap().unwrap();
+        server.abort();
+        clock.abort();
     }
 
     #[tokio::test(start_paused = true)]
@@ -1361,6 +1637,7 @@ mod catalog_tests {
                 },
                 Arc::new(PublicSupplementCache::new()),
                 &rest_authority,
+                &catalog_demand_channel().0,
             )
             .expect("boot's market-data worker builds");
             let (shutdown, worker_shutdown) = watch::channel(false);
@@ -1389,11 +1666,12 @@ mod catalog_tests {
                 .subscribe("gate-deadline".to_owned(), admission, interest)
                 .expect("the hub takes the subscriber");
 
-            // The OS completes TCP in real time. A paused runtime can advance
-            // through the connect deadline before it polls the listener.
+            // The kernel completes the TCP connection in real time. A paused
+            // clock could race ahead to the lane's connect timeout before the
+            // peer gets the socket. Freeze time before exchanging any frames.
             let (socket, _) = tokio::time::timeout(HOLD_LIMIT, listener.accept())
                 .await
-                .expect("the lane connects in time")
+                .expect("the connection reaches the peer")
                 .expect("the lane connects");
             tokio::time::pause();
             let mut peer = held(tokio_tungstenite::accept_async(socket))

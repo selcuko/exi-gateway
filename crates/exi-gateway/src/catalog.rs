@@ -27,6 +27,11 @@ const CATALOG_ACQUISITION_ERROR_ID: u32 = 7_620;
 const CATALOG_CLIENT_ID: &str = "exi:catalog";
 // Bounds one catalog request; the slowest production scope refresh took 3.6 s.
 const CATALOG_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Minimum interval between repeated live catalog misses in one market.
+pub(crate) const CATALOG_RECHECK_INTERVAL: Duration = Duration::from_secs(60);
+// Both loopback cases exercise the adapter's process-wide lookup maps.
+#[cfg(test)]
+pub(crate) static COINBASE_CATALOG_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 // The longest refusal a catalog read waits through: the longest window a
 // catalog read's venue REST limit refills in, Binance's minute. A longer
 // refusal, such as a venue's IP ban, fails the scope's read: demanded scopes are
@@ -204,7 +209,7 @@ impl CatalogDemandRefresh {
         result.await.unwrap_or(false)
     }
 
-    fn request(&self, scope: &v1::CatalogScope) {
+    pub(crate) fn request(&self, scope: &v1::CatalogScope) {
         let key = scope_key(scope);
         let Ok(mut in_flight) = self.in_flight.lock() else {
             return;
@@ -241,6 +246,14 @@ impl CatalogDemandRefreshReceiver {
             scope = self.receiver.recv() => scope.map(|scope| (scope, None)),
             request = request => request.ok().map(|(scope, completed)| (scope, Some(completed))),
         }
+    }
+
+    /// Share one read with lookup misses. A queued demand for a due scope
+    /// already owns the read. Otherwise a miss during this read joins it.
+    pub(crate) fn begin_scheduled(&self, scope: &v1::CatalogScope) -> bool {
+        self.in_flight
+            .lock()
+            .map_or(true, |mut scopes| scopes.insert(scope_key(scope)))
     }
 
     /// Release a scope's debounce mark once its refresh completes so a later miss

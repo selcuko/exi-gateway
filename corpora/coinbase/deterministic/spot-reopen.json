@@ -1,0 +1,43 @@
+{
+  "open": {
+    "products": [
+      {
+        "product_type": "SPOT", "product_venue": "CBE", "product_id": "ABC-USD",
+        "base_currency_id": "ABC", "quote_currency_id": "USD",
+        "price_increment": "0.01", "base_increment": "0.001", "status": "online"
+      }
+    ],
+    "num_products": 1,
+    "pagination": {"has_next": false}
+  },
+  "halted": {
+    "products": [
+      {
+        "product_type": "SPOT", "product_venue": "CBE", "product_id": "XYZ-USD",
+        "base_currency_id": "XYZ", "quote_currency_id": "USD",
+        "price_increment": "0.01", "base_increment": "0.001", "status": "offline"
+      }
+    ],
+    "num_products": 1,
+    "pagination": {"has_next": false}
+  },
+  "snapshot": {
+    "channel": "l2_data", "timestamp": "2025-01-01T10:00:00Z", "sequence_num": 0,
+    "events": [{
+      "type": "snapshot", "product_id": "ABC-USD",
+      "updates": [
+        {"side": "bid", "price_level": "9.99", "new_quantity": "2", "event_time": "2025-01-01T10:00:00Z"},
+        {"side": "offer", "price_level": "10.01", "new_quantity": "3", "event_time": "2025-01-01T10:00:00Z"}
+      ]
+    }]
+  },
+  "update": {
+    "channel": "l2_data", "timestamp": "2025-01-01T10:00:01Z", "sequence_num": 1,
+    "events": [{
+      "type": "update", "product_id": "ABC-USD",
+      "updates": [
+        {"side": "bid", "price_level": "9.99", "new_quantity": "0", "event_time": "2025-01-01T10:00:01Z"}
+      ]
+    }]
+  }
+}

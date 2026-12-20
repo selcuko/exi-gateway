@@ -341,6 +341,16 @@ pub trait PublicVenue: Send + Sync {
         false
     }
 
+    /// A catalog observation that needs another scoped read before the
+    /// ordinary sweep. A failed acquisition supplies no snapshot.
+    fn recheck_catalog(
+        &self,
+        _market: v1::MarketType,
+        _snapshot: Option<&v1::CatalogSnapshot>,
+    ) -> bool {
+        false
+    }
+
     fn native_rate_limit_published(
         &self,
         _market: v1::MarketType,

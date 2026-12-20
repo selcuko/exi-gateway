@@ -76,6 +76,7 @@ struct Catalog {
     canonical: MarketInstruments<Instrument>,
     native: MarketInstruments<Instrument>,
     loaded_markets: BTreeSet<i32>,
+    spot_without_trading: bool,
 }
 
 static CATALOG: OnceLock<RwLock<Catalog>> = OnceLock::new();
@@ -89,10 +90,28 @@ pub fn lookup_canonical(
     market: v1::MarketType,
     symbol: &str,
 ) -> Result<CatalogLookup<Instrument>, ProtocolError> {
+    lookup_with_state(market, symbol).map(|(result, _)| result)
+}
+
+/// Read the lookup and the spot recheck condition from the same listing.
+pub(super) fn lookup_with_state(
+    market: v1::MarketType,
+    symbol: &str,
+) -> Result<(CatalogLookup<Instrument>, bool), ProtocolError> {
     let catalog = catalog().read().map_err(|_| ProtocolError::Lock)?;
-    Ok(catalog
-        .canonical
-        .lookup(&catalog.loaded_markets, market as i32, symbol))
+    Ok((
+        catalog
+            .canonical
+            .lookup(&catalog.loaded_markets, market as i32, symbol),
+        market == v1::MarketType::Spot && catalog.spot_without_trading,
+    ))
+}
+
+pub(super) fn has_trading_instrument(snapshot: &v1::CatalogSnapshot) -> bool {
+    snapshot
+        .instruments
+        .iter()
+        .any(|row| row.status == Some(v1::InstrumentStatus::Trading as i32))
 }
 
 /// The instrument a canonical symbol names. A catalog not read yet is its own
@@ -179,6 +198,9 @@ pub fn decode_catalog(
     }
     let snapshot = builder.build()?;
     let mut state = catalog().write().map_err(|_| ProtocolError::Lock)?;
+    if market == v1::MarketType::Spot {
+        state.spot_without_trading = !has_trading_instrument(&snapshot);
+    }
     let market = market as i32;
     state.canonical.remove_market(market);
     state.native.remove_market(market);

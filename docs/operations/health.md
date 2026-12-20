@@ -78,6 +78,13 @@ from `/metrics` directly to end a run
 ([test suite](test-suite.md#replay-through-the-binary)). A consumer stream's
 series leave `/metrics` when it closes.
 
+A completed frame can be a rejected frame or a control message. To see
+decoder refusals, read `exi_venue_inputs_total` with `surface="public"`
+and `outcome="refused"`, grouped by venue and market. An unidentifiable
+family has `item="unknown"`. Decoded counts measure events by family.
+One frame can produce several events, so dividing these counts by completed
+frames does not give a success rate.
+
 ## Native process probe
 
 Use `exi-healthcheck --address IP:PORT` with the running service's listener.

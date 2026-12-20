@@ -18,6 +18,8 @@ pub enum VenueDecodeError {
     InvalidReceiveTimestamp,
     #[error("malformed venue frame: {0}")]
     MalformedFrame(&'static str),
+    #[error("venue catalog has no instrument for subscription {0}")]
+    CatalogSubscriptionMissing(String),
     #[error("venue frame is missing required field {0}")]
     MissingField(&'static str),
     #[error("venue frame field {field} has the wrong type; expected {expected}")]
