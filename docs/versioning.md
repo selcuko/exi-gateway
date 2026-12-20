@@ -99,8 +99,22 @@ skipped number is never tagged.
 
 ## Publishing a release
 
-A maintainer publishes a release from a checkout of `main` with the Make
-targets below. A reviewed version bump does not publish by itself.
+A maintainer publishes a release by dispatching the **release** workflow on
+`main` with the workspace version. `dry_run` checks and builds without tagging
+or publishing. The workflow runs the steps below as jobs, one release at a
+time, and stops for approval in the GitHub `release` environment before it
+publishes. `bash scripts/release.sh check` validates the same inputs as the tag
+step without writing a tag.
+
+Registry credentials come from trusted publishing: the publish job exchanges
+its GitHub OIDC identity for short-lived crates.io and PyPI tokens, so no
+long-lived registry token is stored. The one-time setup is a GitHub `release`
+environment restricted to `main` with required reviewers, a crates.io trusted
+publisher for `exi-syntax` and `exi-contract`, and a PyPI trusted publisher for
+`exi-gateway`, each naming this repository, the workflow `release.yml` and the
+`release` environment.
+
+The same steps run by hand from a checkout of `main`:
 
 1. `make release-tag` checks that the `exi-syntax` requirement and the SDK's
    generated version equal the workspace version, runs `make contract-check`,
@@ -125,8 +139,10 @@ targets below. A reviewed version bump does not publish by itself.
    its notes, attaching both archives, `SHA256SUMS`, the wheel, the source
    distribution and the descriptor. It then publishes `exi-syntax`, then
    `exi-contract`, to crates.io and `exi-gateway` to PyPI, every release, so
-   the four packages always share the number. It reads the registry tokens from
-   the maintainer's keychain when it needs them.
+   the four packages always share the number. It reads a registry token from
+   `CARGO_REGISTRY_TOKEN` or `UV_PUBLISH_TOKEN` when one is set, else from the
+   maintainer's keychain; with no PyPI token, `uv publish` uses trusted
+   publishing.
 
 Each step can run again after a failure: `make release-tag` reuses a tag that
 already names `main`'s head, and `make release-publish` uploads only the assets
