@@ -250,22 +250,17 @@ impl PublicFramePipeline {
         let mut decoder = scope.lock()?;
         let drafts = match decoder.decode(frame) {
             Ok(drafts) => {
-                // One count per family per frame: the frame adds to each
-                // family's cached counters once, not once per event.
-                let mut families = std::collections::BTreeMap::<i32, u64>::new();
-                for draft in &drafts {
-                    let feed = draft.contract().feed_key.as_ref().expect("decoded feed");
-                    *families.entry(feed.family).or_default() += 1;
-                }
-                for (family, count) in families {
-                    let family = v1::EventFamily::try_from(family).expect("decoded family");
-                    self.input(
-                        scope,
-                        family,
-                        exi_venues::venue_inputs::Outcome::Decoded,
-                        count,
-                    );
-                }
+                self.count_decoded(
+                    scope,
+                    drafts.iter().map(|draft| {
+                        draft
+                            .contract()
+                            .feed_key
+                            .as_ref()
+                            .expect("decoded feed")
+                            .family
+                    }),
+                );
                 drafts
             }
             Err(error) => {
@@ -311,6 +306,26 @@ impl PublicFramePipeline {
         Ok((drafts, broken))
     }
 
+    /// Add to each family's cached counter once per frame.
+    fn count_decoded(&self, scope: &ScopedDecoder, families: impl Iterator<Item = i32>) {
+        use exi_venues::venue_inputs::Outcome;
+        let mut counts = [0_u64; FAMILY_CELLS];
+        for family in families {
+            if let Some(count) = counts.get_mut(family as usize) {
+                *count += 1;
+            } else {
+                let family = v1::EventFamily::try_from(family).expect("decoded family");
+                self.input(scope, family, Outcome::Decoded, 1);
+            }
+        }
+        for (family, count) in counts.into_iter().enumerate() {
+            if count != 0 {
+                let family = v1::EventFamily::try_from(family as i32).expect("decoded family");
+                self.input(scope, family, Outcome::Decoded, count);
+            }
+        }
+    }
+
     fn input(
         &self,
         scope: &ScopedDecoder,
@@ -352,29 +367,26 @@ impl PublicFramePipeline {
         Ok(self.decoder(venue, market_type)?.frame_subjects(frame))
     }
 
-    /// Sequence and publish decoded events in order. An event on a feed whose
-    /// last status reported a gap also reports that feed recovered, except a
-    /// depth delta, which needs a snapshot.
+    /// Publish one decoded event. A non-delta event also recovers an open
+    /// gap on its feed. A depth delta needs a snapshot for recovery.
     pub(crate) fn publish_decoded(
         &self,
-        drafts: Vec<UnsequencedMarketEvent>,
+        draft: UnsequencedMarketEvent,
     ) -> Result<(), PublicFramePipelineError> {
-        for draft in drafts {
-            self.supplement_cache.observe(&draft)?;
-            // A feed a successor still relays from its predecessor holds the event.
-            let Some(event) = self.hub.publish(draft)? else {
-                continue;
-            };
-            self.observe_book(&event)?;
-            if v1::EventFamily::try_from(event.feed_key().family) != Ok(v1::EventFamily::DepthDelta)
-                && self.hub.feed_has_open_gap(event.feed_key())?
-            {
-                publish_feed_recovered(
-                    &self.hub,
-                    event.feed_key(),
-                    event.message().connection_epoch,
-                )?;
-            }
+        self.supplement_cache.observe(&draft)?;
+        // A feed a successor still relays from its predecessor holds the event.
+        let Some(event) = self.hub.publish(draft)? else {
+            return Ok(());
+        };
+        self.observe_book(&event)?;
+        if v1::EventFamily::try_from(event.feed_key().family) != Ok(v1::EventFamily::DepthDelta)
+            && self.hub.feed_has_open_gap(event.feed_key())?
+        {
+            publish_feed_recovered(
+                &self.hub,
+                event.feed_key(),
+                event.message().connection_epoch,
+            )?;
         }
         Ok(())
     }
@@ -543,4 +555,54 @@ fn publish_feed_continuity(
         succession: None,
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decoded_counts_keep_each_public_family_and_outcome_separate() {
+        use v1::EventFamily::{DepthDelta, Kline, Trade};
+        let hub = MarketStreamHub::new(
+            v1::ProducerIdentity {
+                instance_id: "input-counts".into(),
+            },
+            crate::market_hub::MarketStreamLimits::new(64, 1_048_576),
+        )
+        .unwrap();
+        let pipeline = PublicFramePipeline::new(hub, Arc::new(PublicSupplementCache::new()));
+        let scope = pipeline
+            .scope(v1::ExiVenue::Kucoin, v1::MarketType::Spot)
+            .unwrap();
+        let cell = |item: &str| exi_venues::venue_inputs::Cell {
+            venue: v1::ExiVenue::Kucoin as i32,
+            market: v1::MarketType::Spot as i32,
+            surface: "public",
+            item: item.to_owned(),
+        };
+
+        pipeline.count_decoded(scope, std::iter::empty());
+        assert!(pipeline.inputs.snapshot().is_empty());
+        pipeline.count_decoded(scope, [Trade as i32; 2].into_iter());
+        assert_eq!(
+            pipeline.inputs.snapshot(),
+            [(cell("trade"), [2, 0, 0, 0])].into()
+        );
+        pipeline.count_decoded(
+            scope,
+            [Kline, DepthDelta, Trade, Kline, DepthDelta]
+                .into_iter()
+                .map(|family| family as i32),
+        );
+        assert_eq!(
+            pipeline.inputs.snapshot(),
+            [
+                (cell("depth_delta"), [2, 0, 0, 0]),
+                (cell("trade"), [3, 0, 0, 0]),
+                (cell("kline"), [2, 0, 0, 0]),
+            ]
+            .into()
+        );
+    }
 }

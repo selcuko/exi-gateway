@@ -1723,14 +1723,15 @@ impl VenueAcquisitionLane {
         let feeds = feeds
             .into_iter()
             .filter_map(|feed| {
-                let topic = self.feed_topic(&feed)?;
+                let key = feed.encode_to_vec();
+                let topic = self.topic_for_key(&key)?;
                 topics
                     .contains(&topic.subscription_id())
-                    .then_some((feed, topic))
+                    .then_some((feed, key, topic))
             })
             .collect::<Vec<_>>();
-        for (feed, topic) in feeds {
-            self.establish_feed(session_id, connection_epoch, &feed, &topic, attributed)?;
+        for (feed, key, topic) in feeds {
+            self.establish_feed(session_id, connection_epoch, &feed, key, &topic, attributed)?;
         }
         Ok(())
     }
@@ -1740,10 +1741,10 @@ impl VenueAcquisitionLane {
         session_id: u64,
         connection_epoch: u64,
         feed: &v1::FeedKey,
+        key: Vec<u8>,
         topic: &PhysicalTopic,
         attributed: bool,
     ) -> Result<(), PublicAcquisitionError> {
-        let key = feed.encode_to_vec();
         let was_refused = if attributed {
             self.refused_feeds.remove(&key)
         } else {
@@ -1950,7 +1951,8 @@ impl VenueAcquisitionLane {
             // A native snapshot on the delta's stream proves the same topic,
             // even when only the delta was demanded. An independent snapshot
             // stream proves only its own topic.
-            let topic = self.feed_topic(feed).or_else(|| {
+            let key = feed.encode_to_vec();
+            let topic = self.topic_for_key(&key).or_else(|| {
                 if feed.family == v1::EventFamily::DepthSnapshot as i32
                     && !snapshots_on_own_stream(instrument)
                 {
@@ -1962,7 +1964,6 @@ impl VenueAcquisitionLane {
                 }
             });
             if let Some(topic) = topic {
-                let key = feed.encode_to_vec();
                 let established = self.established_topics.get(&topic);
                 if established.and_then(|feeds| feeds.get(&key))
                     != Some(&(session_id, connection_epoch))
@@ -1976,19 +1977,20 @@ impl VenueAcquisitionLane {
                         vec![topic.subscription_id()],
                         true,
                     )?;
-                    self.establish_feed(session_id, connection_epoch, feed, &topic, true)?;
+                    self.establish_feed(session_id, connection_epoch, feed, key, &topic, true)?;
                 }
             }
         }
         let now = Instant::now();
         let mut broken = Vec::new();
         for feed_key in decoder_broken {
-            if self.refused_feeds.contains(&feed_key.encode_to_vec()) {
+            let key = feed_key.encode_to_vec();
+            if self.refused_feeds.contains(&key) {
                 continue;
             }
             let chain = self
                 .depth_chains
-                .entry(feed_key.encode_to_vec())
+                .entry(key)
                 .or_insert_with(|| DepthChain::new(feed_key.clone(), connection_epoch, now));
             chain.observe_epoch(connection_epoch);
             chain.lose_continuity();
@@ -2016,9 +2018,12 @@ impl VenueAcquisitionLane {
             match v1::EventFamily::try_from(feed_key.family) {
                 Ok(v1::EventFamily::DepthDelta) => {
                     let key = feed_key.encode_to_vec();
-                    let chain = self.depth_chains.entry(key.clone()).or_insert_with(|| {
-                        DepthChain::new(feed_key.clone(), connection_epoch, now)
-                    });
+                    let chain = match self.depth_chains.get_mut(&key) {
+                        Some(chain) => chain,
+                        None => self.depth_chains.entry(key.clone()).or_insert_with(|| {
+                            DepthChain::new(feed_key.clone(), connection_epoch, now)
+                        }),
+                    };
                     chain.observe_epoch(connection_epoch);
                     let event = draft.contract();
                     let stale = stale_delta(
@@ -2065,16 +2070,9 @@ impl VenueAcquisitionLane {
                     chain.observe_relayed_delta(event);
                     if !relay(&self.pipeline, draft, &feed_key, connection_epoch)? {
                         // A delta the stream lost leaves the chain unproved.
-                        if let Some(chain) = self.depth_chains.get_mut(&key) {
-                            chain.lose_continuity();
-                        }
+                        chain.lose_continuity();
                     }
-                    if self
-                        .depth_chains
-                        .get(&key)
-                        .is_some_and(|chain| chain.seed_due(now))
-                        && rest_seeded(&feed_key)
-                    {
+                    if chain.seed_due(now) && rest_seeded(&feed_key) {
                         self.start_depth_seed(&key)?;
                     }
                 }
@@ -2088,12 +2086,13 @@ impl VenueAcquisitionLane {
                     // opens on this connection.
                     let mut delta = feed_key;
                     delta.family = v1::EventFamily::DepthDelta as i32;
-                    if self.refused_feeds.contains(&delta.encode_to_vec()) {
+                    let key = delta.encode_to_vec();
+                    if self.refused_feeds.contains(&key) {
                         continue;
                     }
                     let chain = self
                         .depth_chains
-                        .entry(delta.encode_to_vec())
+                        .entry(key)
                         .or_insert_with(|| DepthChain::new(delta.clone(), connection_epoch, now));
                     chain.observe_epoch(connection_epoch);
                     // A snapshot from a stream of its own is in no order with
@@ -2307,12 +2306,12 @@ impl VenueAcquisitionLane {
 
     /// The topic that serves this feed.
     fn feed_topic(&self, feed: &v1::FeedKey) -> Option<PhysicalTopic> {
+        self.topic_for_key(&feed.encode_to_vec())
+    }
+
+    fn topic_for_key(&self, key: &[u8]) -> Option<PhysicalTopic> {
         let state = self.driver.state.lock().ok()?;
-        state
-            .logical_feeds
-            .get(&feed.encode_to_vec())?
-            .physical_topic
-            .clone()
+        state.logical_feeds.get(key)?.physical_topic.clone()
     }
 
     /// Start the first pending session whose restart delay has passed. A
@@ -2437,7 +2436,7 @@ fn relay(
     feed_key: &v1::FeedKey,
     connection_epoch: u64,
 ) -> Result<bool, PublicAcquisitionError> {
-    match pipeline.publish_decoded(vec![draft]) {
+    match pipeline.publish_decoded(draft) {
         Ok(()) => Ok(true),
         Err(error) if error.is_shared_dependency_failure() => Err(error.into()),
         Err(error) => {
