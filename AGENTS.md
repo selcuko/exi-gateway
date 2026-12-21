@@ -35,3 +35,11 @@ not describe EXI's behavior.
 - Tests use synthetic fixtures under `corpora/`. Never commit a real venue
   capture or anything taken from a venue account, and never let a test send a
   request to a venue.
+
+## Issues and pull requests
+
+- Follow [the authoring guide](CONTRIBUTING.md#writing-issues-and-pull-requests)
+  and its linked templates for every issue, investigation and pull request,
+  including CLI submissions. Apply it when working an existing issue.
+- Challenge the premise before implementing. Follow the guide's rules for
+  disagreements, investigation updates and review.
