@@ -115,11 +115,12 @@ Kraken documents four values of `type`
 EXI decodes `liquidation`, `partialLiquidation` and `termination` as a trade
 event and a liquidation event, and `fill` and `block` as a trade event. Any
 other type is refused, so a new value shows up as a decoder-rejection gap
-rather than as a wrong event. Refusing an unrecognized type also emits a
-throttled warning naming the venue and market, the `product_id`, and a
-bounded, sanitized preview of the received `type` (with the number of
-warnings suppressed by the throttle), so the value the venue sent can be
-identified without publishing it as an event.
+rather than as a wrong event. The warning for an unrecognized type is emitted
+at most once per 30 seconds per decoder scope. It carries bounded, sanitized
+previews and truncation flags for both `product_id` and the received `type`,
+and reports the count suppressed since the previous emitted warning; the tail
+after the last emitted warning goes unreported if events stop before the next
+interval.
 
 ## Futures catalog
 

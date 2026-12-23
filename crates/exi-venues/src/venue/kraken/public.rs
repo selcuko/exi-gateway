@@ -1037,15 +1037,14 @@ fn bounded_ascii_preview(value: &str) -> (String, bool) {
     (preview, truncated)
 }
 
-/// Emit the throttled warning for an unrecognized Futures trade type, or
-/// return `None` when the interval has not elapsed. The frame is refused
-/// either way; only the log line is throttled.
+/// Emit the throttled warning for an unrecognized Futures trade type.
+/// The frame is refused either way; only the log line is throttled.
 fn warn_unrecognized_futures_trade_type(
     throttle: &LogThrottle,
     product_id: &str,
     trade_type: &str,
-) -> Option<u64> {
-    report_unrecognized_futures_trade_type(throttle.admit(), product_id, trade_type)
+) {
+    let _ = report_unrecognized_futures_trade_type(throttle.admit(), product_id, trade_type);
 }
 
 #[cfg(test)]
@@ -2060,6 +2059,41 @@ mod tests {
     }
 
     #[test]
+    fn decode_arms_trade_type_throttle_only_for_unrecognized_types() {
+        install_futures_catalog();
+
+        // A recognized type decodes without touching the throttle: a probe
+        // inside the interval still admits, as on a fresh throttle.
+        let mut decoder = KrakenFrameDecoder::default();
+        let events = decode_futures_trade_frame(&mut decoder, "fill")
+            .expect("a recognized Futures trade type decodes");
+        assert_eq!(event_families(&events), vec![v1::EventFamily::Trade]);
+        assert_eq!(
+            decoder.trade_type_log.admit_at(1_000),
+            Some(0),
+            "a recognized type does not arm the unrecognized-type warning throttle"
+        );
+
+        // A burst through the real decode path arms the decoder's throttle on
+        // the first unrecognized frame and suppresses the rest, even though
+        // every frame is still refused.
+        let mut decoder = KrakenFrameDecoder::default();
+        for _ in 0..5 {
+            assert!(matches!(
+                decode_futures_trade_frame(&mut decoder, "assignment"),
+                Err(VenueDecodeError::MalformedFrame(
+                    "invalid Kraken Futures trade type"
+                ))
+            ));
+        }
+        assert_eq!(
+            decoder.trade_type_log.admit_at(u64::MAX),
+            Some(4),
+            "the first unrecognized frame arms the throttle and the next four are suppressed"
+        );
+    }
+
+    #[test]
     fn bounded_ascii_preview_neutralizes_unsafe_and_overlong_input() {
         assert_eq!(bounded_ascii_preview(""), ("".to_owned(), false));
         assert_eq!(
@@ -2092,18 +2126,6 @@ mod tests {
 
     #[test]
     fn unrecognized_trade_type_warning_is_throttled() {
-        let throttle = LogThrottle::new(FUTURES_TRADE_TYPE_LOG_INTERVAL_MILLIS);
-        assert_eq!(
-            warn_unrecognized_futures_trade_type(&throttle, "PF_ETHUSD", "assignment"),
-            Some(0),
-            "the first unrecognized type is reported"
-        );
-        assert_eq!(
-            warn_unrecognized_futures_trade_type(&throttle, "PF_ETHUSD", "assignment"),
-            None,
-            "an immediate repeat is suppressed"
-        );
-
         let throttle = LogThrottle::new(FUTURES_TRADE_TYPE_LOG_INTERVAL_MILLIS);
         assert_eq!(
             warn_unrecognized_futures_trade_type_at(&throttle, "PF_ETHUSD", "unwind", 1_000),
