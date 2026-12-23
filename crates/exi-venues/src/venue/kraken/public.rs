@@ -10,6 +10,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use serde_json::value::RawValue;
 
+use crate::log_throttle::LogThrottle;
 use crate::venue::{
     build_ws_event, decimal, decimal_value, depth_parameters, empty_parameters, frame_feed_key,
     interval_parameters, optional_decimal, optional_exponent_decimal, raw_field, raw_integer,
@@ -31,7 +32,8 @@ fn native_depth_parameters() -> v1::FeedParameters {
 
 type AlignedData<'a> = Vec<RawFields<'a>>;
 
-#[derive(Default)]
+const FUTURES_TRADE_TYPE_LOG_INTERVAL_MILLIS: u64 = 30_000;
+
 pub struct KrakenFrameDecoder {
     active_depths: BTreeMap<(i32, String), BTreeSet<u32>>,
     spot_books: BTreeMap<String, BookState>,
@@ -43,6 +45,23 @@ pub struct KrakenFrameDecoder {
     /// only inside its validation callback; they are disjoint from the books
     /// and hold no value past the frame.
     checksum: ChecksumScratch,
+    /// The one warning a burst of unrecognized Futures trade types may emit
+    /// per interval, so a new venue value does not flood the log while every
+    /// frame is still refused.
+    trade_type_log: LogThrottle,
+}
+
+impl Default for KrakenFrameDecoder {
+    fn default() -> Self {
+        Self {
+            active_depths: BTreeMap::new(),
+            spot_books: BTreeMap::new(),
+            futures_books: BTreeMap::new(),
+            broken_chains: Vec::new(),
+            checksum: ChecksumScratch::default(),
+            trade_type_log: LogThrottle::new(FUTURES_TRADE_TYPE_LOG_INTERVAL_MILLIS),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -571,7 +590,7 @@ impl KrakenFrameDecoder {
         let catalog = catalog_read()?;
         match feed.as_ref() {
             "ticker" => decode_futures_ticker(frame, &catalog, root),
-            "trade" => decode_futures_trade(frame, &catalog, root),
+            "trade" => decode_futures_trade(frame, &catalog, root, &self.trade_type_log),
             "trade_snapshot" => Ok(Vec::new()),
             "book" => decode_futures_book_delta(
                 &mut self.futures_books,
@@ -926,21 +945,19 @@ fn decode_futures_trade(
     frame: &RawVenueFrame<'_>,
     catalog: &CatalogRead,
     root: &RawFields<'_>,
+    trade_type_log: &LogThrottle,
 ) -> Result<Vec<UnsequencedMarketEvent>, VenueDecodeError> {
-    let metadata = metadata(
-        catalog,
-        v1::MarketType::Futures,
-        &raw_nonempty_string(root, "product_id")?,
-    )?;
+    let product_id = raw_nonempty_string(root, "product_id")?;
+    let metadata = metadata(catalog, v1::MarketType::Futures, &product_id)?;
     let trade_type = raw_nonempty_string(root, "type")?;
     // Kraken documents fill, liquidation, termination and block
-    // (https://docs.kraken.com/api/docs/futures-api/websocket/trade, read
-    // 2026-09-30). The live feed also sends partialLiquidation, the liquidation
-    // of part of a position.
+    // (https://docs.kraken.com/api/docs/futures-api/websocket/trade). The live
+    // feed also sends partialLiquidation, the liquidation of part of a position.
     if !matches!(
         trade_type.as_str(),
         "fill" | "liquidation" | "partialLiquidation" | "termination" | "block"
     ) {
+        warn_unrecognized_futures_trade_type(trade_type_log, &product_id, &trade_type);
         return Err(VenueDecodeError::MalformedFrame(
             "invalid Kraken Futures trade type",
         ));
@@ -991,6 +1008,74 @@ fn decode_futures_trade(
         )?);
     }
     Ok(events)
+}
+
+/// The widest preview of a venue-supplied string a warning may carry. Every
+/// kept character is one printable ASCII byte, so the preview never exceeds
+/// this many bytes.
+const BOUNDED_PREVIEW_LIMIT: usize = 64;
+
+/// A bounded, log-safe preview of a venue-supplied string: printable ASCII
+/// passes through, every other character (control characters, newlines and
+/// non-ASCII text) becomes `?`, and input past [`BOUNDED_PREVIEW_LIMIT`]
+/// characters is dropped. Iterating characters keeps multi-byte UTF-8
+/// boundaries intact. Returns the preview and whether input was dropped.
+fn bounded_ascii_preview(value: &str) -> (String, bool) {
+    let mut preview = String::with_capacity(BOUNDED_PREVIEW_LIMIT);
+    let mut truncated = false;
+    for character in value.chars() {
+        if preview.len() >= BOUNDED_PREVIEW_LIMIT {
+            truncated = true;
+            break;
+        }
+        if character.is_ascii_graphic() || character == ' ' {
+            preview.push(character);
+        } else {
+            preview.push('?');
+        }
+    }
+    (preview, truncated)
+}
+
+/// Emit the throttled warning for an unrecognized Futures trade type.
+/// The frame is refused either way; only the log line is throttled.
+fn warn_unrecognized_futures_trade_type(
+    throttle: &LogThrottle,
+    product_id: &str,
+    trade_type: &str,
+) {
+    let _ = report_unrecognized_futures_trade_type(throttle.admit(), product_id, trade_type);
+}
+
+#[cfg(test)]
+fn warn_unrecognized_futures_trade_type_at(
+    throttle: &LogThrottle,
+    product_id: &str,
+    trade_type: &str,
+    now: u64,
+) -> Option<u64> {
+    report_unrecognized_futures_trade_type(throttle.admit_at(now), product_id, trade_type)
+}
+
+fn report_unrecognized_futures_trade_type(
+    admitted: Option<u64>,
+    product_id: &str,
+    trade_type: &str,
+) -> Option<u64> {
+    let suppressed = admitted?;
+    let (product_id_preview, product_id_truncated) = bounded_ascii_preview(product_id);
+    let (trade_type_preview, trade_type_truncated) = bounded_ascii_preview(trade_type);
+    tracing::warn!(
+        venue = "kraken",
+        market = "futures",
+        product_id = %product_id_preview,
+        product_id_truncated,
+        trade_type_preview = %trade_type_preview,
+        trade_type_truncated,
+        suppressed,
+        "unrecognized Kraken Futures trade type"
+    );
+    Some(suppressed)
 }
 
 fn decode_futures_book_snapshot(
@@ -1856,5 +1941,216 @@ mod tests {
         );
         assert_eq!(raw_checksum_digits("1.0e-5", "price").unwrap(), "10");
         assert_eq!(raw_checksum_digits("0.0024820", "price").unwrap(), "24820");
+    }
+
+    fn install_futures_catalog() {
+        let catalog = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../corpora/kraken/deterministic/futures-instruments.body"
+        ))
+        .expect("the synthetic Kraken Futures catalog is readable");
+        crate::venue_registry::kraken::decode_catalog(v1::MarketType::Futures, &catalog, receive())
+            .expect("the synthetic Kraken Futures catalog decodes");
+    }
+
+    fn decode_futures_trade_frame(
+        decoder: &mut KrakenFrameDecoder,
+        trade_type: &str,
+    ) -> Result<Vec<UnsequencedMarketEvent>, VenueDecodeError> {
+        let body = serde_json::to_string(&serde_json::json!({
+            "feed": "trade",
+            "product_id": "PF_ETHUSD",
+            "uid": "trade-1",
+            "side": "buy",
+            "type": trade_type,
+            "time": 1_700_000_000_000_i64,
+            "qty": 0.02,
+            "price": 1900,
+            "seq": 2,
+        }))
+        .expect("the synthetic Futures trade frame serializes");
+        let received_at = receive();
+        let frame = RawVenueFrame::new(
+            v1::ExiVenue::Kraken,
+            v1::MarketType::Futures,
+            1,
+            &received_at,
+            body.as_bytes(),
+        )
+        .expect("the synthetic Futures trade frame is valid");
+        decoder.decode(frame)
+    }
+
+    fn event_families(events: &[UnsequencedMarketEvent]) -> Vec<v1::EventFamily> {
+        events
+            .iter()
+            .map(|event| {
+                v1::EventFamily::try_from(
+                    event
+                        .contract()
+                        .feed_key
+                        .as_ref()
+                        .expect("a decoded event names its feed")
+                        .family,
+                )
+                .expect("a decoded event names a known family")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn futures_trade_types_emit_trade_and_liquidation_only_for_liquidation_types() {
+        install_futures_catalog();
+        for (trade_type, expected) in [
+            ("fill", vec![v1::EventFamily::Trade]),
+            ("block", vec![v1::EventFamily::Trade]),
+            (
+                "liquidation",
+                vec![v1::EventFamily::Trade, v1::EventFamily::Liquidation],
+            ),
+            (
+                "partialLiquidation",
+                vec![v1::EventFamily::Trade, v1::EventFamily::Liquidation],
+            ),
+            (
+                "termination",
+                vec![v1::EventFamily::Trade, v1::EventFamily::Liquidation],
+            ),
+        ] {
+            let mut decoder = KrakenFrameDecoder::default();
+            let events = decode_futures_trade_frame(&mut decoder, trade_type)
+                .unwrap_or_else(|error| panic!("{trade_type} decodes: {error}"));
+            assert_eq!(event_families(&events), expected, "{trade_type}");
+        }
+    }
+
+    #[test]
+    fn unrecognized_futures_trade_types_are_refused() {
+        install_futures_catalog();
+        for trade_type in [
+            "assignment",
+            "unwind",
+            "fill\nliquidation",
+            "bad\x01type",
+            &"x".repeat(80),
+        ] {
+            let mut decoder = KrakenFrameDecoder::default();
+            assert!(
+                matches!(
+                    decode_futures_trade_frame(&mut decoder, trade_type),
+                    Err(VenueDecodeError::MalformedFrame(
+                        "invalid Kraken Futures trade type"
+                    ))
+                ),
+                "unrecognized type {trade_type:?} is refused"
+            );
+        }
+        // A burst on one decoder is refused every time, not only while a
+        // warning for it is admitted.
+        let mut decoder = KrakenFrameDecoder::default();
+        for _ in 0..5 {
+            assert!(matches!(
+                decode_futures_trade_frame(&mut decoder, "assignment"),
+                Err(VenueDecodeError::MalformedFrame(
+                    "invalid Kraken Futures trade type"
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn decode_arms_trade_type_throttle_only_for_unrecognized_types() {
+        install_futures_catalog();
+
+        // A recognized type decodes without touching the throttle: a probe
+        // inside the interval still admits, as on a fresh throttle.
+        let mut decoder = KrakenFrameDecoder::default();
+        let events = decode_futures_trade_frame(&mut decoder, "fill")
+            .expect("a recognized Futures trade type decodes");
+        assert_eq!(event_families(&events), vec![v1::EventFamily::Trade]);
+        assert_eq!(
+            decoder.trade_type_log.admit_at(1_000),
+            Some(0),
+            "a recognized type does not arm the unrecognized-type warning throttle"
+        );
+
+        // A burst through the real decode path arms the decoder's throttle on
+        // the first unrecognized frame and suppresses the rest, even though
+        // every frame is still refused.
+        let mut decoder = KrakenFrameDecoder::default();
+        for _ in 0..5 {
+            assert!(matches!(
+                decode_futures_trade_frame(&mut decoder, "assignment"),
+                Err(VenueDecodeError::MalformedFrame(
+                    "invalid Kraken Futures trade type"
+                ))
+            ));
+        }
+        assert_eq!(
+            decoder.trade_type_log.admit_at(u64::MAX),
+            Some(4),
+            "the first unrecognized frame arms the throttle and the next four are suppressed"
+        );
+    }
+
+    #[test]
+    fn bounded_ascii_preview_neutralizes_unsafe_and_overlong_input() {
+        assert_eq!(bounded_ascii_preview(""), ("".to_owned(), false));
+        assert_eq!(
+            bounded_ascii_preview("fill block-1"),
+            ("fill block-1".to_owned(), false)
+        );
+        assert_eq!(
+            bounded_ascii_preview("bad\ntype\t\x01\x7f"),
+            ("bad?type???".to_owned(), false)
+        );
+        assert_eq!(
+            bounded_ascii_preview("caf\u{e9}-\u{2713}"),
+            ("caf?-?".to_owned(), false)
+        );
+        assert_eq!(
+            bounded_ascii_preview(&"x".repeat(BOUNDED_PREVIEW_LIMIT)),
+            ("x".repeat(BOUNDED_PREVIEW_LIMIT), false)
+        );
+        assert_eq!(
+            bounded_ascii_preview(&"x".repeat(BOUNDED_PREVIEW_LIMIT + 1)),
+            ("x".repeat(BOUNDED_PREVIEW_LIMIT), true)
+        );
+        // A multi-byte character at the limit is replaced, not split.
+        let at_limit = format!("{} \u{e9}tail", "a".repeat(BOUNDED_PREVIEW_LIMIT - 2));
+        assert_eq!(
+            bounded_ascii_preview(&at_limit),
+            (format!("{} ?", "a".repeat(BOUNDED_PREVIEW_LIMIT - 2)), true)
+        );
+    }
+
+    #[test]
+    fn unrecognized_trade_type_warning_is_throttled() {
+        let throttle = LogThrottle::new(FUTURES_TRADE_TYPE_LOG_INTERVAL_MILLIS);
+        assert_eq!(
+            warn_unrecognized_futures_trade_type_at(&throttle, "PF_ETHUSD", "unwind", 1_000),
+            Some(0)
+        );
+        assert_eq!(
+            warn_unrecognized_futures_trade_type_at(&throttle, "PF_ETHUSD", "unwind", 1_001),
+            None
+        );
+        assert_eq!(
+            warn_unrecognized_futures_trade_type_at(&throttle, "PF_ETHUSD", "unwind", 30_999),
+            None
+        );
+        assert_eq!(
+            warn_unrecognized_futures_trade_type_at(&throttle, "PF_ETHUSD", "unwind", 31_000),
+            Some(2),
+            "the next warning reports the two it suppressed"
+        );
+        assert_eq!(
+            warn_unrecognized_futures_trade_type_at(&throttle, "PF_ETHUSD", "unwind", 31_001),
+            None
+        );
+        assert_eq!(
+            warn_unrecognized_futures_trade_type_at(&throttle, "PF_ETHUSD", "unwind", 61_000),
+            Some(1)
+        );
     }
 }
