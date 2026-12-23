@@ -46,6 +46,10 @@ and the sign-off check, so branch protection requires only that context. A
 compiling job runs under the shared compile cache through
 `scripts/exi_cache.py`, which the runner host's variables enable; a pull
 request from another repository runs the same gates without it.
+Each job starts and stops its own compile server: its socket, locks and
+temporary files live in the job's temporary directory, so a runner cleanup
+that kills that server cannot stop another job's compilation. Jobs still
+share the build root's slots, Cargo home and compile store.
 
 Within the build root a slot's target is given up when it passes 15 GiB or
 when no build used it for 48 hours. The whole root, the shared Cargo home
