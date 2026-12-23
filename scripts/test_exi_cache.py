@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import tempfile
 import unittest
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from unittest import mock
 
@@ -78,6 +80,44 @@ class LimitSpaceTest(unittest.TestCase):
                 self.limit(space, current, 0)
                 self.assertTrue((locked / "target").exists())
                 self.assertFalse((current / "target").exists())
+
+
+class ServerScopeTest(unittest.TestCase):
+    def test_each_job_has_its_own_server_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            build_root = Path(temporary)
+            seen: list[Path] = []
+
+            @contextlib.contextmanager
+            def directory(space: Path) -> Iterator[Path]:
+                slot = space / "slot-0"
+                slot.mkdir(exist_ok=True)
+                yield slot
+
+            @contextlib.contextmanager
+            def compilation(
+                checkout: Path,
+                target: Path,
+                cache: Path,
+                environment: Mapping[str, str],
+                store: tuple[str, str | None, str | None] | None,
+            ) -> Iterator[dict[str, str]]:
+                seen.append(cache)
+                yield {}
+
+            with (
+                mock.patch.object(exi_cache, "compile_directory", directory),
+                mock.patch.object(exi_cache, "compilation_environment", compilation),
+            ):
+                for _ in range(2):
+                    with exi_cache.cache_environment(build_root, build_root):
+                        pass
+
+            self.assertEqual(len(seen), 2)
+            self.assertNotEqual(seen[0], seen[1])
+            self.assertNotEqual(seen[0], build_root)
+            for cache in seen:
+                self.assertFalse(cache.exists())
 
 
 if __name__ == "__main__":

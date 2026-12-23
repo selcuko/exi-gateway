@@ -5,6 +5,9 @@ acquires a numbered compile slot under the build root, links its checkout at
 the slot's stable workspace path, and compiles from there with the compile
 server, which keeps compiled crates in the store. The slot target and the
 shared Cargo home survive the job, so a later job reuses what this one built.
+The compile server belongs to the job: its socket, locks and temporary files
+live in the job's temporary directory, so a runner cleanup that kills the
+server one job started cannot stop another job's compilation.
 
 Every host-coupled value arrives through the environment and the command
 runs unchanged when any of them is absent: a host without the build root, a
@@ -22,6 +25,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -631,35 +635,42 @@ def store_answers(endpoint: str, user: str | None, password: str | None) -> bool
 
 @contextlib.contextmanager
 def shared_server(cache: Path, environment: Mapping[str, str]) -> Iterator[None]:
-    """The first client starts the compile server; the last client stops it.
+    """A compile server serves every client that holds the client lock.
 
-    *cache* holds the server's socket and locks. One server serves every
-    slot, so concurrent builds share one store connection pool instead of
-    each opening its own.
+    The first client starts the server and the last client stops it. The
+    client lock says which clients are alive, not that the server is: a
+    runner's cleanup may have killed the server while these clients still
+    hold it. A client that enters with no server listening also starts one,
+    and a client that finds it gone while compiling starts one through
+    sccache_client, whose TMPDIR is the cache directory rather than the job's
+    temporary directory.
     """
     with (cache / ".clients.lock").open("a+") as clients:
         with (cache / ".server.lock").open("a+") as lifecycle:
             fcntl.flock(lifecycle, fcntl.LOCK_EX)
+            first = False
             try:
                 fcntl.flock(clients, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 pass
             else:
+                first = True
+            if first or not server_listening(cache):
                 try:
-                    # Recover a server left by a killed client. Its temporary
-                    # files must outlive any one build's temporary directory.
-                    server_environment = dict(environment, TMPDIR=str(cache))
-                    subprocess.run(
-                        ("sccache", "--stop-server"),
-                        env=server_environment,
-                        capture_output=True,
-                        check=False,
-                    )
-                    subprocess.run(
-                        ("sccache", "--start-server"), env=server_environment, check=True
-                    )
+                    if first:
+                        # Recover a server left by a killed client. Its temporary
+                        # files must outlive any one build's temporary directory.
+                        server_environment = dict(environment, TMPDIR=str(cache))
+                        subprocess.run(
+                            ("sccache", "--stop-server"),
+                            env=server_environment,
+                            capture_output=True,
+                            check=False,
+                        )
+                    start_shared_server(cache, environment)
                 finally:
-                    fcntl.flock(clients, fcntl.LOCK_UN)
+                    if first:
+                        fcntl.flock(clients, fcntl.LOCK_UN)
             fcntl.flock(clients, fcntl.LOCK_SH)
         completed = False
         try:
@@ -676,12 +687,66 @@ def shared_server(cache: Path, environment: Mapping[str, str]) -> Iterator[None]
                 else:
                     try:
                         stopped = subprocess.run(
-                            ("sccache", "--stop-server"), env=environment, check=False
+                            ("sccache", "--stop-server"),
+                            env=environment,
+                            capture_output=True,
+                            check=False,
                         )
-                        if completed:
+                        if completed and stopped.returncode != 0 and server_listening(cache):
                             stopped.check_returncode()
                     finally:
                         fcntl.flock(clients, fcntl.LOCK_UN)
+
+
+def server_listening(cache: Path) -> bool:
+    """Whether a server accepts a connection on the shared socket."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1.0)
+        try:
+            probe.connect(str(cache / ".server.sock"))
+        except OSError:
+            return False
+    return True
+
+
+def start_shared_server(cache: Path, environment: Mapping[str, str]) -> None:
+    """Start a server that serves on the shared socket.
+
+    A client may start a server, and another client may start one at the same
+    time. A failed explicit start is success when a server now answers.
+    """
+    server_environment = dict(environment, TMPDIR=str(cache))
+    started = subprocess.run(("sccache", "--start-server"), env=server_environment, check=False)
+    if started.returncode != 0 and not server_listening(cache):
+        started.check_returncode()
+
+
+def sccache_client(cache: Path, binary: Path) -> Path:
+    """The sccache command builds run, with its own TMPDIR in the cache directory.
+
+    A client that finds no server starts one, and that server inherits the
+    client's TMPDIR. The server outlives the job that started it while the
+    job's temporary directory does not, so the client must not run with the
+    job's TMPDIR. This launcher sets it to the cache directory for the sccache
+    process alone; the rest of the build keeps the job's temporary directory.
+    It uses bash, not a POSIX sh: dash drops the hyphenated `CARGO_BIN_EXE_*`
+    names Cargo hands its rustc wrapper.
+    """
+    launcher = cache / "bin/sccache"
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    contents = (
+        f'#!/bin/bash\nTMPDIR={shlex.quote(str(cache))} exec {shlex.quote(str(binary))} "$@"\n'
+    )
+    try:
+        if launcher.read_text() == contents:
+            return launcher
+    except OSError:
+        pass
+    partial = launcher.with_name(f".sccache-{os.getpid()}")
+    partial.write_text(contents)
+    partial.chmod(0o755)
+    os.replace(partial, launcher)
+    return launcher
 
 
 def pinned_toolchain(checkout: Path) -> tuple[str, list[str]] | None:
@@ -769,8 +834,13 @@ def compilation_environment(
     # The interpreter supervising this command is not its build target.
     variables.pop("VIRTUAL_ENV", None)
     rustc, cargo = compiler(variables, checkout)
+    sccache_binary = shutil.which("sccache")
+    sccache = sccache_client(cache, Path(sccache_binary)) if sccache_binary is not None else None
+    paths = [str(Path(rustc).parent), variables.get("PATH", "")]
+    if sccache is not None:
+        paths.insert(0, str(sccache.parent))
     variables.update(
-        PATH=os.pathsep.join((str(Path(rustc).parent), variables.get("PATH", ""))),
+        PATH=os.pathsep.join(paths),
         RUSTC=rustc,
         # The compile server cannot store a crate compiled incrementally.
         CARGO_INCREMENTAL="0",
@@ -781,7 +851,7 @@ def compilation_environment(
     )
     uncached = dict(variables)
     variables.update(
-        RUSTC_WRAPPER="sccache",
+        RUSTC_WRAPPER=str(sccache) if sccache is not None else "sccache",
         SCCACHE_SERVER_UDS=str(cache / ".server.sock"),
         SCCACHE_IDLE_TIMEOUT="0",
         CC="sccache cc",
@@ -855,8 +925,13 @@ def cache_environment(checkout: Path, build_root: Path) -> Iterator[dict[str, st
             TMPDIR=temporary,
             SLOT_ENV=str(directory),
         )
+        # The compile server belongs to its job: the runner cleanup kills the
+        # processes a job started, so one job's cleanup must not kill a server
+        # another job compiles through. Its socket and locks live in this
+        # job's temporary directory; the slots, Cargo home and store stay shared.
+        server = Path(temporary) / "server"
         with compilation_environment(
-            checkout, directory / "target", build_root, environment, store
+            checkout, directory / "target", server, environment, store
         ) as cached:
             yield cached
 
