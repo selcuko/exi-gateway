@@ -52,8 +52,8 @@ pub use connection::{
     DEFAULT_RECONNECT_CAP_MS,
 };
 pub use decoder::{
-    ActiveDeltaDepths, FrameSubject, NativeBook, NativeBookPoint, RawVenueFrame, VenueDecodeError,
-    VenueFrameDecoder,
+    ActiveDeltaDepths, FrameSubject, NativeBook, NativeBookPoint, RawVenueFrame, RefusalReason,
+    VenueDecodeError, VenueFrameDecoder,
 };
 pub use diagnostics::error_chain;
 pub use event::{

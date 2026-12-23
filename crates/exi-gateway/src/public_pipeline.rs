@@ -1,9 +1,10 @@
-use crate::venue::{RawVenueFrame, VenueDecodeError, VenueFrameDecoder};
+use crate::venue::{RawVenueFrame, RefusalReason, VenueDecodeError, VenueFrameDecoder};
 use crate::{
     ExiClockError, MarketStreamError, MarketStreamHub, MarketStreamHubError, PublicSupplementCache,
     PublicSupplementCacheError, SequencedMarketEvent, UnsequencedMarketEvent,
 };
 use exi_contract::{v1, ContractValidationError, ValidateContract};
+use exi_venues::log_throttle::LogThrottle;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use thiserror::Error;
@@ -71,9 +72,20 @@ struct ScopedDecoder {
     counts: Vec<OnceLock<Arc<exi_venues::venue_inputs::CellCounts>>>,
     /// Venue frames the scope's acquisition lane has finished with.
     frames_applied: AtomicU64,
+    /// Frames the scope's decoder refused, one counter per bounded reason.
+    refusals: [AtomicU64; RefusalReason::COUNT],
+    /// The one refusal warning this scope may emit per interval.
+    refusal_log: LogThrottle,
 }
 
 impl ScopedDecoder {
+    /// Count one refused frame under its bounded reason. The count is taken
+    /// before the refusal is reported, so a scrape that sees the report also
+    /// sees the refusal.
+    fn refuse(&self, error: &VenueDecodeError) {
+        self.refusals[error.refusal_reason().index()].fetch_add(1, Ordering::Relaxed);
+    }
+
     /// A decoder that panicked mid-frame is replaced by a fresh one, so the
     /// panic is its lane's failure and not every later frame's.
     fn lock(
@@ -115,6 +127,8 @@ impl PublicFramePipeline {
                             decoder: Mutex::new(adapter.decoder(market)),
                             counts: (0..FAMILY_CELLS).map(|_| OnceLock::new()).collect(),
                             frames_applied: AtomicU64::new(0),
+                            refusals: std::array::from_fn(|_| AtomicU64::new(0)),
+                            refusal_log: LogThrottle::new(30_000),
                         })
                 })
                 .collect(),
@@ -183,6 +197,46 @@ impl PublicFramePipeline {
         })
     }
 
+    /// Each public scope's count of refused frames per bounded reason.
+    pub(crate) fn frame_refusals(
+        &self,
+    ) -> impl Iterator<Item = (v1::ExiVenue, v1::MarketType, RefusalReason, u64)> + '_ {
+        self.decoders.iter().flat_map(|scope| {
+            RefusalReason::ALL.into_iter().map(move |reason| {
+                (
+                    scope.venue,
+                    scope.market_type,
+                    reason,
+                    scope.refusals[reason.index()].load(Ordering::Relaxed),
+                )
+            })
+        })
+    }
+
+    /// Whether the refusal warning for this scope may be emitted now, and how
+    /// many refusals the line stands for.
+    pub(crate) fn admit_refusal_log(
+        &self,
+        venue: v1::ExiVenue,
+        market_type: v1::MarketType,
+    ) -> Option<u64> {
+        self.scope(venue, market_type).ok()?.refusal_log.admit()
+    }
+
+    /// [`Self::admit_refusal_log`] at a stated millisecond, for tests.
+    #[cfg(test)]
+    pub(crate) fn admit_refusal_log_at(
+        &self,
+        venue: v1::ExiVenue,
+        market_type: v1::MarketType,
+        now: u64,
+    ) -> Option<u64> {
+        self.scope(venue, market_type)
+            .ok()?
+            .refusal_log
+            .admit_at(now)
+    }
+
     fn observe_book(&self, event: &SequencedMarketEvent) -> Result<(), PublicFramePipelineError> {
         let Some(books) = &self.books else {
             return Ok(());
@@ -239,13 +293,21 @@ impl PublicFramePipeline {
         receive_timestamp: &v1::Timestamp,
         payload: &[u8],
     ) -> Result<(Vec<UnsequencedMarketEvent>, Vec<v1::FeedKey>), PublicFramePipelineError> {
-        let frame = RawVenueFrame::new(
+        let frame = match RawVenueFrame::new(
             venue,
             market_type,
             connection_epoch,
             receive_timestamp,
             payload,
-        )?;
+        ) {
+            Ok(frame) => frame,
+            Err(error) => {
+                if let Ok(scope) = self.scope(venue, market_type) {
+                    scope.refuse(&error);
+                }
+                return Err(error.into());
+            }
+        };
         let scope = self.scope(venue, market_type)?;
         let mut decoder = scope.lock()?;
         let drafts = match decoder.decode(frame) {
@@ -269,6 +331,7 @@ impl PublicFramePipeline {
                 drafts
             }
             Err(error) => {
+                scope.refuse(&error);
                 let families: std::collections::BTreeSet<_> = decoder
                     .frame_subjects(frame)
                     .into_iter()
@@ -543,4 +606,104 @@ fn publish_feed_continuity(
         succession: None,
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::measurements::{MeasuredSources, Measurements};
+    use crate::scheduler::SafetyReservations;
+    use crate::{ExiConfig, MarketStreamLimits, RestAuthority, WallClock};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn receive_timestamp() -> v1::Timestamp {
+        v1::Timestamp {
+            epoch_value: 1_700_000_000_000,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Receive as i32,
+        }
+    }
+
+    fn pipeline() -> Arc<PublicFramePipeline> {
+        let hub = MarketStreamHub::new(
+            v1::ProducerIdentity {
+                instance_id: "refusal-storm-test".to_owned(),
+            },
+            MarketStreamLimits::new(64, 1_048_576),
+        )
+        .expect("hub builds");
+        Arc::new(PublicFramePipeline::new(
+            hub,
+            Arc::new(PublicSupplementCache::new()),
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_decoder_rejection_storm_counts_bounded_reasons_and_throttles_its_warning() {
+        let pipeline = pipeline();
+        let venue = v1::ExiVenue::Coinbase;
+        let market = v1::MarketType::Spot;
+        let receive = receive_timestamp();
+
+        // The refusal warning is bounded: one line per interval, carrying the
+        // number of refusals it stands for.
+        assert_eq!(pipeline.admit_refusal_log_at(venue, market, 1_000), Some(0));
+        assert_eq!(pipeline.admit_refusal_log_at(venue, market, 1_001), None);
+        assert_eq!(pipeline.admit_refusal_log_at(venue, market, 30_999), None);
+        assert_eq!(
+            pipeline.admit_refusal_log_at(venue, market, 31_000),
+            Some(2),
+            "the next line reports the two it suppressed"
+        );
+        assert_eq!(pipeline.admit_refusal_log_at(venue, market, 31_001), None);
+        assert_eq!(
+            pipeline.admit_refusal_log_at(venue, market, 61_000),
+            Some(1)
+        );
+
+        // One accepted frame: the decoder expresses it and counts no refusal.
+        pipeline
+            .decode_frame(venue, market, 1, &receive, br#"{"channel":"heartbeats"}"#)
+            .expect("the decoder expresses a heartbeat");
+        pipeline.frame_applied(venue, market);
+
+        // A storm of one refused shape counts once per frame under one reason.
+        for _ in 0..64 {
+            let error = pipeline
+                .decode_frame(venue, market, 1, &receive, b"not-json")
+                .expect_err("the decoder refuses a non-JSON frame");
+            assert!(matches!(error, PublicFramePipelineError::Decode(_)));
+            pipeline.frame_applied(venue, market);
+        }
+
+        let config = ExiConfig::public().expect("public config builds");
+        let rest = RestAuthority::new(
+            &config.venues,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            SafetyReservations::default(),
+            WallClock::System,
+        )
+        .expect("authority builds");
+        let text = Measurements::default().render(&MeasuredSources {
+            market_hub: None,
+            public_frames: Some(Arc::clone(&pipeline)),
+            rest_authority: rest,
+            historical: None,
+        });
+        assert!(
+            text.contains(
+                "exi_venue_frames_refused_total{venue=\"coinbase\",market=\"spot\",reason=\"malformed_frame\"} 64"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("exi_venue_frames_applied_total{venue=\"coinbase\",market=\"spot\"} 65"),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("exi_venue_frames_refused_total{").count(),
+            1,
+            "only the refused reason has a series"
+        );
+    }
 }
