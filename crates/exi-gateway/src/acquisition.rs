@@ -61,10 +61,9 @@ const DEPTH_SEED_RETRY_CEILING: Duration = Duration::from_secs(600);
 const PHYSICAL_COMMAND_QUEUE_RECORDS: usize = 1_024;
 const ACQUISITION_EVENT_QUEUE_RECORDS: usize = 1_024;
 
-/// One line per decode-failure burst: a channel the venue keeps sending in a shape
-/// this decoder refuses produces one failure per frame, and the useful fact is the
+/// One line per refused-event burst: a channel the venue keeps sending in a shape
+/// EXI cannot publish produces one failure per event, and the useful fact is the
 /// error rather than its count.
-static DECODE_FAILURE_LOG: LogThrottle = LogThrottle::new(30_000);
 static REFUSED_EVENT_LOG: LogThrottle = LogThrottle::new(30_000);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1787,13 +1786,17 @@ impl VenueAcquisitionLane {
         payload: &[u8],
         error: &VenueDecodeError,
     ) -> Result<(), PublicAcquisitionError> {
-        if let Some(suppressed) = DECODE_FAILURE_LOG.admit() {
+        if let Some(suppressed) = self
+            .pipeline
+            .admit_refusal_log(route.venue(), route.market_type())
+        {
             tracing::warn!(
                 target: "exi_gateway::acquisition",
                 venue = route.venue().as_str_name(),
                 market_type = route.market_type().as_str_name(),
                 connection_epoch,
                 suppressed,
+                reason = error.refusal_reason().label(),
                 detail = %error,
                 "EXI refused a venue frame"
             );

@@ -59,8 +59,9 @@ and subscribes again. No consumer reads this stream to decide anything.
 EXI serves `/metrics` at its [measurement listener](configuration.md#process-settings) for Prometheus. It holds measurements
 only: per venue, the market events EXI published and the REST requests and
 weight it admitted; per venue and market, the public venue frames its
-acquisition lane has finished with; each REST budget window and decaying pool
-as EXI counts it; the last `GetExchangeTime` answer per venue and market; per
+acquisition lane has finished with and those its decoder refused; each REST
+budget window and decaying pool as EXI counts it; the last `GetExchangeTime`
+answer per venue and market; per
 consumer stream, the items and bytes sent and, for market data, the queue's
 current depth and high-water mark; per client, gRPC calls and streams ended
 because the client fell behind; each Tokio worker's busy time; the process's
@@ -78,12 +79,28 @@ from `/metrics` directly to end a run
 ([test suite](test-suite.md#replay-through-the-binary)). A consumer stream's
 series leave `/metrics` when it closes.
 
-A completed frame can be a rejected frame or a control message. To see
-decoder refusals, read `exi_venue_inputs_total` with `surface="public"`
-and `outcome="refused"`, grouped by venue and market. An unidentifiable
-family has `item="unknown"`. Decoded counts measure events by family.
-One frame can produce several events, so dividing these counts by completed
-frames does not give a success rate.
+A completed frame can be a rejected frame or a control message.
+`exi_venue_frames_applied_total` stays the count of every frame the lane has
+finished with, so the replay tier keeps its completion signal. A decoder
+refusal also increments `exi_venue_frames_refused_total` for its `venue`,
+`market` and bounded `reason`. The reason labels are `contract`,
+`empty_payload`, `zero_connection_epoch`, `invalid_receive_timestamp`,
+`malformed_frame`, `catalog_subscription_missing`, `missing_field`,
+`type_mismatch`, `invalid_decimal`, `unsupported_channel`,
+`invalid_source_sequence`, `integrity_check_failed` and `book_integrity`. They
+name the class of refusal, never the error's free-form text, and a series
+appears when its scope first refuses that reason. An accepted frame increments
+only the applied count.
+
+To see refusals by event family, read `exi_venue_inputs_total` with
+`surface="public"` and `outcome="refused"`, grouped by venue and market. An
+unidentifiable family has `item="unknown"`. Decoded counts measure events by
+family. One frame can produce several events, so dividing these counts by
+completed frames does not give a success rate.
+
+The refusal warning line in EXI's log is bounded the same way: one line per
+venue and market scope and interval carries the reason and the number of
+refusals it stands for, so a sustained storm does not fill the journal.
 
 ## Native process probe
 

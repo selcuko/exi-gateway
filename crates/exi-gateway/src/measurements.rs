@@ -318,6 +318,24 @@ fn render_venue_frames(text: &mut Exposition, pipeline: &PublicFramePipeline) {
                 ))
             }),
     );
+    text.family(
+        "exi_venue_frames_refused_total",
+        "counter",
+        "Public venue frames EXI's decoder refused, by bounded reason.",
+        pipeline
+            .frame_refusals()
+            .filter(|(_, _, _, count)| *count > 0)
+            .filter_map(|(venue, market, reason, count)| {
+                Some((
+                    vec![
+                        ("venue", venue_label(venue as i32)?),
+                        ("market", enum_label(market.as_str_name(), "MARKET_TYPE_")),
+                        ("reason", reason.label().to_owned()),
+                    ],
+                    count as f64,
+                ))
+            }),
+    );
 }
 
 fn render_venue_events(text: &mut Exposition, hub: &MarketStreamHub) {

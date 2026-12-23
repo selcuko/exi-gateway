@@ -4,6 +4,7 @@ use exi_contract::orderbook::OrderBook;
 use exi_contract::v1;
 use exi_contract::wire_decimal::WireDecimal;
 
+use crate::log_throttle::LogThrottle;
 use crate::venue::{
     build_ws_event, empty_parameters, interval_parameters, source_sequence_inclusive_zero,
     RawFields, RawVenueFrame, SourceSequence, VenueDecodeError, VenueFrameDecoder,
@@ -13,9 +14,18 @@ use crate::UnsequencedMarketEvent;
 use super::catalog;
 use super::protocol::{self, ProtocolError};
 
-#[derive(Default)]
 pub struct Decoder {
     spot_books: BTreeMap<String, (u64, OrderBook<WireDecimal, WireDecimal>)>,
+    rejected_log: LogThrottle,
+}
+
+impl Default for Decoder {
+    fn default() -> Self {
+        Self {
+            spot_books: BTreeMap::new(),
+            rejected_log: LogThrottle::new(30_000),
+        }
+    }
 }
 
 impl VenueFrameDecoder for Decoder {
@@ -49,7 +59,9 @@ impl VenueFrameDecoder for Decoder {
             Err(ProtocolError::Missing(field)) => Err(VenueDecodeError::MissingField(field)),
             Err(ProtocolError::Malformed(reason)) => Err(VenueDecodeError::MalformedFrame(reason)),
             Err(error) => {
-                tracing::debug!(%error, "Coinbase public frame rejected");
+                if let Some(suppressed) = self.rejected_log.admit() {
+                    tracing::debug!(%error, suppressed, "Coinbase public frame rejected");
+                }
                 Err(malformed)
             }
             Ok(events) => Ok(events),

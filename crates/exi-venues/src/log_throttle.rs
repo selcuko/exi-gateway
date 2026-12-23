@@ -25,7 +25,12 @@ impl LogThrottle {
 
     /// `Some(suppressed)` when the caller should emit its line now.
     pub fn admit(&self) -> Option<u64> {
-        let now = process_elapsed_millis();
+        self.admit_at(process_elapsed_millis())
+    }
+
+    /// [`Self::admit`] at a stated millisecond. The caller that reads a clock
+    /// passes its own; a test passes a made-up one.
+    pub fn admit_at(&self, now: u64) -> Option<u64> {
         let next = self.next_millis.load(Ordering::Relaxed);
         if now < next
             || self
@@ -42,5 +47,29 @@ impl LogThrottle {
             return None;
         }
         Some(self.suppressed.swap(0, Ordering::Relaxed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_line_per_interval_carries_the_count_it_stands_for() {
+        let throttle = LogThrottle::new(30_000);
+        assert_eq!(
+            throttle.admit_at(1_000),
+            Some(0),
+            "the first event is logged"
+        );
+        assert_eq!(throttle.admit_at(1_001), None);
+        assert_eq!(throttle.admit_at(30_999), None);
+        assert_eq!(
+            throttle.admit_at(31_000),
+            Some(2),
+            "the next line reports the two it suppressed"
+        );
+        assert_eq!(throttle.admit_at(31_001), None);
+        assert_eq!(throttle.admit_at(61_000), Some(1));
     }
 }

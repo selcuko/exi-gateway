@@ -46,9 +46,112 @@ pub enum VenueDecodeError {
     BookIntegrity(String),
 }
 
+/// The bounded class of a refused frame, as `/metrics` labels it. It names the
+/// kind of refusal, never the free-form error text, so one series stays one
+/// class however many frames fail it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RefusalReason {
+    Contract,
+    EmptyPayload,
+    ZeroConnectionEpoch,
+    InvalidReceiveTimestamp,
+    MalformedFrame,
+    CatalogSubscriptionMissing,
+    MissingField,
+    TypeMismatch,
+    InvalidDecimal,
+    UnsupportedChannel,
+    InvalidSourceSequence,
+    IntegrityCheckFailed,
+    BookIntegrity,
+}
+
+impl RefusalReason {
+    /// Every reason, in the order the counters keep them.
+    pub const ALL: [Self; 13] = [
+        Self::Contract,
+        Self::EmptyPayload,
+        Self::ZeroConnectionEpoch,
+        Self::InvalidReceiveTimestamp,
+        Self::MalformedFrame,
+        Self::CatalogSubscriptionMissing,
+        Self::MissingField,
+        Self::TypeMismatch,
+        Self::InvalidDecimal,
+        Self::UnsupportedChannel,
+        Self::InvalidSourceSequence,
+        Self::IntegrityCheckFailed,
+        Self::BookIntegrity,
+    ];
+
+    /// The number of reasons a scope counts.
+    pub const COUNT: usize = Self::ALL.len();
+
+    /// The lowercase label `/metrics` gives this reason.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Contract => "contract",
+            Self::EmptyPayload => "empty_payload",
+            Self::ZeroConnectionEpoch => "zero_connection_epoch",
+            Self::InvalidReceiveTimestamp => "invalid_receive_timestamp",
+            Self::MalformedFrame => "malformed_frame",
+            Self::CatalogSubscriptionMissing => "catalog_subscription_missing",
+            Self::MissingField => "missing_field",
+            Self::TypeMismatch => "type_mismatch",
+            Self::InvalidDecimal => "invalid_decimal",
+            Self::UnsupportedChannel => "unsupported_channel",
+            Self::InvalidSourceSequence => "invalid_source_sequence",
+            Self::IntegrityCheckFailed => "integrity_check_failed",
+            Self::BookIntegrity => "book_integrity",
+        }
+    }
+
+    /// This reason's place in a scope's counters.
+    #[must_use]
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl VenueDecodeError {
+    /// The bounded class this refusal counts under.
+    #[must_use]
+    pub fn refusal_reason(&self) -> RefusalReason {
+        match self {
+            Self::Contract(_) => RefusalReason::Contract,
+            Self::EmptyPayload => RefusalReason::EmptyPayload,
+            Self::ZeroConnectionEpoch => RefusalReason::ZeroConnectionEpoch,
+            Self::InvalidReceiveTimestamp => RefusalReason::InvalidReceiveTimestamp,
+            Self::MalformedFrame(_) => RefusalReason::MalformedFrame,
+            Self::CatalogSubscriptionMissing(_) => RefusalReason::CatalogSubscriptionMissing,
+            Self::MissingField(_) => RefusalReason::MissingField,
+            Self::TypeMismatch { .. } => RefusalReason::TypeMismatch,
+            Self::InvalidDecimal { .. } => RefusalReason::InvalidDecimal,
+            Self::UnsupportedChannel => RefusalReason::UnsupportedChannel,
+            Self::InvalidSourceSequence => RefusalReason::InvalidSourceSequence,
+            Self::IntegrityCheckFailed { .. } => RefusalReason::IntegrityCheckFailed,
+            Self::BookIntegrity(_) => RefusalReason::BookIntegrity,
+        }
+    }
+}
+
 impl From<exi_contract::orderbook::BookUpdateError<WireDecimal, WireDecimal>> for VenueDecodeError {
     fn from(error: exi_contract::orderbook::BookUpdateError<WireDecimal, WireDecimal>) -> Self {
         Self::BookIntegrity(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_refusal_reason_keeps_its_counter_slot() {
+        for (index, reason) in RefusalReason::ALL.into_iter().enumerate() {
+            assert_eq!(reason.index(), index);
+            assert_eq!(RefusalReason::ALL[index], reason);
+        }
     }
 }
 
