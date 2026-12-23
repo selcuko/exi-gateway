@@ -8,6 +8,35 @@ it is not a substitute for the compatibility and migration facts below.
 Every release carries one version for all of its packages. See
 [versioning](versioning.md).
 
+## 29.1.1
+
+Compatibility: patch release from `29.1.0`. The `exi.v1` wire contract and
+generated SDK modules are unchanged.
+
+- Public venue-frame refusals now increment
+  `exi_venue_frames_refused_total{venue,market,reason}` under a bounded set of
+  refusal reason labels, handle raw-frame validation failures as session-scoped
+  decoder rejections without restarting the acquisition lane, and throttle
+  venue-frame refusal warnings per venue and market scope.
+- Public WebSocket sessions on Bybit (spot and futures), KuCoin futures, and
+  MEXC spot reset accumulated reconnect backoff after 60 seconds of sustained
+  healthy service with all subscriptions acknowledged and no later
+  acknowledgement pending, matching Kraken spot.
+- Unrecognized Kraken Futures `trade` feed `type` values remain refused with
+  `DecoderRejection` discontinuity evidence and now emit a throttled warning
+  carrying bounded, sanitized previews of `product_id` and `type`.
+
+This release publishes:
+
+- the `exi-gateway` Python SDK on PyPI (imported as `exi` and `exi.v1`);
+- the `exi-contract` and `exi-syntax` crates on crates.io at version 29.1.1;
+- the server binaries `exi` and `exi-healthcheck` for
+  `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`.
+
+Consumer action: compatible with `29.1.0` consumers; rolling succession applies
+without a contract-major restart. Update Rust and Python pins to `29.1.1` when
+adopting the release.
+
 ## 29.1.0
 
 Compatibility: major release from `28.0.1`. The wire contract adds optional
