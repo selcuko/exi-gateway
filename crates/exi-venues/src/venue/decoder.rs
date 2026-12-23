@@ -109,10 +109,36 @@ impl RefusalReason {
 
     /// This reason's place in a scope's counters.
     #[must_use]
-    pub fn index(self) -> usize {
-        self as usize
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Contract => 0,
+            Self::EmptyPayload => 1,
+            Self::ZeroConnectionEpoch => 2,
+            Self::InvalidReceiveTimestamp => 3,
+            Self::MalformedFrame => 4,
+            Self::CatalogSubscriptionMissing => 5,
+            Self::MissingField => 6,
+            Self::TypeMismatch => 7,
+            Self::InvalidDecimal => 8,
+            Self::UnsupportedChannel => 9,
+            Self::InvalidSourceSequence => 10,
+            Self::IntegrityCheckFailed => 11,
+            Self::BookIntegrity => 12,
+        }
     }
 }
+
+// Every entry of `ALL` must sit at the index `index()` gives it, so the
+// order of `ALL` and the positions above cannot drift apart without a
+// compile error. Adding a variant requires a new arm above, and this check
+// then fails until `ALL` carries the variant at that position.
+const _: () = {
+    let mut index = 0;
+    while index < RefusalReason::ALL.len() {
+        assert!(RefusalReason::ALL[index].index() == index);
+        index += 1;
+    }
+};
 
 impl VenueDecodeError {
     /// The bounded class this refusal counts under.
@@ -148,9 +174,13 @@ mod tests {
 
     #[test]
     fn every_refusal_reason_keeps_its_counter_slot() {
-        for (index, reason) in RefusalReason::ALL.into_iter().enumerate() {
-            assert_eq!(reason.index(), index);
-            assert_eq!(RefusalReason::ALL[index], reason);
+        assert_eq!(RefusalReason::ALL.len(), RefusalReason::COUNT);
+        for reason in RefusalReason::ALL {
+            assert_eq!(
+                RefusalReason::ALL[reason.index()],
+                reason,
+                "every reason indexes back to itself in ALL"
+            );
         }
     }
 }
