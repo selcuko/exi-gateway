@@ -72,16 +72,23 @@ struct ScopedDecoder {
     counts: Vec<OnceLock<Arc<exi_venues::venue_inputs::CellCounts>>>,
     /// Venue frames the scope's acquisition lane has finished with.
     frames_applied: AtomicU64,
-    /// Frames the scope's decoder refused, one counter per bounded reason.
+    /// Frames this scope refused, one counter per bounded reason: raw-frame
+    /// validation refusals and decoder refusals alike.
     refusals: [AtomicU64; RefusalReason::COUNT],
-    /// The one refusal warning this scope may emit per interval.
+    /// The refusal-warning gate owned by this scope alone. It admits one
+    /// warning per interval for this venue and market; the admitted warning
+    /// carries the triggering refusal's reason, while its suppressed count
+    /// totals every refusal this scope suppressed since the previous
+    /// admission, whatever reason each carried.
     refusal_log: LogThrottle,
 }
 
 impl ScopedDecoder {
-    /// Count one refused frame under its bounded reason. The count is taken
-    /// before the refusal is reported, so a scrape that sees the report also
-    /// sees the refusal.
+    /// Count one refused frame under its bounded reason. The counter is
+    /// incremented immediately, in memory, when the refusal is counted.
+    /// Prometheus reads the counters only when it scrapes `/metrics`, so a
+    /// scrape after the increment sees this refusal and an earlier scrape
+    /// does not.
     fn refuse(&self, error: &VenueDecodeError) {
         self.refusals[error.refusal_reason().index()].fetch_add(1, Ordering::Relaxed);
     }
@@ -213,8 +220,11 @@ impl PublicFramePipeline {
         })
     }
 
-    /// Whether the refusal warning for this scope may be emitted now, and how
-    /// many refusals the line stands for.
+    /// Whether the refusal warning for this scope may be emitted now, and,
+    /// when it may, how many refusals of this scope the line stands for.
+    /// The count covers every refusal this scope suppressed since its last
+    /// admitted warning, whatever reason each carried; the caller logs the
+    /// triggering refusal's reason with it.
     pub(crate) fn admit_refusal_log(
         &self,
         venue: v1::ExiVenue,
@@ -304,6 +314,10 @@ impl PublicFramePipeline {
             Err(error) => {
                 if let Ok(scope) = self.scope(venue, market_type) {
                     scope.refuse(&error);
+                    // A frame that fails raw validation names no family, so
+                    // it counts as a refused input of unknown family, as a
+                    // refused frame whose envelope names no family does.
+                    self.record_refused_unknown(venue, market_type);
                 }
                 return Err(error.into());
             }
@@ -338,16 +352,7 @@ impl PublicFramePipeline {
                     .map(|subject| subject.family as i32)
                     .collect();
                 if families.is_empty() {
-                    self.inputs.record(
-                        exi_venues::venue_inputs::Cell {
-                            venue: venue as i32,
-                            market: market_type as i32,
-                            surface: "public",
-                            item: "unknown".to_owned(),
-                        },
-                        exi_venues::venue_inputs::Outcome::Refused,
-                        1,
-                    );
+                    self.record_refused_unknown(venue, market_type);
                 }
                 for family in families {
                     self.input(
@@ -395,6 +400,20 @@ impl PublicFramePipeline {
         }
     }
 
+    /// Count one refused input whose family no envelope named.
+    fn record_refused_unknown(&self, venue: v1::ExiVenue, market_type: v1::MarketType) {
+        self.inputs.record(
+            exi_venues::venue_inputs::Cell {
+                venue: venue as i32,
+                market: market_type as i32,
+                surface: "public",
+                item: "unknown".to_owned(),
+            },
+            exi_venues::venue_inputs::Outcome::Refused,
+            1,
+        );
+    }
+
     /// The venue symbols and families a refused frame names, when its envelope
     /// says.
     pub(crate) fn refused_frame_subjects(
@@ -405,13 +424,19 @@ impl PublicFramePipeline {
         receive_timestamp: &v1::Timestamp,
         payload: &[u8],
     ) -> Result<Vec<crate::venue::FrameSubject>, PublicFramePipelineError> {
-        let frame = RawVenueFrame::new(
+        let Ok(frame) = RawVenueFrame::new(
             venue,
             market_type,
             connection_epoch,
             receive_timestamp,
             payload,
-        )?;
+        ) else {
+            // A frame that fails raw validation has no envelope to read
+            // subjects from. Naming none makes the caller handle the
+            // refusal at its session, as for a refused frame whose
+            // envelope names nothing.
+            return Ok(Vec::new());
+        };
         Ok(self.decoder(venue, market_type)?.frame_subjects(frame))
     }
 
@@ -636,6 +661,213 @@ mod tests {
             hub,
             Arc::new(PublicSupplementCache::new()),
         ))
+    }
+
+    fn pipeline_with_inputs() -> (
+        Arc<PublicFramePipeline>,
+        Arc<exi_venues::venue_inputs::VenueInputs>,
+    ) {
+        let hub = MarketStreamHub::new(
+            v1::ProducerIdentity {
+                instance_id: "refusal-metrics-test".to_owned(),
+            },
+            MarketStreamLimits::new(64, 1_048_576),
+        )
+        .expect("hub builds");
+        let inputs = Arc::default();
+        (
+            Arc::new(
+                PublicFramePipeline::new(hub, Arc::new(PublicSupplementCache::new()))
+                    .with_inputs(Arc::clone(&inputs)),
+            ),
+            inputs,
+        )
+    }
+
+    fn refusal_count(
+        pipeline: &PublicFramePipeline,
+        venue: v1::ExiVenue,
+        market: v1::MarketType,
+        reason: RefusalReason,
+    ) -> u64 {
+        pipeline
+            .frame_refusals()
+            .find(|(v, m, r, _)| *v == venue && *m == market && *r == reason)
+            .map(|(_, _, _, count)| count)
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn raw_frame_validation_refusals_count_both_metrics_and_name_no_subjects() {
+        let (pipeline, inputs) = pipeline_with_inputs();
+        let venue = v1::ExiVenue::Coinbase;
+        let market = v1::MarketType::Spot;
+        let receive = receive_timestamp();
+        let mut source_event = receive;
+        source_event.kind = v1::TimestampKind::SourceEvent as i32;
+        let mut unspecified_unit = receive;
+        unspecified_unit.unit = v1::TimeUnit::Unspecified as i32;
+
+        // Every raw-frame validation shape refuses under its own reason,
+        // names no subject, and counts as a refused input of unknown family.
+        type RawCase<'a> = (
+            &'a str,
+            u64,
+            &'a v1::Timestamp,
+            &'a [u8],
+            RefusalReason,
+            &'a str,
+        );
+        let cases: &[RawCase<'_>] = &[
+            (
+                "empty payload",
+                1,
+                &receive,
+                b"",
+                RefusalReason::EmptyPayload,
+                "empty_payload",
+            ),
+            (
+                "zero connection epoch",
+                0,
+                &receive,
+                b"frame",
+                RefusalReason::ZeroConnectionEpoch,
+                "zero_connection_epoch",
+            ),
+            (
+                "non-receive timestamp",
+                1,
+                &source_event,
+                b"frame",
+                RefusalReason::InvalidReceiveTimestamp,
+                "invalid_receive_timestamp",
+            ),
+            (
+                "contract-invalid timestamp",
+                1,
+                &unspecified_unit,
+                b"frame",
+                RefusalReason::Contract,
+                "contract",
+            ),
+        ];
+        for (name, epoch, timestamp, payload, reason, label) in cases {
+            let error = pipeline
+                .decode_frame(venue, market, *epoch, timestamp, payload)
+                .expect_err(name);
+            let PublicFramePipelineError::Decode(decode_error) = error else {
+                panic!("{name} refuses as a decode error");
+            };
+            assert_eq!(decode_error.refusal_reason(), *reason, "{name}");
+            assert_eq!(decode_error.refusal_reason().label(), *label, "{name}");
+            assert_eq!(
+                pipeline
+                    .refused_frame_subjects(venue, market, *epoch, timestamp, payload)
+                    .expect("a raw-frame refusal names no subjects"),
+                Vec::new(),
+                "{name} has no envelope to name subjects from"
+            );
+        }
+
+        // A normal decode refusal counts under its own reason as well.
+        let error = pipeline
+            .decode_frame(venue, market, 1, &receive, b"not-json")
+            .expect_err("the decoder refuses a non-JSON frame");
+        let PublicFramePipelineError::Decode(decode_error) = error else {
+            panic!("a non-JSON frame refuses as a decode error");
+        };
+        assert_eq!(decode_error.refusal_reason(), RefusalReason::MalformedFrame);
+        assert_eq!(decode_error.refusal_reason().label(), "malformed_frame");
+        assert_eq!(
+            pipeline
+                .refused_frame_subjects(venue, market, 1, &receive, b"not-json")
+                .expect("a non-JSON frame names no subjects"),
+            Vec::new(),
+            "a non-JSON envelope names no subjects"
+        );
+        assert_eq!(
+            pipeline
+                .frames_applied()
+                .find(|(v, m, _)| *v == venue && *m == market)
+                .map(|(_, _, count)| count),
+            Some(0),
+            "decode_frame alone does not count refused frames as applied"
+        );
+
+        for reason in [
+            RefusalReason::EmptyPayload,
+            RefusalReason::ZeroConnectionEpoch,
+            RefusalReason::InvalidReceiveTimestamp,
+            RefusalReason::Contract,
+            RefusalReason::MalformedFrame,
+        ] {
+            assert_eq!(
+                refusal_count(&pipeline, venue, market, reason),
+                1,
+                "{reason:?}"
+            );
+        }
+        let unknown = inputs
+            .snapshot()
+            .into_iter()
+            .find(|(cell, _)| {
+                cell.venue == venue as i32
+                    && cell.market == market as i32
+                    && cell.surface == "public"
+                    && cell.item == "unknown"
+            })
+            .expect("refusals count as unknown-family inputs")
+            .1;
+        assert_eq!(
+            unknown[exi_venues::venue_inputs::Outcome::Refused as usize],
+            5,
+            "each raw and decode refusal counts once as a refused input"
+        );
+        assert_eq!(
+            unknown[exi_venues::venue_inputs::Outcome::Decoded as usize],
+            0
+        );
+
+        // A frame that passes raw validation still names its subjects when
+        // the decoder reads its envelope, so a refusal of such a frame is
+        // charged to the feeds it names rather than to its session.
+        assert_eq!(
+            pipeline
+                .refused_frame_subjects(
+                    v1::ExiVenue::Binance,
+                    v1::MarketType::Spot,
+                    1,
+                    &receive,
+                    br#"{"e":"trade","s":"BTCUSDT"}"#,
+                )
+                .expect("a valid envelope names its subjects"),
+            vec![crate::venue::FrameSubject {
+                venue_symbol: "BTCUSDT".to_owned(),
+                family: v1::EventFamily::Trade,
+            }]
+        );
+
+        // Each scope owns its warning gate: admitting a warning for one
+        // scope neither admits nor suppresses the other's.
+        assert_eq!(pipeline.admit_refusal_log_at(venue, market, 1_000), Some(0));
+        assert_eq!(
+            pipeline.admit_refusal_log_at(venue, v1::MarketType::Futures, 1_000),
+            Some(0)
+        );
+        assert_eq!(pipeline.admit_refusal_log_at(venue, market, 1_001), None);
+        assert_eq!(
+            pipeline.admit_refusal_log_at(venue, v1::MarketType::Futures, 1_001),
+            None
+        );
+        assert_eq!(
+            pipeline.admit_refusal_log_at(venue, v1::MarketType::Futures, 31_000),
+            Some(1)
+        );
+        assert_eq!(
+            pipeline.admit_refusal_log_at(venue, market, 31_000),
+            Some(1)
+        );
     }
 
     #[tokio::test]

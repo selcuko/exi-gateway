@@ -3362,6 +3362,158 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_frame_and_decode_refusals_report_on_the_session_without_restarting_it() {
+        use exi_venues::venue_registry::coinbase::catalog;
+        let _guard = crate::catalog::COINBASE_CATALOG_TEST.lock().await;
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../corpora/coinbase/deterministic/spot-reopen.json"
+        ))
+        .unwrap();
+        let venue = v1::ExiVenue::Coinbase;
+        let market = v1::MarketType::Spot;
+        let observed = v1::Timestamp {
+            epoch_value: 1_800_000_000_000,
+            unit: v1::TimeUnit::Milliseconds as i32,
+            kind: v1::TimestampKind::Receive as i32,
+        };
+        let instrument =
+            catalog::decode_catalog(market, &[fixture["open"].to_string().as_bytes()], observed)
+                .unwrap()
+                .instruments[0]
+                .instrument
+                .clone()
+                .unwrap();
+        let (refresh, _reads) = crate::catalog_demand_channel();
+        let (mut lane, hub, inputs) = acquisition_lane(venue, refresh);
+        use crate::demand::{AdmittedFeed, StreamAdmission};
+        use exi_venues::venue_inputs::Outcome;
+        use v1::market_stream_item::Item;
+        let feed = v1::FeedKey {
+            instrument: Some(instrument),
+            family: v1::EventFamily::DepthDelta as i32,
+            parameters: Some(v1::FeedParameters {
+                depth_extent: Some(v1::DepthExtent::NativeFull as i32),
+                ..Default::default()
+            }),
+        };
+        let feeds = vec![AdmittedFeed {
+            feed_key: feed.clone(),
+            conflatable: false,
+            refresh_interval: None,
+            open_span_candle: false,
+        }];
+        let interest = lane
+            .demand
+            .open_stream(DemandClass::Trading, &feeds)
+            .unwrap();
+        let mut subscriber = hub
+            .subscribe(
+                "refusal".to_owned(),
+                StreamAdmission {
+                    results: Vec::new(),
+                    feeds,
+                },
+                interest,
+            )
+            .unwrap();
+        let mut drain = || {
+            std::iter::from_fn(|| {
+                subscriber
+                    .next()
+                    .now_or_never()
+                    .flatten()
+                    .map(|record| record.unwrap().into_owned_item().item.unwrap())
+            })
+            .collect::<Vec<_>>()
+        };
+        lane.subscriptions.reconcile().unwrap();
+        let topic = lane.feed_topic(&feed).expect("admitted level2 topic");
+        let route = topic.route();
+        lane.sessions.push(SessionHandle {
+            id: 1,
+            route,
+            class: watch::channel(DemandClass::Trading).0,
+            topics: HashSet::from([topic.clone()]),
+            commands: Arc::new(NoopSessionCommands),
+            task: tokio::spawn(std::future::pending()),
+            connection_epoch: 1,
+            state: v1::PublicSessionState::Connected,
+            problem: None,
+        });
+        lane.connected_sessions.insert(1, (route, 1));
+        let frame = |payload: Vec<u8>| AcquisitionEvent::Frame {
+            session_id: 1,
+            route,
+            connection_epoch: 1,
+            receive_timestamp: observed,
+            payload,
+        };
+
+        // A raw-frame validation refusal is a session-scoped decoder
+        // rejection: it reports on the session's feeds and leaves the
+        // session running, instead of failing the lane.
+        let decoder_rejections = |items: Vec<_>| {
+            items
+                .into_iter()
+                .filter(|item| {
+                    let Item::Gap(gap) = item else { return false };
+                    gap.cause == v1::FeedGapCause::DecoderRejection as i32
+                        && gap.recovery == v1::FeedGapRecovery::ResetFromSnapshot as i32
+                        && gap.connection_epoch == Some(1)
+                })
+                .count()
+        };
+        lane.apply_event(frame(Vec::new()))
+            .await
+            .expect("an empty payload is a session-scoped refusal");
+        assert_eq!(
+            decoder_rejections(drain()),
+            1,
+            "the raw-frame refusal reports a decoder rejection"
+        );
+        lane.apply_event(frame(b"not-json".to_vec()))
+            .await
+            .expect("a decode refusal is a session-scoped refusal");
+        assert_eq!(
+            decoder_rejections(drain()),
+            1,
+            "the decode refusal reports a decoder rejection"
+        );
+        assert_eq!(
+            lane.pipeline.admit_refusal_log_at(venue, market, u64::MAX),
+            Some(1),
+            "the first refusal armed the warning throttle and the second was suppressed"
+        );
+        assert_eq!(lane.sessions.len(), 1);
+        assert_eq!(lane.sessions[0].id, 1);
+        assert!(lane.pending_sessions.is_empty());
+
+        assert_eq!(
+            lane.pipeline
+                .frames_applied()
+                .find(|(v, m, _)| *v == venue && *m == market)
+                .map(|(_, _, count)| count),
+            Some(2)
+        );
+        let refusals: Vec<_> = lane
+            .pipeline
+            .frame_refusals()
+            .filter(|(v, m, _, _)| *v == venue && *m == market)
+            .map(|(_, _, reason, count)| (reason.label(), count))
+            .collect();
+        assert!(refusals.contains(&("empty_payload", 1)), "{refusals:?}");
+        assert!(refusals.contains(&("malformed_frame", 1)), "{refusals:?}");
+        let unknown = inputs
+            .snapshot()
+            .into_iter()
+            .find(|(cell, _)| cell.surface == "public" && cell.item == "unknown")
+            .expect("refusals count as unknown-family inputs")
+            .1;
+        assert_eq!(unknown[Outcome::Refused as usize], 2);
+        assert_eq!(unknown[Outcome::Decoded as usize], 0);
+    }
+
+    #[tokio::test]
     async fn resync_while_depth_seed_is_in_flight_stays_pending_until_seed_finishes() {
         let (mut lane, _, _) =
             acquisition_lane(v1::ExiVenue::Kucoin, crate::catalog_demand_channel().0);

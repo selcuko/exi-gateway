@@ -1,12 +1,21 @@
-//! One process-wide rate limiter for a log line a venue can provoke in bulk.
+//! A rate limiter for a log line a caller can provoke in bulk. Each
+//! `LogThrottle` instance owns one interval and one suppressed count
+//! since its last admission. A caller may hold one instance per scope it
+//! throttles or share one instance process-wide; either way, the instance
+//! admits at most one line per interval and counts the events it
+//! suppresses toward the next admitted line. The tail counted after the
+//! last emitted line goes unreported if events stop before the next
+//! interval.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::rest_authority::process_elapsed_millis;
 
-/// Allocation-free, lock-free gate for per-event logs: at most one line per
-/// interval, carrying the count it stands for. The tail counted after the last
-/// emitted line goes unreported if events stop before the next interval.
+/// Allocation-free, lock-free gate for per-event logs: at most one line
+/// per interval, carrying the count it stands for. The count totals every
+/// event this instance suppressed since its last admission. The tail
+/// counted after the last emitted line goes unreported if events stop
+/// before the next interval.
 #[derive(Debug)]
 pub struct LogThrottle {
     interval_millis: u64,
@@ -23,7 +32,10 @@ impl LogThrottle {
         }
     }
 
-    /// `Some(suppressed)` when the caller should emit its line now.
+    /// `Some(suppressed)` when the caller should emit its line now, where
+    /// `suppressed` counts the events this instance suppressed since its
+    /// last admission. `None` when the caller should suppress its line and
+    /// count the event toward the next admitted line.
     pub fn admit(&self) -> Option<u64> {
         self.admit_at(process_elapsed_millis())
     }

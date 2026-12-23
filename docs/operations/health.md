@@ -90,17 +90,29 @@ refusal also increments `exi_venue_frames_refused_total` for its `venue`,
 `invalid_source_sequence`, `integrity_check_failed` and `book_integrity`. They
 name the class of refusal, never the error's free-form text, and a series
 appears when its scope first refuses that reason. An accepted frame increments
-only the applied count.
+only the applied count. `exi_venue_frames_refused_total` and
+`exi_venue_inputs_total` both increment immediately, in memory, when
+the lane finishes or refuses the frame; Prometheus reads them only when it
+scrapes `/metrics`, so a refusal is visible on the next scrape after the
+increment, not at the moment of refusal.
 
 To see refusals by event family, read `exi_venue_inputs_total` with
 `surface="public"` and `outcome="refused"`, grouped by venue and market. An
-unidentifiable family has `item="unknown"`. Decoded counts measure events by
+unidentifiable family has `item="unknown"`; a raw-frame validation refusal
+names no family and is counted under
+`exi_venue_inputs_total{surface="public", item="unknown", outcome="refused"}`.
+Decoded counts measure events by
 family. One frame can produce several events, so dividing these counts by
 completed frames does not give a success rate.
 
-The refusal warning line in EXI's log is bounded the same way: one line per
-venue and market scope and interval carries the reason and the number of
-refusals it stands for, so a sustained storm does not fill the journal.
+The venue-frame refusal warning line in EXI's log is bounded per venue and
+market scope:
+each scope emits at most one line per interval, and scopes throttle
+independently. A line carries the reason of the refusal that triggered it and
+a suppressed count of every refusal that scope suppressed since its previous
+line, whatever reason each carried. Suppressed refusals still increment
+`exi_venue_frames_refused_total` and `exi_venue_inputs_total` immediately,
+so the log's bound does not bound the counts.
 
 ## Native process probe
 
