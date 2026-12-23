@@ -46,92 +46,69 @@ pub enum VenueDecodeError {
     BookIntegrity(String),
 }
 
-/// The bounded class of a refused frame, as `/metrics` labels it. It names the
-/// kind of refusal, never the free-form error text, so one series stays one
-/// class however many frames fail it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum RefusalReason {
-    Contract,
-    EmptyPayload,
-    ZeroConnectionEpoch,
-    InvalidReceiveTimestamp,
-    MalformedFrame,
-    CatalogSubscriptionMissing,
-    MissingField,
-    TypeMismatch,
-    InvalidDecimal,
-    UnsupportedChannel,
-    InvalidSourceSequence,
-    IntegrityCheckFailed,
-    BookIntegrity,
+/// Generate `RefusalReason` from one list of variants and labels.
+///
+/// The enum, `ALL`, `COUNT`, `label()` and `index()` all expand from this
+/// single list, in list order. Adding a variant here updates every one of
+/// them together: the variant takes the next discriminant, `ALL` gains the
+/// next entry, `COUNT` grows by one, and `label()` and `index()` (the
+/// discriminant, which matches the `ALL` position because both follow list
+/// order) cover it. No second list can drift from the first.
+macro_rules! define_refusal_reasons {
+    ($($variant:ident => $label:literal),* $(,)?) => {
+        /// The bounded class of a refused frame, as `/metrics` labels it. It
+        /// names the kind of refusal, never the free-form error text, so one
+        /// series stays one class however many frames fail it.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum RefusalReason {
+            $($variant),*
+        }
+
+        impl RefusalReason {
+            /// The number of reasons a scope counts.
+            pub const COUNT: usize = 0 $(+ { let _ = stringify!($variant); 1 })*;
+
+            /// Every reason, in the order the counters keep them.
+            pub const ALL: [Self; 0 $(+ { let _ = stringify!($variant); 1 })*] =
+                [$(Self::$variant),*];
+
+            /// The lowercase label `/metrics` gives this reason.
+            #[must_use]
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)*
+                }
+            }
+
+            /// This reason's place in a scope's counters. The discriminant
+            /// follows list order, as does `ALL`, so this is the position
+            /// in `ALL`.
+            #[must_use]
+            pub const fn index(self) -> usize {
+                self as usize
+            }
+        }
+    };
 }
 
-impl RefusalReason {
-    /// Every reason, in the order the counters keep them.
-    pub const ALL: [Self; 13] = [
-        Self::Contract,
-        Self::EmptyPayload,
-        Self::ZeroConnectionEpoch,
-        Self::InvalidReceiveTimestamp,
-        Self::MalformedFrame,
-        Self::CatalogSubscriptionMissing,
-        Self::MissingField,
-        Self::TypeMismatch,
-        Self::InvalidDecimal,
-        Self::UnsupportedChannel,
-        Self::InvalidSourceSequence,
-        Self::IntegrityCheckFailed,
-        Self::BookIntegrity,
-    ];
-
-    /// The number of reasons a scope counts.
-    pub const COUNT: usize = Self::ALL.len();
-
-    /// The lowercase label `/metrics` gives this reason.
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Contract => "contract",
-            Self::EmptyPayload => "empty_payload",
-            Self::ZeroConnectionEpoch => "zero_connection_epoch",
-            Self::InvalidReceiveTimestamp => "invalid_receive_timestamp",
-            Self::MalformedFrame => "malformed_frame",
-            Self::CatalogSubscriptionMissing => "catalog_subscription_missing",
-            Self::MissingField => "missing_field",
-            Self::TypeMismatch => "type_mismatch",
-            Self::InvalidDecimal => "invalid_decimal",
-            Self::UnsupportedChannel => "unsupported_channel",
-            Self::InvalidSourceSequence => "invalid_source_sequence",
-            Self::IntegrityCheckFailed => "integrity_check_failed",
-            Self::BookIntegrity => "book_integrity",
-        }
-    }
-
-    /// This reason's place in a scope's counters.
-    #[must_use]
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Contract => 0,
-            Self::EmptyPayload => 1,
-            Self::ZeroConnectionEpoch => 2,
-            Self::InvalidReceiveTimestamp => 3,
-            Self::MalformedFrame => 4,
-            Self::CatalogSubscriptionMissing => 5,
-            Self::MissingField => 6,
-            Self::TypeMismatch => 7,
-            Self::InvalidDecimal => 8,
-            Self::UnsupportedChannel => 9,
-            Self::InvalidSourceSequence => 10,
-            Self::IntegrityCheckFailed => 11,
-            Self::BookIntegrity => 12,
-        }
-    }
+define_refusal_reasons! {
+    Contract => "contract",
+    EmptyPayload => "empty_payload",
+    ZeroConnectionEpoch => "zero_connection_epoch",
+    InvalidReceiveTimestamp => "invalid_receive_timestamp",
+    MalformedFrame => "malformed_frame",
+    CatalogSubscriptionMissing => "catalog_subscription_missing",
+    MissingField => "missing_field",
+    TypeMismatch => "type_mismatch",
+    InvalidDecimal => "invalid_decimal",
+    UnsupportedChannel => "unsupported_channel",
+    InvalidSourceSequence => "invalid_source_sequence",
+    IntegrityCheckFailed => "integrity_check_failed",
+    BookIntegrity => "book_integrity",
 }
 
-// Every entry of `ALL` must sit at the index `index()` gives it, so the
-// order of `ALL` and the positions above cannot drift apart without a
-// compile error. Adding a variant requires a new arm above, and this check
-// then fails until `ALL` carries the variant at that position.
+// Defense in depth on top of the single list: every entry of `ALL` must sit
+// at the index `index()` gives it.
 const _: () = {
     let mut index = 0;
     while index < RefusalReason::ALL.len() {
@@ -182,6 +159,15 @@ mod tests {
                 "every reason indexes back to itself in ALL"
             );
         }
+        let labels: BTreeSet<_> = RefusalReason::ALL
+            .into_iter()
+            .map(|reason| reason.label())
+            .collect();
+        assert_eq!(labels.len(), RefusalReason::COUNT, "labels are unique");
+        assert!(
+            labels.iter().all(|label| !label.is_empty()),
+            "labels are non-empty"
+        );
     }
 }
 

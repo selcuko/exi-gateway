@@ -72,7 +72,8 @@ struct ScopedDecoder {
     counts: Vec<OnceLock<Arc<exi_venues::venue_inputs::CellCounts>>>,
     /// Venue frames the scope's acquisition lane has finished with.
     frames_applied: AtomicU64,
-    /// Frames the scope's decoder refused, one counter per bounded reason.
+    /// Frames this scope refused, one counter per bounded reason: raw-frame
+    /// validation refusals and decoder refusals alike.
     refusals: [AtomicU64; RefusalReason::COUNT],
     /// The refusal-warning gate owned by this scope alone. It admits one
     /// warning per interval for this venue and market; the admitted warning
@@ -709,13 +710,22 @@ mod tests {
 
         // Every raw-frame validation shape refuses under its own reason,
         // names no subject, and counts as a refused input of unknown family.
-        let cases: &[(&str, u64, &v1::Timestamp, &[u8], RefusalReason)] = &[
+        type RawCase<'a> = (
+            &'a str,
+            u64,
+            &'a v1::Timestamp,
+            &'a [u8],
+            RefusalReason,
+            &'a str,
+        );
+        let cases: &[RawCase<'_>] = &[
             (
                 "empty payload",
                 1,
                 &receive,
                 b"",
                 RefusalReason::EmptyPayload,
+                "empty_payload",
             ),
             (
                 "zero connection epoch",
@@ -723,6 +733,7 @@ mod tests {
                 &receive,
                 b"frame",
                 RefusalReason::ZeroConnectionEpoch,
+                "zero_connection_epoch",
             ),
             (
                 "non-receive timestamp",
@@ -730,6 +741,7 @@ mod tests {
                 &source_event,
                 b"frame",
                 RefusalReason::InvalidReceiveTimestamp,
+                "invalid_receive_timestamp",
             ),
             (
                 "contract-invalid timestamp",
@@ -737,9 +749,10 @@ mod tests {
                 &unspecified_unit,
                 b"frame",
                 RefusalReason::Contract,
+                "contract",
             ),
         ];
-        for (name, epoch, timestamp, payload, reason) in cases {
+        for (name, epoch, timestamp, payload, reason, label) in cases {
             let error = pipeline
                 .decode_frame(venue, market, *epoch, timestamp, payload)
                 .expect_err(name);
@@ -747,7 +760,7 @@ mod tests {
                 panic!("{name} refuses as a decode error");
             };
             assert_eq!(decode_error.refusal_reason(), *reason, "{name}");
-            assert_eq!(decode_error.refusal_reason().label(), reason.label());
+            assert_eq!(decode_error.refusal_reason().label(), *label, "{name}");
             assert_eq!(
                 pipeline
                     .refused_frame_subjects(venue, market, *epoch, timestamp, payload)
@@ -755,7 +768,6 @@ mod tests {
                 Vec::new(),
                 "{name} has no envelope to name subjects from"
             );
-            pipeline.frame_applied(venue, market);
         }
 
         // A normal decode refusal counts under its own reason as well.
@@ -766,6 +778,7 @@ mod tests {
             panic!("a non-JSON frame refuses as a decode error");
         };
         assert_eq!(decode_error.refusal_reason(), RefusalReason::MalformedFrame);
+        assert_eq!(decode_error.refusal_reason().label(), "malformed_frame");
         assert_eq!(
             pipeline
                 .refused_frame_subjects(venue, market, 1, &receive, b"not-json")
@@ -773,7 +786,14 @@ mod tests {
             Vec::new(),
             "a non-JSON envelope names no subjects"
         );
-        pipeline.frame_applied(venue, market);
+        assert_eq!(
+            pipeline
+                .frames_applied()
+                .find(|(v, m, _)| *v == venue && *m == market)
+                .map(|(_, _, count)| count),
+            Some(0),
+            "decode_frame alone does not count refused frames as applied"
+        );
 
         for reason in [
             RefusalReason::EmptyPayload,
@@ -807,6 +827,25 @@ mod tests {
         assert_eq!(
             unknown[exi_venues::venue_inputs::Outcome::Decoded as usize],
             0
+        );
+
+        // A frame that passes raw validation still names its subjects when
+        // the decoder reads its envelope, so a refusal of such a frame is
+        // charged to the feeds it names rather than to its session.
+        assert_eq!(
+            pipeline
+                .refused_frame_subjects(
+                    v1::ExiVenue::Binance,
+                    v1::MarketType::Spot,
+                    1,
+                    &receive,
+                    br#"{"e":"trade","s":"BTCUSDT"}"#,
+                )
+                .expect("a valid envelope names its subjects"),
+            vec![crate::venue::FrameSubject {
+                venue_symbol: "BTCUSDT".to_owned(),
+                family: v1::EventFamily::Trade,
+            }]
         );
 
         // Each scope owns its warning gate: admitting a warning for one

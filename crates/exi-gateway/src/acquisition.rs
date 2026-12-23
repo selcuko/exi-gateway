@@ -3471,11 +3471,6 @@ mod tests {
             1,
             "the raw-frame refusal reports a decoder rejection"
         );
-        assert_eq!(
-            lane.pipeline.admit_refusal_log(venue, market),
-            None,
-            "the first refusal admitted its warning, so the next is throttled"
-        );
         lane.apply_event(frame(b"not-json".to_vec()))
             .await
             .expect("a decode refusal is a session-scoped refusal");
@@ -3485,9 +3480,9 @@ mod tests {
             "the decode refusal reports a decoder rejection"
         );
         assert_eq!(
-            lane.pipeline.admit_refusal_log(venue, market),
-            None,
-            "the second refusal is still within the warning interval"
+            lane.pipeline.admit_refusal_log_at(venue, market, u64::MAX),
+            Some(1),
+            "the first refusal armed the warning throttle and the second was suppressed"
         );
         assert_eq!(lane.sessions.len(), 1);
         assert_eq!(lane.sessions[0].id, 1);
