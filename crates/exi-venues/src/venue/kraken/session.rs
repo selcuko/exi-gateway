@@ -8,6 +8,7 @@ use tokio_tungstenite::tungstenite::{Bytes, Message};
 use crate::venue::public_session::{
     close_detail_with_reason, dedupe_topics, take_request, Control, Heartbeat, PendingRequest,
     Ping, PublicSessionEvent, Request, SessionFailure, SessionTarget, SessionVenue,
+    HEALTHY_SESSION_RESET_AFTER,
 };
 use crate::venue::{
     ConnectionEpoch, ConnectionEpochError, ReconnectPolicy, ReconnectPolicyError,
@@ -202,7 +203,7 @@ impl SessionVenue for KrakenSession {
     }
 
     fn healthy_retry_after(&self) -> Option<Duration> {
-        (self.config.route == KrakenWsRoute::Spot).then_some(Duration::from_secs(60))
+        (self.config.route == KrakenWsRoute::Spot).then_some(HEALTHY_SESSION_RESET_AFTER)
     }
 
     async fn connection_target(

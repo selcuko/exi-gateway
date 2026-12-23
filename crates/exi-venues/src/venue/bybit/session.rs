@@ -7,6 +7,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::venue::public_session::{
     dedupe_named_topics, take_request, Control, Heartbeat, PendingRequest, Ping,
     PublicSessionEvent, Request, SessionFailure, SessionTarget, SessionVenue,
+    HEALTHY_SESSION_RESET_AFTER,
 };
 use crate::venue::{
     ConnectionEpoch, ConnectionEpochError, ReconnectPolicy, ReconnectPolicyError,
@@ -143,6 +144,12 @@ impl SessionVenue for BybitSession {
 
     fn reconnect_policy(&self) -> ReconnectPolicy {
         self.config.reconnect_policy
+    }
+
+    /// Both public Bybit routes, spot and futures, start a fresh sequence
+    /// after sustained service.
+    fn healthy_retry_after(&self) -> Option<Duration> {
+        Some(HEALTHY_SESSION_RESET_AFTER)
     }
 
     async fn connection_target(

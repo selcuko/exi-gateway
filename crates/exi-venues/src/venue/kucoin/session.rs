@@ -7,6 +7,7 @@ use crate::venue::private_runner::authentication_refusal;
 use crate::venue::public_session::{
     change_topics, dedupe_topics, take_request, Control, Heartbeat, PendingRequest, Ping,
     PublicSessionEvent, Request, SessionFailure, SessionSocket, SessionTarget, SessionVenue,
+    HEALTHY_SESSION_RESET_AFTER,
 };
 use crate::venue::{
     ConnectionEpoch, ConnectionEpochError, ReconnectPolicy, ReconnectPolicyError,
@@ -287,6 +288,13 @@ impl SessionVenue for KucoinSession {
 
     fn reconnect_policy(&self) -> ReconnectPolicy {
         self.config.reconnect_policy
+    }
+
+    /// Only the public futures route: KuCoin spot and the private session
+    /// keep the ordinary backoff.
+    fn healthy_retry_after(&self) -> Option<Duration> {
+        (!self.config.private_channel && self.config.route == KucoinWsRoute::Futures)
+            .then_some(HEALTHY_SESSION_RESET_AFTER)
     }
 
     async fn connection_target(
