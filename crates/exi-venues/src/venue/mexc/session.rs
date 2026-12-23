@@ -207,6 +207,11 @@ impl SessionVenue for MexcSession {
         self.config.reconnect_policy
     }
 
+    /// Only spot: MEXC futures keeps the ordinary backoff.
+    fn healthy_retry_after(&self) -> Option<Duration> {
+        (self.config.route == MexcWsRoute::Spot).then_some(Duration::from_secs(60))
+    }
+
     async fn connection_target(
         &mut self,
         _connection_epoch: u64,

@@ -289,6 +289,13 @@ impl SessionVenue for KucoinSession {
         self.config.reconnect_policy
     }
 
+    /// Only the public futures route: KuCoin spot and the private session
+    /// keep the ordinary backoff.
+    fn healthy_retry_after(&self) -> Option<Duration> {
+        (!self.config.private_channel && self.config.route == KucoinWsRoute::Futures)
+            .then_some(Duration::from_secs(60))
+    }
+
     async fn connection_target(
         &mut self,
         connection_epoch: u64,

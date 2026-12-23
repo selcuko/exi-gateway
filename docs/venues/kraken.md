@@ -16,11 +16,10 @@ Pairs such as `ETH/USDT` keep the same spelling.
 ## Spot reconnects
 
 [Kraken recommends a prompt retry after an isolated drop](https://docs.kraken.com/exchange/guides/websockets/introduction).
-Once a Spot public connection has run for a minute after its subscriptions
-were acknowledged, a transport failure or missed heartbeat starts a fresh
-retry sequence. The first wait uses the configured floor with jitter.
-Failed connection attempts and short sessions continue to back off. The
-wait log reports the attempt, connection epoch, scheduled and elapsed time.
+Kraken spot is one of the public routes that start a fresh retry sequence
+after a minute of acknowledged service; [venue adapters](../implementation/venue-adapters.md#public-session-reconnects)
+states the shared rule once, including which routes apply it. The wait log
+reports the attempt, connection epoch, scheduled and elapsed time.
 Every reconnect still starts a new connection epoch and requires a fresh book.
 
 ## Instrument status

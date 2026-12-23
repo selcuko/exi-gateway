@@ -145,6 +145,12 @@ impl SessionVenue for BybitSession {
         self.config.reconnect_policy
     }
 
+    /// Both public Bybit routes, spot and futures, start a fresh sequence
+    /// after sustained service.
+    fn healthy_retry_after(&self) -> Option<Duration> {
+        Some(Duration::from_secs(60))
+    }
+
     async fn connection_target(
         &mut self,
         _connection_epoch: u64,

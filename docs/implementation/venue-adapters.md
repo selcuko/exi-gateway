@@ -71,6 +71,27 @@ field selection remain in their venue folders. Differences in paging policy
 remain declared data. These boundaries implement
 [The logic EXI owns](../governance.md#the-logic-exi-owns).
 
+## Public session reconnects
+
+A public session reconnects on a bounded backoff: the wait starts at the
+configured floor with jitter and doubles up to the cap. A connection that ends
+cleanly restarts the wait at the floor; a rate-limit close is reported as such
+and takes that clean-end wait.
+
+A transport failure or a missed heartbeat starts a fresh sequence only when
+the connection had served a full minute after a nonempty, attributable
+subscription acknowledgement, with no acknowledgement still required and no
+later refusal. A socket that opened and died, a refused or unacknowledged
+topic, a failed dial and a second failure before the minute is up all keep the
+current sequence. The retry log reports the attempt, the connection epoch, and
+the scheduled and elapsed wait.
+
+The rule applies to the public Kraken spot, Bybit spot and futures, KuCoin
+futures and MEXC spot sessions. Every other public route and every private
+session keeps the ordinary backoff. A reconnect is a new connection epoch
+whatever its wait, and the new connection's gap, book reset, seed and
+continuity requirements are unchanged.
+
 ## Compiled support
 
 Each venue's declaration states its markets, wallets, operations and request
