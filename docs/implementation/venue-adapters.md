@@ -73,24 +73,30 @@ remain declared data. These boundaries implement
 
 ## Public session reconnects
 
-A public session reconnects on a bounded backoff: the wait starts at the
-configured floor with jitter and doubles up to the cap. A connection that ends
-cleanly restarts the wait at the floor; a rate-limit close is reported as such
-and takes that clean-end wait.
+A public session that uses the ordinary `ClearOnCleanEnd` rule reconnects on a
+bounded backoff: the wait starts at the configured floor with jitter and
+doubles up to the cap. A connection that ends cleanly restarts the wait at the
+floor before any acknowledgement: a Close frame, a rate-limit close included,
+and a clean EOF all take that path. Binance's public sessions use
+`ClearOnConnect` instead, so a connection that opened is always followed by the
+floor wait, whatever ended it. Private sessions have their own policy in
+`private_runner`: a one-second floor doubling to a 30-second cap with no
+jitter, plus a separate 30-second healthy reset after Ready.
 
-A transport failure or a missed heartbeat starts a fresh sequence only when
-the connection had served a full minute after a nonempty, attributable
-subscription acknowledgement, with no acknowledgement still required and no
-later refusal. A socket that opened and died, a refused or unacknowledged
-topic, a failed dial and a second failure before the minute is up all keep the
-current sequence. The retry log reports the attempt, the connection epoch, and
-the scheduled and elapsed wait.
+For those `ClearOnCleanEnd` public sessions, a transport failure or a missed
+heartbeat starts a fresh sequence only when the connection had served a full
+minute after a nonempty, attributable subscription acknowledgement, with no
+acknowledgement still required and no later refusal. A transport failure or
+missed heartbeat on a socket that opened and died before that minute, a refused
+or unacknowledged topic, a failed dial and a second failure before the minute is
+up all keep the current sequence. The retry log reports the attempt, the
+connection epoch, and the scheduled and elapsed wait.
 
 The rule applies to the public Kraken spot, Bybit spot and futures, KuCoin
-futures and MEXC spot sessions. Every other public route and every private
-session keeps the ordinary backoff. A reconnect is a new connection epoch
-whatever its wait, and the new connection's gap, book reset, seed and
-continuity requirements are unchanged.
+futures and MEXC spot sessions. Every other public route keeps its own rule,
+and every private session keeps the private one. A reconnect is a new
+connection epoch whatever its wait, and the new connection's gap, book reset,
+seed and continuity requirements are unchanged.
 
 ## Compiled support
 

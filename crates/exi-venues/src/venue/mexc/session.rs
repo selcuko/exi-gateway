@@ -9,6 +9,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::venue::public_session::{
     close_detail_with_reason, dedupe_topics, Control, Heartbeat, PendingRequest, Ping,
     PublicSessionEvent, Request, SessionFailure, SessionTarget, SessionVenue,
+    HEALTHY_SESSION_RESET_AFTER,
 };
 use crate::venue::{
     ConnectionEpoch, ConnectionEpochError, ReconnectPolicy, ReconnectPolicyError,
@@ -209,7 +210,7 @@ impl SessionVenue for MexcSession {
 
     /// Only spot: MEXC futures keeps the ordinary backoff.
     fn healthy_retry_after(&self) -> Option<Duration> {
-        (self.config.route == MexcWsRoute::Spot).then_some(Duration::from_secs(60))
+        (self.config.route == MexcWsRoute::Spot).then_some(HEALTHY_SESSION_RESET_AFTER)
     }
 
     async fn connection_target(

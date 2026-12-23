@@ -9,8 +9,12 @@
 //! connection must carry the next epoch and replay the subscribed topics.
 //!
 //! Controls cover a short session, a refused topic, an unacknowledged topic, a
-//! rate-limit close, failed dials and a second failure before health returns,
-//! and the public routes that keep the ordinary backoff.
+//! later unacknowledged subscription, a rate-limit close, failed dials and a
+//! second failure before health returns, and the public routes that keep the
+//! ordinary backoff: MEXC futures, KuCoin spot and Kraken futures.
+//!
+//! Bybit has one public session type for spot and futures, so the two Bybit
+//! cases exercise the same `BybitSession` behavior through two route names.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -21,8 +25,9 @@ use exi_venues::venue::ReconnectPolicy;
 use exi_venues::venue_registry::{
     self,
     bybit::{self, BybitSessionConfig},
+    kraken::{self, KrakenSessionConfig, KrakenWsRoute, KrakenWsTopic},
     kucoin::{self, KucoinRestClient, KucoinSessionConfig, KucoinWsRoute, KucoinWsTopic},
-    mexc::{self, MexcSessionConfig, MexcWsRoute, MexcWsTopic},
+    mexc::{self, MexcSessionCommand, MexcSessionConfig, MexcWsRoute, MexcWsTopic},
 };
 use exi_venues::{clock, RestAuthority, VenueConfig, VenueDefinition, VenueHttpSettings};
 use futures_util::{FutureExt, SinkExt, StreamExt};
@@ -51,12 +56,17 @@ const SHORT_SERVICE: Duration = Duration::from_secs(30);
 const BRIEF_SERVICE: Duration = Duration::from_secs(5);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Failed connections accumulated before the connection under test. The fourth
-/// wait is 2–4 s, so a floor wait is unmistakable and a plain advance still
-/// stays well inside the connection deadline.
+/// Failed connections accumulated before the connection under test.
 const ACCUMULATED_FAILURES: u32 = 4;
-/// The shortest fourth wait.
-const FOURTH_WAIT_LOWER: Duration = Duration::from_secs(2);
+/// The fourth wait is `[base/2, base]` for attempt 3: 1–2 s. Proving absence
+/// below its lower bound separates it from a floor wait, and advancing past
+/// its upper bound still stays inside the connection deadline.
+const FOURTH_WAIT_LOWER: Duration = Duration::from_secs(1);
+const FOURTH_WAIT_UPPER: Duration = Duration::from_secs(2);
+/// Strictly below [`FOURTH_WAIT_LOWER`].
+const FOURTH_WAIT_PROOF: Duration = FOURTH_WAIT_LOWER.saturating_sub(Duration::from_millis(100));
+/// Real time the peer gives a session to start a connection it has scheduled.
+const PROBE_LIMIT: Duration = Duration::from_millis(250);
 /// Real time a held loopback exchange may take before the driver is declared
 /// broken.
 const HOLD_LIMIT: Duration = Duration::from_secs(30);
@@ -71,6 +81,7 @@ enum Route {
     KucoinSpot,
     MexcSpot,
     MexcFutures,
+    KrakenFutures,
 }
 
 impl Route {
@@ -82,6 +93,15 @@ impl Route {
             Self::KucoinSpot => "KuCoin spot",
             Self::MexcSpot => "MEXC spot",
             Self::MexcFutures => "MEXC futures",
+            Self::KrakenFutures => "Kraken futures",
+        }
+    }
+
+    /// The heartbeat the session under this route sends.
+    fn heartbeat_interval(self) -> Duration {
+        match self {
+            Self::KrakenFutures => Duration::from_secs(30),
+            _ => HEARTBEAT_INTERVAL,
         }
     }
 
@@ -186,6 +206,21 @@ fn parse_sent(route: Route, text: &str) -> Sent {
             ),
             _ => Sent::Other,
         },
+        Route::KrakenFutures => match frame["event"].as_str() {
+            Some("subscribe") => {
+                let feed = frame["feed"].as_str().unwrap();
+                Sent::Subscribe(
+                    frame.clone(),
+                    frame["product_ids"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|product| format!("{feed}|{}", product.as_str().unwrap()))
+                        .collect(),
+                )
+            }
+            _ => Sent::Other,
+        },
     }
 }
 
@@ -209,6 +244,11 @@ fn acknowledgement(route: Route, request: &Value, topics: &[String]) -> Message 
             Route::MexcFutures => json!({
                 "channel": format!("rs.{}", request["method"].as_str().unwrap()),
                 "data": "success",
+            }),
+            Route::KrakenFutures => json!({
+                "event": "subscribed",
+                "feed": request["feed"],
+                "product_ids": request["product_ids"],
             }),
         }
         .to_string(),
@@ -238,6 +278,10 @@ fn refusal(route: Route, request: &Value) -> Message {
                 "channel": "rs.error",
                 "data": "refused",
             }),
+            Route::KrakenFutures => json!({
+                "event": "error",
+                "message": "refused",
+            }),
         }
         .to_string(),
     )
@@ -252,6 +296,7 @@ fn pong(route: Route, ping: &Value) -> Message {
             }),
             Route::KucoinFutures | Route::KucoinSpot => json!({"type": "pong"}),
             Route::MexcSpot | Route::MexcFutures => json!({"channel": "pong"}),
+            Route::KrakenFutures => json!({"event": "pong"}),
         }
         .to_string(),
     )
@@ -264,6 +309,8 @@ struct Harness {
     token: Option<TcpListener>,
     events: mpsc::Receiver<PublicSessionEvent>,
     task: JoinHandle<()>,
+    /// MEXC's command channel, kept so a test can subscribe a later topic.
+    mexc_commands: Option<(mpsc::Sender<MexcSessionCommand>, MexcWsRoute)>,
 }
 
 impl Harness {
@@ -276,6 +323,7 @@ impl Harness {
             None
         };
         let (sender, events) = mpsc::channel(64);
+        let mut mexc_commands = None;
         let task = match route {
             Route::BybitSpot | Route::BybitFutures => {
                 let config = BybitSessionConfig::new(
@@ -321,7 +369,8 @@ impl Harness {
                     1,
                 )
                 .unwrap();
-                let (_commands, receiver) = mpsc::channel(8);
+                let (commands, receiver) = mpsc::channel(8);
+                mexc_commands = Some((commands, native));
                 tokio::spawn(async move {
                     let _ = mexc::run_session(config, receiver, sender).await;
                 })
@@ -344,6 +393,26 @@ impl Harness {
                     let _ = kucoin::run_session(config, receiver, sender).await;
                 })
             }
+            Route::KrakenFutures => {
+                let config = KrakenSessionConfig::new(
+                    format!("ws://{websocket_address}"),
+                    KrakenWsRoute::Futures,
+                    vec![KrakenWsTopic {
+                        route: KrakenWsRoute::Futures,
+                        channel: "ticker".to_owned(),
+                        websocket_symbol: "PI_XBTUSD".to_owned(),
+                        depth: None,
+                        interval_minutes: None,
+                    }],
+                    FLOOR.as_millis() as u64,
+                    1,
+                )
+                .unwrap();
+                let (_commands, receiver) = mpsc::channel(8);
+                tokio::spawn(async move {
+                    let _ = kraken::run_session(config, receiver, sender).await;
+                })
+            }
         };
         Self {
             route,
@@ -351,7 +420,28 @@ impl Harness {
             token,
             events,
             task,
+            mexc_commands,
         }
+    }
+
+    /// Subscribes one more MEXC topic on the live session.
+    async fn subscribe_extra(&self, channel: &str, venue_symbol: &str) {
+        let (commands, route) = self
+            .mexc_commands
+            .as_ref()
+            .expect("the extra subscription is a MEXC case");
+        commands
+            .send(MexcSessionCommand::Subscribe {
+                topics: vec![MexcWsTopic {
+                    route: *route,
+                    channel: channel.to_owned(),
+                    venue_symbol: venue_symbol.to_owned(),
+                    interval: None,
+                    depth_limit: None,
+                }],
+            })
+            .await
+            .unwrap();
     }
 
     fn stop(self) {
@@ -495,19 +585,31 @@ impl Harness {
     /// Answers a heartbeat every interval until `duration` has elapsed on the
     /// paused clock, and reports how long it served.
     async fn serve_heartbeats(&mut self, socket: &mut Socket, duration: Duration) -> Duration {
+        let interval = self.route.heartbeat_interval();
         let mut served = Duration::ZERO;
         while served < duration {
-            let step = (duration - served).min(HEARTBEAT_INTERVAL);
+            let step = (duration - served).min(interval);
             advance(step).await;
             served += step;
-            if step == HEARTBEAT_INTERVAL {
-                let text = Self::next_message_held(socket).await;
-                let text = text.to_text().expect("venue request is text");
-                let Sent::Ping(ping) = parse_sent(self.route, text) else {
-                    panic!("{} sent no heartbeat at {served:?}", self.route.label());
-                };
-                socket.send(pong(self.route, &ping)).await.unwrap();
-                self.wait_pong().await;
+            if step == interval {
+                match Self::next_message_held(socket).await {
+                    // Kraken futures heartbeats with a WebSocket ping.
+                    Message::Ping(payload) => {
+                        socket.send(Message::Pong(payload)).await.unwrap();
+                        self.wait_pong().await;
+                    }
+                    Message::Text(text) => {
+                        let Sent::Ping(ping) = parse_sent(self.route, text.as_str()) else {
+                            panic!("{} sent no heartbeat at {served:?}", self.route.label());
+                        };
+                        socket.send(pong(self.route, &ping)).await.unwrap();
+                        self.wait_pong().await;
+                    }
+                    other => panic!(
+                        "{} sent no heartbeat at {served:?}: {other:?}",
+                        self.route.label(),
+                    ),
+                }
             }
         }
         served
@@ -533,14 +635,20 @@ impl Harness {
             Fault::Heartbeat => {
                 // The last answered ping is at most one interval before the
                 // next one.
-                let since_last = Duration::from_millis(
-                    served.as_millis() as u64 % HEARTBEAT_INTERVAL.as_millis() as u64,
-                );
-                advance(HEARTBEAT_INTERVAL - since_last).await;
-                let text = Self::next_message_held(&mut socket).await;
-                let text = text.to_text().expect("venue request is text");
+                let interval = self.route.heartbeat_interval();
+                let since_last =
+                    Duration::from_millis(served.as_millis() as u64 % interval.as_millis() as u64);
+                advance(interval - since_last).await;
+                let message = Self::next_message_held(&mut socket).await;
+                let ping = match message {
+                    Message::Ping(_) => true,
+                    Message::Text(text) => {
+                        matches!(parse_sent(self.route, text.as_str()), Sent::Ping(_))
+                    }
+                    _ => false,
+                };
                 assert!(
-                    matches!(parse_sent(self.route, text), Sent::Ping(_)),
+                    ping,
                     "{} must be waiting on a heartbeat",
                     self.route.label(),
                 );
@@ -575,14 +683,23 @@ impl Harness {
     }
 
     /// Advances by `after` and proves the session has not reconnected.
+    ///
+    /// The clock stays held while the session task gets several turns, so the
+    /// answer does not depend on one scheduler or loopback round trip.
     async fn assert_no_connection(&mut self, after: Duration) {
         advance(after).await;
-        tokio::task::yield_now().await;
-        assert!(
-            !self.connection_pending_now(),
-            "{} reconnected before its wait was due",
-            self.route.label(),
-        );
+        let started = std::time::Instant::now();
+        loop {
+            assert!(
+                !self.connection_pending_now(),
+                "{} reconnected before its wait was due",
+                self.route.label(),
+            );
+            if started.elapsed() >= PROBE_LIMIT {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     fn connection_pending_now(&mut self) -> bool {
@@ -601,12 +718,26 @@ impl Harness {
     }
 
     /// One connection that fails as soon as it opens, then the wait that
-    /// follows it.
+    /// follows it. The last failure keeps its wait unspent, so the caller can
+    /// prove the sequence has not restarted.
     async fn failed_connection(&mut self, attempt: u32) {
         let socket = self.connect_held().await;
         drop(socket);
         let _ = self.wait_ended().await;
-        advance(backoff(attempt) + Duration::from_millis(100)).await;
+        if attempt + 1 < ACCUMULATED_FAILURES {
+            advance(backoff(attempt) + Duration::from_millis(100)).await;
+        }
+    }
+
+    /// One dial that never completes its WebSocket upgrade, then the wait that
+    /// follows it. A dial failure cannot arm the healthy-session reset.
+    async fn failed_dial(&mut self, attempt: u32) {
+        let stream = accept_tcp_held(&self.websocket).await;
+        drop(stream);
+        let _ = self.wait_ended().await;
+        if attempt + 1 < ACCUMULATED_FAILURES {
+            advance(backoff(attempt) + Duration::from_millis(100)).await;
+        }
     }
 }
 
@@ -784,12 +915,11 @@ async fn run(route: Route, fault: Fault, service: Service) -> Measurement {
     for attempt in 0..ACCUMULATED_FAILURES {
         harness.failed_connection(attempt).await;
     }
-    // The fifth wait is 2–4 s: prove it is still in force, then let it pass.
-    harness
-        .assert_no_connection(Duration::from_millis(300))
-        .await;
+    // The fifth connection is due after the fourth wait, 1–2 s: prove it is
+    // still in force, then let it pass.
+    harness.assert_no_connection(FOURTH_WAIT_PROOF).await;
     let mut socket = harness
-        .expect_connection(FOURTH_WAIT_LOWER + Duration::from_secs(2))
+        .expect_connection(FOURTH_WAIT_UPPER + Duration::from_millis(100))
         .await;
     let (epoch, reconnected) = harness.wait_connected().await;
     assert!(reconnected, "the fifth connection is a reconnect");
@@ -868,20 +998,16 @@ async fn assert_keeps_backing_off(route: Route, service: Service) {
     for attempt in 0..ACCUMULATED_FAILURES {
         harness.failed_connection(attempt).await;
     }
-    harness
-        .assert_no_connection(Duration::from_millis(300))
-        .await;
+    harness.assert_no_connection(FOURTH_WAIT_PROOF).await;
     let mut socket = harness
-        .expect_connection(FOURTH_WAIT_LOWER + Duration::from_secs(2))
+        .expect_connection(FOURTH_WAIT_UPPER + Duration::from_millis(100))
         .await;
     let (epoch, _) = harness.wait_connected().await;
     let (_, served) = harness.serve(&mut socket, service, epoch).await;
     let _ = harness
         .break_connection(socket, Fault::Transport, served)
         .await;
-    harness
-        .assert_no_connection(Duration::from_millis(300))
-        .await;
+    harness.assert_no_connection(FOURTH_WAIT_PROOF).await;
     harness.stop();
 }
 
@@ -969,6 +1095,77 @@ async fn kucoin_spot_does_not_reset() {
     .await;
 }
 
+/// A dial that never completes its upgrade keeps the sequence and takes no
+/// epoch.
+#[tokio::test(start_paused = true)]
+async fn a_failed_dial_keeps_the_sequence_and_the_epoch() {
+    guarded("Bybit failed dial", async {
+        let mut harness = Harness::start(Route::BybitSpot).await;
+        for attempt in 0..ACCUMULATED_FAILURES {
+            harness.failed_dial(attempt).await;
+        }
+        harness.assert_no_connection(FOURTH_WAIT_PROOF).await;
+        let _ = harness
+            .expect_connection(FOURTH_WAIT_UPPER + Duration::from_millis(100))
+            .await;
+        let (epoch, reconnected) = harness.wait_connected().await;
+        assert_eq!(epoch, 1, "a failed dial never took an epoch");
+        assert!(
+            !reconnected,
+            "the first opened connection is not a reconnect"
+        );
+        harness.stop();
+    })
+    .await;
+}
+
+/// An acknowledgement arms the reset, but a later subscription that is still
+/// unacknowledged disarms it again.
+#[tokio::test(start_paused = true)]
+async fn a_later_unacknowledged_subscription_cancels_the_reset() {
+    guarded("MEXC later unacknowledged subscription", async {
+        let mut harness = Harness::start(Route::MexcSpot).await;
+        for attempt in 0..ACCUMULATED_FAILURES {
+            harness.failed_connection(attempt).await;
+        }
+        harness.assert_no_connection(FOURTH_WAIT_PROOF).await;
+        let mut socket = harness
+            .expect_connection(FOURTH_WAIT_UPPER + Duration::from_millis(100))
+            .await;
+        let (epoch, _) = harness.wait_connected().await;
+        // The first subscription is acknowledged and arms the reset.
+        let (request, topics) = harness.subscription(&mut socket).await;
+        socket_ack(&mut harness, &mut socket, &request, &topics, epoch).await;
+        // A later subscription goes out and is never acknowledged.
+        harness
+            .subscribe_extra("spot@public.aggre.deals.v3.api.pb@ETHUSDT", "ETHUSDT")
+            .await;
+        let (_, later) = harness.subscription(&mut socket).await;
+        assert_eq!(
+            later,
+            vec!["spot@public.aggre.deals.v3.api.pb@ETHUSDT".to_owned()]
+        );
+        // The connection still serves a full minute, but it is not healthy.
+        let served = harness.serve_heartbeats(&mut socket, HEALTHY_AFTER).await;
+        let _ = harness
+            .break_connection(socket, Fault::Transport, served)
+            .await;
+        harness.assert_no_connection(FOURTH_WAIT_PROOF).await;
+        harness.stop();
+    })
+    .await;
+}
+
+/// Kraken futures keeps the ordinary backoff after a healthy minute.
+#[tokio::test(start_paused = true)]
+async fn kraken_futures_does_not_reset() {
+    guarded(
+        "Kraken futures healthy minute",
+        assert_keeps_backing_off(Route::KrakenFutures, Service::Healthy),
+    )
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_rate_limit_close_is_reported_and_retries_at_the_floor() {
     guarded("MEXC rate-limit close", async {
@@ -976,11 +1173,9 @@ async fn a_rate_limit_close_is_reported_and_retries_at_the_floor() {
         for attempt in 0..ACCUMULATED_FAILURES {
             harness.failed_connection(attempt).await;
         }
-        harness
-            .assert_no_connection(Duration::from_millis(300))
-            .await;
+        harness.assert_no_connection(FOURTH_WAIT_PROOF).await;
         let mut socket = harness
-            .expect_connection(FOURTH_WAIT_LOWER + Duration::from_secs(2))
+            .expect_connection(FOURTH_WAIT_UPPER + Duration::from_millis(100))
             .await;
         let (epoch, _) = harness.wait_connected().await;
         harness
@@ -1018,11 +1213,9 @@ async fn a_second_failure_before_health_keeps_escalating() {
         for attempt in 0..ACCUMULATED_FAILURES {
             harness.failed_connection(attempt).await;
         }
-        harness
-            .assert_no_connection(Duration::from_millis(300))
-            .await;
+        harness.assert_no_connection(FOURTH_WAIT_PROOF).await;
         let mut socket = harness
-            .expect_connection(FOURTH_WAIT_LOWER + Duration::from_secs(2))
+            .expect_connection(FOURTH_WAIT_UPPER + Duration::from_millis(100))
             .await;
         let (epoch, _) = harness.wait_connected().await;
         let (_, served) = harness.serve(&mut socket, Service::Healthy, epoch).await;
@@ -1046,9 +1239,7 @@ async fn a_second_failure_before_health_keeps_escalating() {
         let _ = harness
             .break_connection(next, Fault::Transport, served)
             .await;
-        harness
-            .assert_no_connection(Duration::from_millis(900))
-            .await;
+        harness.assert_no_connection(FOURTH_WAIT_PROOF).await;
         harness.stop();
     })
     .await;

@@ -30,6 +30,12 @@ use crate::venue::{ConnectionEpoch, ConnectionEpochError, ReconnectPolicy};
 /// How long a session waits for a venue to acknowledge a subscription.
 const SUBSCRIPTION_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a connection must serve after its subscriptions are acknowledged
+/// before a transport failure or heartbeat timeout starts a fresh retry
+/// sequence. A route that applies the rule returns it from
+/// [`SessionVenue::healthy_retry_after`].
+pub const HEALTHY_SESSION_RESET_AFTER: Duration = Duration::from_secs(60);
+
 /// How long one connection attempt may take: name resolution, TCP, TLS and
 /// the WebSocket upgrade.
 ///
@@ -594,7 +600,7 @@ async fn run_connection<V: SessionVenue>(
     let mut pending = VecDeque::new();
     let mut requests = Vec::new();
     let opened = venue.open_connection(&mut requests);
-    send_requests::<V>(&mut socket, requests, &mut pending).await?;
+    send_requests::<V>(&mut socket, requests, &mut pending, progress).await?;
     opened.map_err(SessionFailure::Venue)?;
 
     let mut heartbeat = target.heartbeat.as_ref().map(|heartbeat| {
@@ -626,7 +632,7 @@ async fn run_connection<V: SessionVenue>(
                     Some(command) => {
                         let mut requests = Vec::new();
                         let outcome = venue.command(command, commands, &mut requests);
-                        send_requests::<V>(&mut socket, requests, &mut pending).await?;
+                        send_requests::<V>(&mut socket, requests, &mut pending, progress).await?;
                         if let Some(detail) = outcome.map_err(SessionFailure::Venue)? {
                             return Ok(detail);
                         }
@@ -697,7 +703,7 @@ async fn run_connection<V: SessionVenue>(
                                 return Err(SessionFailure::Venue(error));
                             }
                         };
-                        send_requests::<V>(&mut socket, requests, &mut pending).await?;
+                        send_requests::<V>(&mut socket, requests, &mut pending, progress).await?;
                         let data = matches!(control, Control::Data);
                         match control {
                             Control::Data => {
@@ -814,6 +820,7 @@ async fn send_requests<V: SessionVenue>(
     socket: &mut SessionSocket,
     requests: Vec<Request<V::RequestKey>>,
     pending: &mut VecDeque<PendingRequest<V::RequestKey>>,
+    progress: &mut ConnectionProgress,
 ) -> Result<(), SessionFailure<V::Error>> {
     for request in requests {
         socket
@@ -823,6 +830,10 @@ async fn send_requests<V: SessionVenue>(
         if !V::awaits_acknowledgement(&request.key) {
             continue;
         }
+        // A new required acknowledgement makes the connection unproven again:
+        // an ack already seen must not keep a later outstanding subscription
+        // from keeping the retry sequence.
+        progress.reset_at = None;
         pending.push_back(PendingRequest {
             key: request.key,
             topics: request.topics,
